@@ -17,7 +17,7 @@ public class CreateCheckoutRequest
     public long? RenewalId { get; set; }
 
     /// <summary>
-    /// Payment method: "bank_transfer" or "sepay_vietqr".
+    /// Payment method: "bank_transfer", "sepay_vietqr", or "payos".
     /// </summary>
     public string PaymentMethod { get; set; } = "bank_transfer";
 }
@@ -30,11 +30,24 @@ public class CheckoutResponse
     public string InvoiceNo { get; set; } = string.Empty;
     public decimal Amount { get; set; }
     public string Currency { get; set; } = "VND";
+    public string Provider { get; set; } = "SePay";
     public string PaymentMethod { get; set; } = "bank_transfer";
     public int ExpiresInSeconds { get; set; }
 
+    /// <summary>PayOS hosted checkout URL when Provider is PayOS.</summary>
+    public string? CheckoutUrl { get; set; }
+
+    /// <summary>Raw EMVCo VietQR payload string returned by PayOS.</summary>
+    public string? QrCode { get; set; }
+
+    /// <summary>Unique numeric PayOS orderCode.</summary>
+    public long? OrderCode { get; set; }
+
+    /// <summary>PayOS paymentLinkId.</summary>
+    public string? PaymentLinkId { get; set; }
+
     /// <summary>
-    /// Dynamic VietQR payment details processed via SePay.
+    /// Dynamic VietQR payment details processed via SePay or PayOS.
     /// </summary>
     public VietQrPaymentInfo? VietQr { get; set; }
 }
@@ -167,4 +180,43 @@ public class SePayWebhookResultDto
     public long? InvoiceId { get; set; }
     public long? ReservationId { get; set; }
     public long? PaymentId { get; set; }
+}
+
+public class PayOsWebhookResultDto
+{
+    public bool Processed { get; set; }
+    public string Action { get; set; } = "unmatched_ignored";
+    public long? InvoiceId { get; set; }
+    public long? ReservationId { get; set; }
+    public long? PaymentId { get; set; }
+    public long? OrderCode { get; set; }
+}
+
+public class PayOsWebhookPayload
+{
+    public string Code { get; set; } = "00";
+    public string Desc { get; set; } = "success";
+    public bool Success { get; set; } = true;
+    public PayOsWebhookDataDto Data { get; set; } = new();
+    public string Signature { get; set; } = string.Empty;
+}
+
+public class PayOsWebhookDataDto
+{
+    public long OrderCode { get; set; }
+    public decimal Amount { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public string AccountNumber { get; set; } = string.Empty;
+    public string Reference { get; set; } = string.Empty;
+    public string TransactionDateTime { get; set; } = string.Empty;
+    public string Currency { get; set; } = "VND";
+    public string PaymentLinkId { get; set; } = string.Empty;
+    public string Code { get; set; } = "00";
+    public string Desc { get; set; } = string.Empty;
+    public string? CounterAccountBankId { get; set; }
+    public string? CounterAccountBankName { get; set; }
+    public string? CounterAccountName { get; set; }
+    public string? CounterAccountNumber { get; set; }
+    public string? VirtualAccountName { get; set; }
+    public string? VirtualAccountNumber { get; set; }
 }

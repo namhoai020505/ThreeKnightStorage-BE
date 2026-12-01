@@ -23,4 +23,10 @@ public static class PaymentErrors
 
     public static readonly Error InvoiceAlreadyPaid =
         Error.Conflict("Payment.InvoiceAlreadyPaid", "Invoice has already been fully paid.");
+
+    public static readonly Error PayOsNotConfigured =
+        Error.Failure("Payment.PayOsNotConfigured", "PayOS payment gateway is not configured on this server.");
+
+    public static readonly Error PayOsGatewayFailed =
+        Error.Failure("Payment.PayOsGatewayFailed", "Failed to initialize PayOS payment link. Please try again.");
 }

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -45,6 +46,30 @@ public sealed class WebhooksV1Controller(
 
         var result = await paymentService.ProcessSePayWebhookWithResultAsync(payload, ct);
         return Ok(ApiResponse<SePayWebhookResultDto>.Ok(result, $"Webhook processed with action '{result.Action}'."));
+    }
+
+    [HttpPost("payos")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<PayOsWebhookResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> PayOsWebhook([FromBody] JsonElement payload, CancellationToken ct)
+    {
+        if (_paymentSettings.PayOs is not { IsConfigured: true })
+        {
+            logger.LogCritical("PayOS Webhook rejected: PayOS credentials are not configured on server.");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                ApiResponse.Fail("PayOS credentials not configured.", "Payment.PayOsWebhookNotConfigured"));
+        }
+
+        var result = await paymentService.ProcessPayOsWebhookAsync(payload, ct);
+        if (string.Equals(result.Action, "invalid_signature", StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogWarning("PayOS Webhook rejected: Invalid HMAC signature.");
+            return Unauthorized(ApiResponse.Fail("Invalid PayOS webhook signature.", "Payment.InvalidPayOsSignature"));
+        }
+
+        return Ok(ApiResponse<PayOsWebhookResultDto>.Ok(result, $"PayOS webhook processed with action '{result.Action}'."));
     }
 
     private bool IsValidSePayKey(string expectedKey)

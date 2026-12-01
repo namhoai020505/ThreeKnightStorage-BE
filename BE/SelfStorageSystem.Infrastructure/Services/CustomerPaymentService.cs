@@ -19,16 +19,19 @@ using SelfStorageSystem.Infrastructure.Persistence;
 
 namespace SelfStorageSystem.Infrastructure.Services;
 
-public class CustomerPaymentService : ICustomerPaymentService
+public partial class CustomerPaymentService : ICustomerPaymentService
 {
     private readonly SelfStorageDbContext _dbContext;
     private readonly IEmailService _emailService;
+    private readonly PaymentSettings _paymentSettings;
     private readonly VietQrConfig _vietQrConfig;
     private readonly SePayConfig _sePayConfig;
+    private readonly PayOsConfig _payOsConfig;
     private readonly RentalSettings _rentalSettings;
     private readonly ILogger<CustomerPaymentService> _logger;
     private readonly IQrTokenService? _qrTokenService;
     private readonly IRealtimeNotifier? _realtimeNotifier;
+    private readonly IPayOsGateway? _payOsGateway;
 
     public CustomerPaymentService(
         SelfStorageDbContext dbContext,
@@ -37,16 +40,20 @@ public class CustomerPaymentService : ICustomerPaymentService
         ILogger<CustomerPaymentService> logger,
         IOptions<RentalSettings>? rentalOptions = null,
         IQrTokenService? qrTokenService = null,
-        IRealtimeNotifier? realtimeNotifier = null)
+        IRealtimeNotifier? realtimeNotifier = null,
+        IPayOsGateway? payOsGateway = null)
     {
         _dbContext = dbContext;
         _emailService = emailService;
+        _paymentSettings = paymentOptions.Value;
         _vietQrConfig = paymentOptions.Value.VietQr;
         _sePayConfig = paymentOptions.Value.SePay;
+        _payOsConfig = paymentOptions.Value.PayOs;
         _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
         _logger = logger;
         _qrTokenService = qrTokenService;
         _realtimeNotifier = realtimeNotifier;
+        _payOsGateway = payOsGateway;
     }
 
     public async Task<CheckoutResponse> CreateCheckoutAsync(
@@ -193,6 +200,22 @@ public class CustomerPaymentService : ICustomerPaymentService
         if (amountToPay <= 0)
             throw AppException.FromError(PaymentErrors.InvoiceAlreadyPaid);
 
+        var expiresInSeconds = reservation == null
+            ? _rentalSettings.CheckoutExpirySeconds
+            : (int)Math.Max(0, (reservation.HoldUntil - now).TotalSeconds);
+
+        if (ShouldUsePayOs(request.PaymentMethod))
+        {
+            return await CreatePayOsCheckoutAsync(
+                customerId,
+                invoice,
+                reservation,
+                amountToPay,
+                expiresInSeconds,
+                now,
+                cancellationToken);
+        }
+
         const string paymentMethod = PaymentConstants.MethodBankTransfer;
         const string provider = PaymentConstants.ProviderSePay;
 
@@ -229,10 +252,6 @@ public class CustomerPaymentService : ICustomerPaymentService
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        var expiresInSeconds = reservation == null
-            ? _rentalSettings.CheckoutExpirySeconds
-            : (int)Math.Max(0, (reservation.HoldUntil - now).TotalSeconds);
-
         var prefix = !string.IsNullOrWhiteSpace(_sePayConfig.InvoicePrefix)
             ? _sePayConfig.InvoicePrefix.Trim()
             : SePayConstants.DefaultInvoicePrefix;
@@ -263,6 +282,24 @@ public class CustomerPaymentService : ICustomerPaymentService
 
         if (payment.CustomerId != customerId)
             throw AppException.FromError(ReservationErrors.Unauthorized);
+
+        if (string.Equals(payment.Provider, PaymentConstants.ProviderPayOs, StringComparison.OrdinalIgnoreCase) &&
+            payment.Status == PaymentConstants.StatusPending &&
+            _payOsConfig.IsConfigured &&
+            _payOsGateway != null)
+        {
+            var synced = await TrySyncPayOsPendingPaymentAsync(payment.Id, cancellationToken);
+            if (synced)
+            {
+                payment = await _dbContext.Payments
+                    .AsNoTracking()
+                    .Include(p => p.TargetInvoice)
+                        .ThenInclude(i => i.Reservation)
+                            .ThenInclude(r => r!.RentalAgreement)
+                    .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken)
+                    ?? payment;
+            }
+        }
 
         var invoice = payment.TargetInvoice;
         var reservation = invoice?.Reservation;
@@ -376,82 +413,14 @@ public class CustomerPaymentService : ICustomerPaymentService
         // 2. Partial Payment (Underpayment) on still-active invoice
         if (!requiresReconciliation && payload.TransferAmount < remainingBalance)
         {
-            _logger.LogWarning(PaymentLogMessages.PartialPayment, payload.TransferAmount, remainingBalance, invoice.Id);
-
-            IDbContextTransaction? partialTx = _dbContext.Database.IsSqlServer()
-                ? await _dbContext.Database.BeginTransactionAsync(cancellationToken)
-                : null;
-            try
-            {
-                var partialPayment = new Payment
-                {
-                    CustomerId = invoice.CustomerId,
-                    TargetInvoiceId = invoice.Id,
-                    TargetInvoice = invoice,
-                    Customer = invoice.Customer,
-                    Amount = payload.TransferAmount,
-                    Currency = PaymentConstants.CurrencyVnd,
-                    Method = PaymentConstants.MethodBankTransfer,
-                    Provider = PaymentConstants.ProviderSePay,
-                    ProviderTransactionId = transactionRef,
-                    IdempotencyKey = $"SEPAY-{externalEventId}-{Guid.NewGuid():N}",
-                    Status = PaymentConstants.StatusSucceeded,
-                    PaidAt = now,
-                    Metadata = "{\"note\": \"Partial payment received - reservation status kept pending until fully paid.\"}",
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-
-                _dbContext.Payments.Add(partialPayment);
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                _dbContext.PaymentAllocations.Add(new PaymentAllocation
-                {
-                    PaymentId = partialPayment.Id,
-                    InvoiceId = invoice.Id,
-                    AllocatedAmount = payload.TransferAmount,
-                    AllocatedAt = now
-                });
-
-                invoice.PaidAmount += payload.TransferAmount;
-                invoice.Status = InvoiceStatusConstants.PartiallyPaid;
-                invoice.UpdatedAt = now;
-
-                await RecordIntegrationEventAsync("sepay", externalEventId, "partial_payment", invoice.Id, payload.TransferAmount, IntegrationEventStatus.Processed, cancellationToken, save: false);
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                if (partialTx != null) await partialTx.CommitAsync(cancellationToken);
-
-                await NotifyPartialPaymentAsync(invoice, partialPayment, cancellationToken);
-
-                return new SePayWebhookResultDto
-                {
-                    Processed = true,
-                    Action = "partial_recorded",
-                    InvoiceId = invoice.Id,
-                    ReservationId = invoice.ReservationId,
-                    PaymentId = partialPayment.Id
-                };
-            }
-            catch (DbUpdateException)
-            {
-                if (partialTx != null) await partialTx.RollbackAsync(cancellationToken);
-                _dbContext.ChangeTracker.Clear();
-                if (await IsDuplicateEventAsync(externalEventId, transactionRef, cancellationToken))
-                {
-                    return new SePayWebhookResultDto { Processed = true, Action = "duplicate_ignored", InvoiceId = invoice.Id, ReservationId = invoice.ReservationId };
-                }
-                throw;
-            }
-            catch
-            {
-                if (partialTx != null) await partialTx.RollbackAsync(cancellationToken);
-                throw;
-            }
-            finally
-            {
-                if (partialTx != null) await partialTx.DisposeAsync();
-            }
+            return await RecordPartialPaymentAsync(
+                invoice,
+                payload.TransferAmount,
+                PaymentConstants.MethodBankTransfer,
+                PaymentConstants.ProviderSePay,
+                transactionRef,
+                externalEventId,
+                cancellationToken);
         }
 
         // 3. Full, Overpayment, Transfer, or Late Payment
@@ -1137,6 +1106,11 @@ public class CustomerPaymentService : ICustomerPaymentService
 
         if (isLatePayment)
         {
+            var providerName = string.IsNullOrWhiteSpace(payment.Provider)
+                ? PaymentConstants.ProviderSePay
+                : payment.Provider;
+            var integrationSource = ResolveIntegrationSource(providerName);
+
             _logger.LogWarning(PaymentLogMessages.LatePaymentState,
                 reservation?.ReservationCode ?? invoice?.InvoiceNo, reservation?.Status ?? invoice?.Status);
 
@@ -1168,7 +1142,7 @@ public class CustomerPaymentService : ICustomerPaymentService
                         AgreementId = null,
                         Amount = payment.Amount,
                         Currency = payment.Currency ?? PaymentConstants.CurrencyVnd,
-                        Provider = PaymentConstants.ProviderSePay,
+                        Provider = providerName,
                         IdempotencyKey = $"REFUND-LATE-{payment.Id}",
                         Reason = "Late payment received after reservation hold expired or invoice voided.",
                         Status = RefundStatusConstants.Pending,
@@ -1177,7 +1151,7 @@ public class CustomerPaymentService : ICustomerPaymentService
                     });
                 }
 
-                await RecordIntegrationEventAsync("sepay", externalEventId, "late_payment", invoice?.Id ?? 0, payment.Amount, IntegrationEventStatus.Processed, cancellationToken, save: false);
+                await RecordIntegrationEventAsync(integrationSource, externalEventId, "late_payment", invoice?.Id ?? 0, payment.Amount, IntegrationEventStatus.Processed, cancellationToken, save: false);
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 if (lateTx != null) await lateTx.CommitAsync(cancellationToken);
@@ -1211,6 +1185,11 @@ public class CustomerPaymentService : ICustomerPaymentService
 
         try
         {
+            var providerName = string.IsNullOrWhiteSpace(payment.Provider)
+                ? PaymentConstants.ProviderSePay
+                : payment.Provider;
+            var integrationSource = ResolveIntegrationSource(providerName);
+
             payment.Status = PaymentConstants.StatusSucceeded;
             payment.PaidAt = now;
             payment.ProviderTransactionId = transactionNo;
@@ -1296,7 +1275,7 @@ public class CustomerPaymentService : ICustomerPaymentService
                     AgreementId = invoice?.AgreementId,
                     Amount = overpaymentAmount,
                     Currency = payment.Currency ?? PaymentConstants.CurrencyVnd,
-                    Provider = PaymentConstants.ProviderSePay,
+                    Provider = providerName,
                     IdempotencyKey = $"REFUND-OVERPAY-{payment.Id}",
                     Reason = $"Overpayment refund ({overpaymentAmount:N0} VND excess over invoice balance).",
                     Status = RefundStatusConstants.Pending,
@@ -1370,7 +1349,7 @@ public class CustomerPaymentService : ICustomerPaymentService
                 }
             }
 
-            await RecordIntegrationEventAsync("sepay", externalEventId, "payment_settled", invoice?.Id ?? 0, payment.Amount, IntegrationEventStatus.Processed, cancellationToken, save: false);
+            await RecordIntegrationEventAsync(integrationSource, externalEventId, "payment_settled", invoice?.Id ?? 0, payment.Amount, IntegrationEventStatus.Processed, cancellationToken, save: false);
 
             await PersistConfirmedNotificationsAsync(payment, invoice, reservation, now, cancellationToken);
             await _dbContext.SaveChangesAsync(cancellationToken);
@@ -1399,7 +1378,10 @@ public class CustomerPaymentService : ICustomerPaymentService
         {
             if (transaction != null) await transaction.RollbackAsync(cancellationToken);
             _dbContext.ChangeTracker.Clear();
-            if (await IsDuplicateEventAsync(externalEventId, transactionNo, cancellationToken))
+            var dupProvider = string.IsNullOrWhiteSpace(payment.Provider)
+                ? PaymentConstants.ProviderSePay
+                : payment.Provider;
+            if (await IsDuplicateEventAsync(externalEventId, transactionNo, cancellationToken, dupProvider))
             {
                 return new SePayWebhookResultDto
                 {
@@ -1426,10 +1408,17 @@ public class CustomerPaymentService : ICustomerPaymentService
         }
     }
 
-    private async Task<bool> IsDuplicateEventAsync(string externalEventId, string transactionRef, CancellationToken ct)
+    private async Task<bool> IsDuplicateEventAsync(
+        string externalEventId,
+        string transactionRef,
+        CancellationToken ct,
+        string provider = PaymentConstants.ProviderSePay)
     {
+        var isPayOs = string.Equals(provider, PaymentConstants.ProviderPayOs, StringComparison.OrdinalIgnoreCase);
         if (await _dbContext.IntegrationEvents.AsNoTracking().AnyAsync(e =>
-                (e.Source == "sepay" || e.Source == "sepay_renewal") &&
+                (isPayOs
+                    ? e.Source == PayOsConstants.IntegrationSource
+                    : (e.Source == "sepay" || e.Source == "sepay_renewal")) &&
                 e.ExternalEventId == externalEventId &&
                 e.Status == "processed", ct))
         {
@@ -1437,7 +1426,7 @@ public class CustomerPaymentService : ICustomerPaymentService
         }
 
         return await _dbContext.Payments.AsNoTracking().AnyAsync(p =>
-            p.Provider == PaymentConstants.ProviderSePay &&
+            p.Provider == provider &&
             p.ProviderTransactionId == transactionRef &&
             p.Status == PaymentConstants.StatusSucceeded, ct);
     }
@@ -1636,7 +1625,7 @@ public class CustomerPaymentService : ICustomerPaymentService
                 var subject = $"[Self-Storage] Payment Recorded for Reservation {reservation.ReservationCode} (Action Required)";
                 var body = $@"
                     <h3>Dear {customerName},</h3>
-                    <p>We have successfully received your payment of <strong>{payment.Amount:N0} VND</strong> via SePay.</p>
+                    <p>We have successfully received your payment of <strong>{payment.Amount:N0} VND</strong> via {payment.Provider}.</p>
                     <p>However, the temporary hold period for reservation <strong>{reservation.ReservationCode}</strong> had expired before the transaction was confirmed, and the unit was released back to inventory per BR-RSV-01.</p>
                     <p>Our Customer Support team will reach out to you within 24 business hours to reassign an equivalent available storage unit or provide a full 100% refund.</p>
                     <p>Best regards,<br/>Self Storage System Support Team</p>";

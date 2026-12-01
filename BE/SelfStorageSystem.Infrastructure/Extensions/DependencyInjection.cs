@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Application.Settings;
 using SelfStorageSystem.Infrastructure.Common;
@@ -56,6 +57,10 @@ public static class DependencyInjection
         services.AddScoped<IReservationHoldExpiryService, ReservationHoldExpiryService>();
         services.AddScoped<IStorageLifecycleService, StorageLifecycleService>();
         services.AddScoped<ICustomerReservationService, CustomerReservationService>();
+        services.TryAddScoped<IPayOsGateway>(sp => new PayOsGateway(
+            new HttpClient(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PaymentSettings>>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PayOsGateway>>()));
         services.AddScoped<ICustomerPaymentService, CustomerPaymentService>();
         services.AddScoped<ICustomerCatalogService, CustomerCatalogService>();
         services.AddScoped<ICustomerRentalService, CustomerRentalService>();

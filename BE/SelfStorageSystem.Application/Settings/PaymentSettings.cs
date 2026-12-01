@@ -4,8 +4,10 @@ public class PaymentSettings
 {
     public const string SectionName = "PaymentSettings";
 
+    public string DefaultProvider { get; set; } = "SePay";
     public VietQrConfig VietQr { get; set; } = new();
     public SePayConfig SePay { get; set; } = new();
+    public PayOsConfig PayOs { get; set; } = new();
 }
 
 public class SePayConfig
@@ -24,3 +26,23 @@ public class VietQrConfig
     public bool ShowInfo { get; set; } = false;
 }
 
+public class PayOsConfig
+{
+    public string ClientId { get; set; } = string.Empty;
+    public string ApiKey { get; set; } = string.Empty;
+    public string ChecksumKey { get; set; } = string.Empty;
+    public string BaseUrl { get; set; } = "https://api-merchant.payos.vn";
+    public string ReturnUrl { get; set; } = "http://localhost:5174/checkout";
+    public string CancelUrl { get; set; } = "http://localhost:5174/checkout";
+    public string InvoicePrefix { get; set; } = "DH";
+
+    public bool IsConfigured =>
+        IsRealSetting(ClientId) &&
+        IsRealSetting(ApiKey) &&
+        IsRealSetting(ChecksumKey);
+
+    private static bool IsRealSetting(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        !value.StartsWith("__SET_", StringComparison.OrdinalIgnoreCase) &&
+        !value.Contains("CHANGE_ME", StringComparison.OrdinalIgnoreCase);
+}

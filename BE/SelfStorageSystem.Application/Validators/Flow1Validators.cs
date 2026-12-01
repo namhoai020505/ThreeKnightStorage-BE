@@ -2,6 +2,7 @@ using FluentValidation;
 using SelfStorageSystem.Contracts.Customer.Facilities;
 using SelfStorageSystem.Contracts.Customer.Payments;
 using SelfStorageSystem.Contracts.Customer.Reservations;
+using SelfStorageSystem.Domain.Constants;
 
 namespace SelfStorageSystem.Application.Validators;
 
@@ -66,9 +67,11 @@ public sealed class CreateCheckoutRequestValidator : AbstractValidator<CreateChe
 
         RuleFor(x => x.PaymentMethod)
             .NotEmpty()
-            .Must(m => string.Equals(m, "bank_transfer", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(m, "sepay_vietqr", StringComparison.OrdinalIgnoreCase))
-            .WithMessage("Supported payment methods are 'bank_transfer' and 'sepay_vietqr'.");
+            .Must(m => string.Equals(m, PaymentConstants.MethodBankTransfer, StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(m, "sepay_vietqr", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(m, "sepay", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(m, PaymentConstants.MethodPayOs, StringComparison.OrdinalIgnoreCase))
+            .WithMessage("Supported payment methods are 'bank_transfer', 'sepay_vietqr', 'sepay', and 'payos'.");
     }
 
     private static int CountTargets(CreateCheckoutRequest req) =>

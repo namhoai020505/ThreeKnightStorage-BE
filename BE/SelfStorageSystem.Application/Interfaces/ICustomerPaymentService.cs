@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Contracts.Customer.Payments;
 
@@ -30,6 +31,13 @@ public interface ICustomerPaymentService
 
     Task<SePayWebhookResultDto> ProcessSePayWebhookWithResultAsync(
         SePayWebhookPayload payload,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Processes and verifies a payment status webhook received from PayOS.
+    /// </summary>
+    Task<PayOsWebhookResultDto> ProcessPayOsWebhookAsync(
+        JsonElement payload,
         CancellationToken cancellationToken = default);
 
     /// <summary>

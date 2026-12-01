@@ -117,6 +117,7 @@ builder.Services.AddSwaggerGen(options =>
         Version = "v1",
         Description = "Self-Storage Management Backend API (Clean Architecture)"
     });
+    options.OperationFilter<PayOsWebhookSwaggerOperationFilter>();
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -195,6 +196,7 @@ builder.Services.AddCors(options =>
 
 // Register Infrastructure Services
 builder.Services.AddInfrastructureServices(builder.Configuration);
+builder.Services.AddHttpClient<SelfStorageSystem.Application.Interfaces.IPayOsGateway, SelfStorageSystem.Infrastructure.Services.PayOsGateway>();
 builder.Services.PostConfigure<MediaSettings>(opts =>
 {
     if (string.IsNullOrWhiteSpace(opts.WebRootPath))
