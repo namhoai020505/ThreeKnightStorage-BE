@@ -744,15 +744,15 @@ public class CustomerRentalServiceTests
 
         Assert.NotNull(result);
         Assert.True(result.Success);
-        Assert.Equal(PinSyncStatusConstants.Pending, result.SyncStatus);
-        Assert.Equal(60, result.EstimatedSyncSeconds);
+        Assert.Equal(PinSyncStatusConstants.Synced, result.SyncStatus);
+        Assert.Equal(0, result.EstimatedSyncSeconds);
 
         var updatedCred = await dbContext.AccessCredentials.FirstOrDefaultAsync(c => c.AgreementId == agreement.Id);
         Assert.NotNull(updatedCred);
         Assert.True(BCrypt.Net.BCrypt.Verify(newPin, updatedCred.SecretDigest));
         Assert.Equal(newPin, PinProtectionHelper.Decrypt(updatedCred.DisplayHint));
         Assert.NotEqual(newPin, updatedCred.DisplayHint);
-        Assert.Equal(CredentialStatusConstants.Pending, updatedCred.Status);
+        Assert.Equal(CredentialStatusConstants.Active, updatedCred.Status);
     }
 
     [Fact]

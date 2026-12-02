@@ -1669,8 +1669,8 @@ public class FacilityManagerServiceTests
 
         // Assert
         Assert.NotNull(result);
-        Assert.Equal(3, result.TotalCount); // 1 seeded manager + 1 active staff + 1 inactive staff
-        Assert.Equal(3, result.Items.Count);
+        Assert.Equal(2, result.TotalCount); // 1 active staff + 1 inactive staff (managers and currentUserId excluded)
+        Assert.Equal(2, result.Items.Count);
 
         var activeItem = result.Items.FirstOrDefault(i => i.UserId == 31);
         Assert.NotNull(activeItem);

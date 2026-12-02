@@ -647,7 +647,7 @@ public class Phase3Group2SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
             IdentityVerification = new IdentityVerificationInput
             {
                 Method = "government_id",
-                DocumentNumber = "079200008999",
+                DocumentNumber = "DEMO-CUSTOMER-001",
                 FullNameMatched = true,
                 Notes = "CCCD verified"
             },
@@ -894,7 +894,7 @@ public class Phase3Group2SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
             IdentityVerification = new IdentityVerificationInput
             {
                 Method = "government_id",
-                DocumentNumber = "079200008888",
+                DocumentNumber = "DEMO-CUSTOMER-001",
                 FullNameMatched = true,
                 Notes = "CCCD OK"
             },

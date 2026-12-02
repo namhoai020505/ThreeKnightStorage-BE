@@ -462,40 +462,76 @@ public sealed class SqlServerCleanInstallFixture : IAsyncLifetime
 {
     public string TempDbName { get; private set; } = string.Empty;
     public string ConnectionString { get; private set; } = string.Empty;
+    private string _masterConnectionString = string.Empty;
 
-    private static readonly string MasterConnectionString =
-        "Server=localhost;Database=master;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True;";
-
-    public async Task InitializeAsync()
+    private static async Task<string> ResolveSqlServerDataSourceAsync()
     {
-        TempDbName = $"SelfStorageTest_{Guid.NewGuid():N}";
-        ConnectionString = $"Server=localhost;Database={TempDbName};Trusted_Connection=True;TrustServerCertificate=True;";
+        var configured = Environment.GetEnvironmentVariable("SELFSTORAGE_TEST_SQL_SERVER");
+        string[] candidates = string.IsNullOrWhiteSpace(configured)
+            ? ["localhost", @"(localdb)\MSSQLLocalDB"]
+            : [configured.Trim(), "localhost", @"(localdb)\MSSQLLocalDB"];
 
-        var sqlPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "DB", "SelfStoragePRN222_SQLServer_CleanInstall.sql"));
-        if (!File.Exists(sqlPath))
-            throw new FileNotFoundException("CleanInstall SQL script not found.", sqlPath);
+        foreach (var server in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var probe = $"Server={server};Database=master;Trusted_Connection=True;TrustServerCertificate=True;Connect Timeout=3;";
+            try
+            {
+                await using var conn = new SqlConnection(probe);
+                await conn.OpenAsync();
+                return server;
+            }
+            catch
+            {
+                // Try next SQL Server instance candidate
+            }
+        }
 
-        var script = await File.ReadAllTextAsync(sqlPath);
-        script = script.Replace("SelfStoragePRN222", TempDbName, StringComparison.Ordinal);
+        return candidates[0];
+    }
 
-        var batches = Regex.Split(script, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
+    private static IEnumerable<string> SplitSqlBatches(string script) =>
+        Regex.Split(script, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase)
             .Select(b => b.Trim())
             .Where(b => !string.IsNullOrWhiteSpace(b));
 
-        await using var conn = new SqlConnection(MasterConnectionString);
-        await conn.OpenAsync();
-        foreach (var batch in batches)
+    private static async Task ExecuteScriptBatchesAsync(SqlConnection conn, string sqlPath, string? tempDbName = null)
+    {
+        var script = await File.ReadAllTextAsync(sqlPath);
+        if (!string.IsNullOrEmpty(tempDbName))
+            script = script.Replace("SelfStoragePRN222", tempDbName, StringComparison.Ordinal);
+
+        foreach (var batch in SplitSqlBatches(script))
         {
             await using var cmd = conn.CreateCommand();
             cmd.CommandTimeout = 120;
             cmd.CommandText = batch;
             await cmd.ExecuteNonQueryAsync();
         }
+    }
+
+    public async Task InitializeAsync()
+    {
+        var server = await ResolveSqlServerDataSourceAsync();
+        TempDbName = $"SelfStorageTest_{Guid.NewGuid():N}";
+        _masterConnectionString = $"Server={server};Database=master;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True;";
+        ConnectionString = $"Server={server};Database={TempDbName};Trusted_Connection=True;TrustServerCertificate=True;";
+
+        var dbDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "DB"));
+        var sqlPath = Path.Combine(dbDir, "SelfStoragePRN222_SQLServer_CleanInstall.sql");
+        if (!File.Exists(sqlPath))
+            throw new FileNotFoundException("CleanInstall SQL script not found.", sqlPath);
+
+        await using var conn = new SqlConnection(_masterConnectionString);
+        await conn.OpenAsync();
+        await ExecuteScriptBatchesAsync(conn, sqlPath, TempDbName);
 
         // Set real BCrypt password hashes on seeded demo users 1..4 & add 1 extra UnitType 1 unit (A-103) + VAT rule so full Flow 1+2 runs cleanly
         var pwHash = BCrypt.Net.BCrypt.HashPassword("Pass@123");
+        var migrationSqlPath = Path.Combine(dbDir, "Migration_Add_StorageUnitCustomFields_And_PricingConfig.sql");
         await using var dbConn = new SqlConnection(ConnectionString);
         await dbConn.OpenAsync();
+        if (File.Exists(migrationSqlPath))
+            await ExecuteScriptBatchesAsync(dbConn, migrationSqlPath);
         await using var setupCmd = dbConn.CreateCommand();
         setupCmd.CommandText = """
             UPDATE [core].[users] SET password_hash = @pw WHERE id IN (1, 2, 3, 4);
@@ -510,11 +546,11 @@ public sealed class SqlServerCleanInstallFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (string.IsNullOrEmpty(TempDbName)) return;
+        if (string.IsNullOrEmpty(TempDbName) || string.IsNullOrEmpty(_masterConnectionString)) return;
         try
         {
             SqlConnection.ClearAllPools();
-            await using var conn = new SqlConnection(MasterConnectionString);
+            await using var conn = new SqlConnection(_masterConnectionString);
             await conn.OpenAsync();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
@@ -718,7 +754,7 @@ public class Phase3Group1SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
         var confirmResp = await staffClient.PostAsJsonAsync("/api/v1/staff/check-ins/confirm", new ConfirmCheckInRequest
         {
             ReservationId = idemRsv1.ReservationId,
-            IdentityVerification = new IdentityVerificationInput { Method = "government_id", DocumentNumber = "079200009999", FullNameMatched = true, Notes = "KYC matched" },
+            IdentityVerification = new IdentityVerificationInput { Method = "government_id", DocumentNumber = "DEMO-CUSTOMER-001", FullNameMatched = true, Notes = "KYC matched" },
             Inspection = new CheckInInspectionInput { OverallCondition = "good", Summary = "Clean", Items = [new CheckInInspectionItemInput { ItemName = "Door Lock", Condition = "good" }] },
             Notes = "Handover complete"
         });
