@@ -208,7 +208,7 @@ public partial class FacilityManagerService : IFacilityManagerService
                 .ThenInclude(r => r.UnitType)
             .Include(a => a.Reservation)
                 .ThenInclude(r => r.UnitAllocation)
-                    .ThenInclude(ua => ua.StorageUnit)
+                    .ThenInclude(ua => ua!.StorageUnit)
             .Include(a => a.UnitAllocations)
                 .ThenInclude(ua => ua.StorageUnit)
                     .ThenInclude(u => u.UnitType)

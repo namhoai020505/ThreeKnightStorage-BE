@@ -41,6 +41,20 @@ public sealed class StorageUnitConfiguration : IEntityTypeConfiguration<StorageU
         entity.Property(e => e.UpdatedAt).HasDefaultValueSql("(sysutcdatetime())").HasColumnName("updated_at");
         entity.Property(e => e.ZoneLabel).HasMaxLength(255).HasColumnName("zone_label");
 
+        entity.Property(e => e.CustomWidthM).HasColumnType("decimal(18, 2)").HasColumnName("custom_width_m");
+        entity.Property(e => e.CustomLengthM).HasColumnType("decimal(18, 2)").HasColumnName("custom_length_m");
+        entity.Property(e => e.CustomHeightM).HasColumnType("decimal(18, 2)").HasColumnName("custom_height_m");
+        entity.Property(e => e.CustomAreaM2).HasColumnType("decimal(18, 2)").HasColumnName("custom_area_m2");
+        entity.Property(e => e.StorageCategory).HasMaxLength(100).HasColumnName("storage_category");
+        entity.Property(e => e.CustomMonthlyRate).HasColumnType("decimal(18, 2)").HasColumnName("custom_monthly_rate");
+        entity.Property(e => e.BasePricePerSqm).HasColumnType("decimal(18, 2)").HasColumnName("base_price_per_sqm");
+        entity.Property(e => e.CategorySurcharge).HasColumnType("decimal(18, 2)").HasColumnName("category_surcharge");
+        entity.Property(e => e.ImageUrl).HasMaxLength(1000).HasColumnName("image_url");
+        entity.Property(e => e.GridRow).HasColumnName("grid_row");
+        entity.Property(e => e.GridCol).HasColumnName("grid_col");
+        entity.Property(e => e.GridRowSpan).HasDefaultValue(1).HasColumnName("grid_row_span");
+        entity.Property(e => e.GridColSpan).HasDefaultValue(1).HasColumnName("grid_col_span");
+
         entity.HasOne(d => d.Area).WithMany(p => p.StorageUnits)
             .HasForeignKey(d => d.AreaId)
             .HasConstraintName("FK__storage_u__area___1AD3FDA4");

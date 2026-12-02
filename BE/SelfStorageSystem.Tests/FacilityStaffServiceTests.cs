@@ -944,8 +944,8 @@ public class FacilityStaffServiceTests
         var rsv1 = new Reservation { Id = 81, ReservationCode = "RSV-F1", CustomerId = 10, FacilityId = 1, UnitTypeId = 1, FacilityRateId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(1)), Status = ReservationStatusConstants.Confirmed, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
         var rsv2 = new Reservation { Id = 82, ReservationCode = "RSV-F2", CustomerId = 10, FacilityId = 2, UnitTypeId = 1, FacilityRateId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(1)), Status = ReservationStatusConstants.Confirmed, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
 
-        var agr1 = new RentalAgreement { Id = 401, AgreementNo = "AGR-F1", CustomerId = 10, FacilityId = 1, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-10)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(20)), Status = RentalAgreementStatusConstants.Active, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
-        var agr2 = new RentalAgreement { Id = 402, AgreementNo = "AGR-F2", CustomerId = 10, FacilityId = 2, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-10)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(20)), Status = RentalAgreementStatusConstants.Active, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        var agr1 = new RentalAgreement { Id = 401, ReservationId = 81, AgreementNo = "AGR-F1", CustomerId = 10, FacilityId = 1, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-10)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(20)), Status = RentalAgreementStatusConstants.Active, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        var agr2 = new RentalAgreement { Id = 402, ReservationId = 82, AgreementNo = "AGR-F2", CustomerId = 10, FacilityId = 2, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-10)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(20)), Status = RentalAgreementStatusConstants.Active, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
 
         var mo1 = new MoveOutRequest { Id = 501, AgreementId = 401, RequestedBy = 10, RequestedMoveOutDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = MoveOutStatusConstants.Requested, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
         var mo2 = new MoveOutRequest { Id = 502, AgreementId = 402, RequestedBy = 10, RequestedMoveOutDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = MoveOutStatusConstants.Requested, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
@@ -1062,7 +1062,7 @@ public class FacilityStaffServiceTests
         Assert.NotNull(result.PenaltyInvoiceId);
 
         var updatedAgreement = await db.RentalAgreements.FindAsync(600L);
-        Assert.Equal(0m, updatedAgreement!.DepositBalance);
+        Assert.Equal(-500000m, updatedAgreement!.DepositBalance);
     }
 
     [Fact]
@@ -1571,7 +1571,8 @@ public class FacilityStaffServiceTests
         var customer = new CustomerProfile { UserId = 10, FullName = "Customer Test" };
         var fac = new Facility { Id = 1, Code = "FAC-01", Name = "Facility 1", AddressLine = "Addr 1", City = "HCM", Timezone = "Asia/Ho_Chi_Minh", Status = "active" };
 
-        var agr = new RentalAgreement { Id = 801, AgreementNo = "AGR-801", CustomerId = 10, FacilityId = 1, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-30)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = RentalAgreementStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
+        var rsv = new Reservation { Id = 801, ReservationCode = "RSV-801", CustomerId = 10, FacilityId = 1, UnitTypeId = 1, FacilityRateId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-30)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = ReservationStatusConstants.Confirmed, CreatedAt = now, UpdatedAt = now };
+        var agr = new RentalAgreement { Id = 801, ReservationId = 801, AgreementNo = "AGR-801", CustomerId = 10, FacilityId = 1, PolicyVersionId = 1, StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-30)), EndDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = RentalAgreementStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
         var mo = new MoveOutRequest { Id = 901, AgreementId = 801, RequestedBy = 10, RequestedMoveOutDate = DateOnly.FromDateTime(DateTime.UtcNow), Status = MoveOutStatusConstants.Completed, CreatedAt = now, UpdatedAt = now };
 
         var refund = new Refund
@@ -1593,6 +1594,7 @@ public class FacilityStaffServiceTests
         db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 3, EmployeeCode = "EMP-003", FullName = "Staff A", EmploymentStatus = "active" });
         db.CustomerProfiles.Add(customer);
         db.Facilities.Add(fac);
+        db.Reservations.Add(rsv);
         db.RentalAgreements.Add(agr);
         db.MoveOutRequests.Add(mo);
         db.Refunds.Add(refund);

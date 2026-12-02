@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SelfStorageSystem.Contracts.Auth;
@@ -18,15 +20,26 @@ using Xunit;
 
 namespace SelfStorageSystem.Tests;
 
-public class Cum1E2ETests : IClassFixture<WebApplicationFactory<Program>>
+public sealed class Cum1WebFactory : WebApplicationFactory<Program>
 {
-    private readonly WebApplicationFactory<Program> _factory;
-    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+    public const string TestSePayApiKey = "Cum1_Test_SePay_Webhook_Key_123456!";
 
-    public Cum1E2ETests(WebApplicationFactory<Program> factory)
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        _factory = factory;
+        builder.ConfigureAppConfiguration((_, config) =>
+        {
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PaymentSettings:SePay:ApiKey"] = TestSePayApiKey
+            });
+        });
     }
+}
+
+public class Cum1E2ETests(Cum1WebFactory factory) : IClassFixture<Cum1WebFactory>
+{
+    private readonly Cum1WebFactory _factory = factory;
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
     [Fact]
     public async Task Cum1_FullFlow_RegisterProfile_ReservePay_CheckInSwapCccd_Pin_AutoTransfer_MoveOutNegativeDebt()
@@ -129,17 +142,22 @@ public class Cum1E2ETests : IClassFixture<WebApplicationFactory<Program>>
         var invoiceId = rsvJson.GetProperty("invoiceId").GetInt64();
         var firstPayAmount = rsvJson.GetProperty("firstPaymentAmount").GetDecimal();
 
-        var webhookResp = await client.PostAsJsonAsync("/api/v1/webhooks/sepay", new SePayWebhookPayload
+        using var webhookRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
         {
-            Id = Random.Shared.Next(100000, 999999),
-            Gateway = "MBBank",
-            TransactionDate = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"),
-            AccountNumber = "0123456789",
-            TransferType = "in",
-            TransferAmount = firstPayAmount,
-            Content = $"DH{invoiceId}",
-            ReferenceCode = $"FT{suffix}"
-        });
+            Content = JsonContent.Create(new SePayWebhookPayload
+            {
+                Id = Random.Shared.Next(100000, 999999),
+                Gateway = "MBBank",
+                TransactionDate = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"),
+                AccountNumber = "0123456789",
+                TransferType = "in",
+                TransferAmount = firstPayAmount,
+                Content = $"DH{invoiceId}",
+                ReferenceCode = $"FT{suffix}"
+            })
+        };
+        webhookRequest.Headers.Add("X-Api-Key", Cum1WebFactory.TestSePayApiKey);
+        var webhookResp = await client.SendAsync(webhookRequest);
         webhookResp.EnsureSuccessStatusCode();
 
         // Get Check-in QR
