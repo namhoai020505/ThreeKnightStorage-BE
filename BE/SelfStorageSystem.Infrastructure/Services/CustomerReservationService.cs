@@ -97,8 +97,9 @@ public class CustomerReservationService : ICustomerReservationService
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(nowOffset, tz).DateTime);
         var holdUntil = nowOffset.AddMinutes(Math.Clamp(_reservationSettings.HoldDurationMinutes, 1, 15));
 
+        // SQL Server forbids READPAST under Serializable; ReadCommitted + explicit UPDLOCK/ROWLOCK/READPAST handles concurrent holds cleanly.
         IDbContextTransaction? transaction = _dbContext.Database.IsSqlServer()
-            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            ? await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
             : null;
 
         StorageUnit? selectedUnit = null;
@@ -643,9 +644,10 @@ public class CustomerReservationService : ICustomerReservationService
         if (request.StorageUnitId.HasValue)
         {
             var selectedUnit = _dbContext.Database.IsSqlServer()
-                ? await _dbContext.StorageUnits
-                    .FromSqlInterpolated($"SELECT * FROM [core].[storage_units] WITH (UPDLOCK, ROWLOCK) WHERE id = {request.StorageUnitId.Value}")
-                    .FirstOrDefaultAsync(ct)
+                ? (await _dbContext.StorageUnits
+                    .FromSqlInterpolated($"SELECT TOP 1 * FROM [core].[storage_units] WITH (UPDLOCK, ROWLOCK) WHERE id = {request.StorageUnitId.Value}")
+                    .ToListAsync(ct))
+                    .FirstOrDefault()
                 : await _dbContext.StorageUnits.FirstOrDefaultAsync(u => u.Id == request.StorageUnitId.Value, ct);
 
             if (selectedUnit == null)
@@ -686,7 +688,7 @@ public class CustomerReservationService : ICustomerReservationService
 
         if (_dbContext.Database.IsSqlServer())
         {
-            var selected = await _dbContext.StorageUnits
+            var selected = (await _dbContext.StorageUnits
                 .FromSqlInterpolated($"""
                     SELECT TOP 1 su.*
                     FROM [core].[storage_units] su WITH (UPDLOCK, ROWLOCK, READPAST)
@@ -713,7 +715,8 @@ public class CustomerReservationService : ICustomerReservationService
                       )
                     ORDER BY CASE WHEN su.physical_status = {StorageUnitStatusConstants.Available} THEN 0 ELSE 1 END, su.id
                     """)
-                .FirstOrDefaultAsync(ct);
+                .ToListAsync(ct))
+                .FirstOrDefault();
 
             return selected ?? throw AppException.FromError(ReservationErrors.NoAvailableUnits);
         }

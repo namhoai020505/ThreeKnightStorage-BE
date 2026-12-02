@@ -558,6 +558,12 @@ public partial class FacilityStaffService
                 });
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
+                // Follow trg_invoice_status_transition: draft -> open -> overdue
+                penInv.Status = InvoiceStatusConstants.Open;
+                penInv.OpenedAt = now;
+                penInv.UpdatedAt = now;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
                 penInv.Status = InvoiceStatusConstants.Overdue;
                 penInv.UpdatedAt = DateTimeOffset.UtcNow;
                 await _dbContext.SaveChangesAsync(cancellationToken);
