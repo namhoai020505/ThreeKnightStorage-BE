@@ -83,6 +83,7 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
             .Select(u => new
             {
                 u.FacilityId,
+                u.UnitTypeId,
                 u.PhysicalStatus,
                 IsBlocked = u.UnitAllocations.Any(a =>
                     a.Status == AllocationStatusConstants.Active &&
@@ -108,17 +109,24 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
         var activeRates = await db.FacilityRates
             .AsNoTracking()
             .Where(r => facilityIds.Contains(r.FacilityId) && r.ValidFrom <= maxToday && (r.ValidTo == null || r.ValidTo > minToday))
-            .Select(r => new { r.FacilityId, r.ValidFrom, r.ValidTo, r.MonthlyRate })
+            .Select(r => new { r.FacilityId, r.UnitTypeId, r.ValidFrom, r.ValidTo, r.MonthlyRate })
             .ToListAsync(ct);
 
-        var rates = activeRates
+        var validRates = activeRates
             .Where(r =>
             {
                 var facilityToday = facilityTodayById[r.FacilityId];
                 return r.ValidFrom <= facilityToday && (r.ValidTo == null || r.ValidTo > facilityToday);
             })
+            .ToList();
+
+        var rates = validRates
             .GroupBy(r => r.FacilityId)
             .ToDictionary(g => g.Key, g => (decimal?)g.Min(r => r.MonthlyRate));
+
+        var pricedFacilityUnitTypes = validRates
+            .Select(r => (r.FacilityId, r.UnitTypeId))
+            .ToHashSet();
 
         return facilities.Select(f => new FacilitySummaryDto
         {
@@ -134,6 +142,7 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
             ClosingTime = f.ClosingTime,
             MinMonthlyRate = rates.GetValueOrDefault(f.Id),
             AvailableUnitCount = unitRows.Count(u => u.FacilityId == f.Id && !u.IsBlocked &&
+                pricedFacilityUnitTypes.Contains((u.FacilityId, u.UnitTypeId)) &&
                 (u.PhysicalStatus == StorageUnitStatusConstants.Available ||
                  (u.PhysicalStatus == StorageUnitStatusConstants.Reserved && u.HasExpiredPendingHold)))
         }).ToList();
@@ -179,30 +188,33 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
             .OrderByDescending(r => r.ValidFrom)
             .ToListAsync(ct);
 
-        var types = units.GroupBy(x => x.UnitTypeId).Select(g =>
-        {
-            var t = g.First().UnitType;
-            var activeRate = rates.FirstOrDefault(r => r.UnitTypeId == t.Id);
-            var availableCount = g.Count(x => !x.IsBlocked &&
-                (x.PhysicalStatus == StorageUnitStatusConstants.Available ||
-                 (x.PhysicalStatus == StorageUnitStatusConstants.Reserved && x.HasExpiredPendingHold)));
-
-            return new UnitTypeAvailabilityDto
+        var types = units
+            .GroupBy(x => x.UnitTypeId)
+            .Select(g =>
             {
-                UnitTypeId = t.Id,
-                Code = t.Code,
-                Name = t.Name,
-                WidthM = t.WidthM,
-                LengthM = t.LengthM,
-                HeightM = t.HeightM,
-                AreaM2 = t.AreaM2,
-                VolumeM3 = t.VolumeM3,
-                MonthlyRate = activeRate?.MonthlyRate,
-                DepositAmount = activeRate?.DepositAmount,
-                BookingFee = activeRate?.BookingFee,
-                AvailableUnitCount = availableCount
-            };
-        }).ToList();
+                var t = g.First().UnitType;
+                var activeRate = rates.FirstOrDefault(r => r.UnitTypeId == t.Id);
+                var availableCount = g.Count(x => !x.IsBlocked &&
+                    (x.PhysicalStatus == StorageUnitStatusConstants.Available ||
+                     (x.PhysicalStatus == StorageUnitStatusConstants.Reserved && x.HasExpiredPendingHold)));
+
+                return new UnitTypeAvailabilityDto
+                {
+                    UnitTypeId = t.Id,
+                    Code = t.Code,
+                    Name = t.Name,
+                    WidthM = t.WidthM,
+                    LengthM = t.LengthM,
+                    HeightM = t.HeightM,
+                    AreaM2 = t.AreaM2,
+                    VolumeM3 = t.VolumeM3,
+                    MonthlyRate = activeRate?.MonthlyRate,
+                    DepositAmount = activeRate?.DepositAmount,
+                    BookingFee = activeRate?.BookingFee,
+                    AvailableUnitCount = availableCount
+                };
+            })
+            .ToList();
 
         return new FacilityDetailDto
         {
@@ -287,8 +299,7 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
                      (a.Reservation!.Status == ReservationStatusConstants.Pending ||
                       a.Reservation.Status == ReservationStatusConstants.AwaitingDeposit) &&
                      a.Reservation.HoldUntil <= now))))
-            .Select(u => new
-            {
+            .Select(u => new BookableUnitRow(
                 u.Id,
                 u.FacilityId,
                 u.UnitTypeId,
@@ -304,45 +315,10 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
                 u.CustomMonthlyRate,
                 u.ImageUrl,
                 u.UnitType,
-                u.UnitMapPosition
-            })
+                u.UnitMapPosition))
             .ToListAsync(ct);
 
-        return units.Select(u =>
-        {
-            var len = u.CustomLengthM ?? u.UnitType?.LengthM;
-            var wid = u.CustomWidthM ?? u.UnitType?.WidthM;
-            var hei = u.CustomHeightM ?? u.UnitType?.HeightM;
-            var area = u.CustomAreaM2 ?? (u.CustomLengthM.HasValue && u.CustomWidthM.HasValue ? u.CustomLengthM.Value * u.CustomWidthM.Value : u.UnitType?.AreaM2);
-            var catName = !string.IsNullOrWhiteSpace(u.StorageCategory) ? u.StorageCategory : u.UnitType?.Name;
-            var monthlyRate = (u.CustomMonthlyRate.HasValue && u.CustomMonthlyRate.Value > 0)
-                ? u.CustomMonthlyRate.Value
-                : (rates.FirstOrDefault(r => r.FacilityId == u.FacilityId && r.UnitTypeId == u.UnitTypeId)?.MonthlyRate ?? 0m);
-
-            return new AvailableUnitDto
-            {
-                Id = u.Id,
-                FacilityId = u.FacilityId,
-                UnitTypeId = u.UnitTypeId,
-                FacilityAreaId = u.AreaId,
-                UnitCode = u.UnitCode,
-                FloorLabel = u.FloorLabel,
-                ZoneLabel = u.ZoneLabel,
-                CategoryName = catName,
-                StorageCategory = catName,
-                Length = len,
-                Width = wid,
-                Height = hei,
-                Area = area,
-                AreaM2 = area,
-                MonthlyRate = monthlyRate,
-                CustomMonthlyRate = u.CustomMonthlyRate,
-                ImageUrl = u.ImageUrl,
-                MapPosition = u.UnitMapPosition is { } pos
-                    ? new UnitMapPositionDto(pos.X, pos.Y, pos.Width, pos.Height)
-                    : null
-            };
-        }).ToList();
+        return MapBookableUnits(units, rates, requirePublishedRate: false);
     }
 
     public async Task<IReadOnlyList<AvailableUnitDto>> GetAvailableUnitsAsync(
@@ -394,8 +370,7 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
             .OrderBy(u => u.FloorLabel)
             .ThenBy(u => u.ZoneLabel)
             .ThenBy(u => u.UnitCode)
-            .Select(u => new
-            {
+            .Select(u => new BookableUnitRow(
                 u.Id,
                 u.FacilityId,
                 u.UnitTypeId,
@@ -411,45 +386,10 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
                 u.CustomMonthlyRate,
                 u.ImageUrl,
                 u.UnitType,
-                u.UnitMapPosition
-            })
+                u.UnitMapPosition))
             .ToListAsync(cancellationToken);
 
-        return units.Select(u =>
-        {
-            var len = u.CustomLengthM ?? u.UnitType?.LengthM;
-            var wid = u.CustomWidthM ?? u.UnitType?.WidthM;
-            var hei = u.CustomHeightM ?? u.UnitType?.HeightM;
-            var area = u.CustomAreaM2 ?? (u.CustomLengthM.HasValue && u.CustomWidthM.HasValue ? u.CustomLengthM.Value * u.CustomWidthM.Value : u.UnitType?.AreaM2);
-            var catName = !string.IsNullOrWhiteSpace(u.StorageCategory) ? u.StorageCategory : u.UnitType?.Name;
-            var monthlyRate = (u.CustomMonthlyRate.HasValue && u.CustomMonthlyRate.Value > 0)
-                ? u.CustomMonthlyRate.Value
-                : (rates.FirstOrDefault(r => r.UnitTypeId == u.UnitTypeId)?.MonthlyRate ?? 0m);
-
-            return new AvailableUnitDto
-            {
-                Id = u.Id,
-                FacilityId = u.FacilityId,
-                UnitTypeId = u.UnitTypeId,
-                FacilityAreaId = u.AreaId,
-                UnitCode = u.UnitCode,
-                FloorLabel = u.FloorLabel,
-                ZoneLabel = u.ZoneLabel,
-                CategoryName = catName,
-                StorageCategory = catName,
-                Length = len,
-                Width = wid,
-                Height = hei,
-                Area = area,
-                AreaM2 = area,
-                MonthlyRate = monthlyRate,
-                CustomMonthlyRate = u.CustomMonthlyRate,
-                ImageUrl = u.ImageUrl,
-                MapPosition = u.UnitMapPosition is { } pos
-                    ? new UnitMapPositionDto(pos.X, pos.Y, pos.Width, pos.Height)
-                    : null
-            };
-        }).ToList();
+        return MapBookableUnits(units, rates, requirePublishedRate: true);
     }
 
 
@@ -609,4 +549,80 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
             .Where(r => r.FacilityId == facilityId && r.ValidFrom <= today && (r.ValidTo == null || r.ValidTo > today))
             .OrderByDescending(r => r.ValidFrom);
     }
+
+    private static IReadOnlyList<AvailableUnitDto> MapBookableUnits(
+        IEnumerable<BookableUnitRow> units,
+        IEnumerable<FacilityRate> rates,
+        bool requirePublishedRate)
+    {
+        // PricingEngine and CreateReservationAsync both require an active FacilityRate for (FacilityId, UnitTypeId).
+        var publishedRates = rates
+            .GroupBy(r => (r.FacilityId, r.UnitTypeId))
+            .ToDictionary(g => g.Key, g => g.First().MonthlyRate);
+
+        var result = new List<AvailableUnitDto>();
+        foreach (var u in units)
+        {
+            var hasPublishedRate = publishedRates.TryGetValue((u.FacilityId, u.UnitTypeId), out var publishedRate);
+            if (requirePublishedRate && !hasPublishedRate)
+                continue;
+
+            var monthlyRate = (u.CustomMonthlyRate.HasValue && u.CustomMonthlyRate.Value > 0)
+                ? u.CustomMonthlyRate.Value
+                : (hasPublishedRate ? publishedRate : 0m);
+
+            if (requirePublishedRate && monthlyRate <= 0)
+                continue;
+
+            var len = u.CustomLengthM ?? u.UnitType?.LengthM;
+            var wid = u.CustomWidthM ?? u.UnitType?.WidthM;
+            var hei = u.CustomHeightM ?? u.UnitType?.HeightM;
+            var area = u.CustomAreaM2 ?? (u.CustomLengthM.HasValue && u.CustomWidthM.HasValue ? u.CustomLengthM.Value * u.CustomWidthM.Value : u.UnitType?.AreaM2);
+            var catName = !string.IsNullOrWhiteSpace(u.StorageCategory) ? u.StorageCategory : u.UnitType?.Name;
+
+            result.Add(new AvailableUnitDto
+            {
+                Id = u.Id,
+                FacilityId = u.FacilityId,
+                UnitTypeId = u.UnitTypeId,
+                FacilityAreaId = u.AreaId,
+                UnitCode = u.UnitCode,
+                FloorLabel = u.FloorLabel,
+                ZoneLabel = u.ZoneLabel,
+                CategoryName = catName,
+                StorageCategory = catName,
+                Length = len,
+                Width = wid,
+                Height = hei,
+                Area = area,
+                AreaM2 = area,
+                MonthlyRate = monthlyRate,
+                CustomMonthlyRate = u.CustomMonthlyRate,
+                ImageUrl = u.ImageUrl,
+                MapPosition = u.UnitMapPosition is { } pos
+                    ? new UnitMapPositionDto(pos.X, pos.Y, pos.Width, pos.Height)
+                    : null
+            });
+        }
+
+        return result;
+    }
+
+    private sealed record BookableUnitRow(
+        long Id,
+        long FacilityId,
+        long UnitTypeId,
+        long? AreaId,
+        string UnitCode,
+        string? FloorLabel,
+        string? ZoneLabel,
+        decimal? CustomLengthM,
+        decimal? CustomWidthM,
+        decimal? CustomHeightM,
+        decimal? CustomAreaM2,
+        string? StorageCategory,
+        decimal? CustomMonthlyRate,
+        string? ImageUrl,
+        UnitType? UnitType,
+        UnitMapPosition? UnitMapPosition);
 }

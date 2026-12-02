@@ -108,37 +108,54 @@ BEGIN TRY
         [updated_at] = SYSUTCDATETIME()
     WHERE [id] NOT IN (@FacTD, @FacCG);
 
-    PRINT N'>>> 4. Chuẩn hóa 5 loại kho & biểu giá (1.000đ - 2.000đ, 100đ/m2)...';
-    -- Cập nhật price_ranges từ 1.000đ đến 2.000đ
-    UPDATE [core].[price_ranges]
-    SET [min_monthly_rate] = 1000.00,
-        [max_monthly_rate] = 2000.00;
+    PRINT N'>>> 4. Chuẩn hóa 8 loại kho, price_ranges & biểu giá facility_rates (1.000đ - 2.000đ, 100đ/m2)...';
+    -- Đảm bảo mọi unit_type đang có đều có price_range (1.000đ - 2.000đ) để thỏa trigger trg_facility_rates_validate_price_range
+    MERGE INTO [core].[price_ranges] AS target
+    USING (
+        SELECT [id] AS unit_type_id
+        FROM [core].[unit_types]
+        WHERE [is_active] = 1
+    ) AS src
+    ON target.[unit_type_id] = src.unit_type_id
+       AND target.[valid_from] <= '2026-01-01'
+       AND (target.[valid_to] IS NULL OR target.[valid_to] > '2026-01-01')
+    WHEN MATCHED THEN
+        UPDATE SET [min_monthly_rate] = 1000.00, [max_monthly_rate] = 2000.00
+    WHEN NOT MATCHED THEN
+        INSERT ([unit_type_id], [min_monthly_rate], [max_monthly_rate], [valid_from], [created_at])
+        VALUES (src.unit_type_id, 1000.00, 2000.00, '2026-01-01', SYSUTCDATETIME());
 
-    -- Biểu giá cơ sở (facility_rates) từ 1.000đ - 2.000đ cho cả 2 cơ sở
-    UPDATE [core].[facility_rates]
-    SET [monthly_rate] = CASE [unit_type_id]
-            WHEN 1 THEN 1000.00
-            WHEN 2 THEN 1200.00
-            WHEN 3 THEN 1600.00
-            WHEN 4 THEN 1800.00
-            WHEN 5 THEN 2000.00
-            WHEN 6 THEN 1000.00
-            WHEN 7 THEN 1300.00
-            WHEN 8 THEN 1400.00
-            ELSE 1500.00
-        END,
-        [deposit_amount] = CASE [unit_type_id]
-            WHEN 1 THEN 1000.00
-            WHEN 2 THEN 1200.00
-            WHEN 3 THEN 1600.00
-            WHEN 4 THEN 1800.00
-            WHEN 5 THEN 2000.00
-            WHEN 6 THEN 1000.00
-            WHEN 7 THEN 1300.00
-            WHEN 8 THEN 1400.00
-            ELSE 1500.00
-        END
-    WHERE [facility_id] IN (@FacTD, @FacCG);
+    -- Đảm bảo cả 2 cơ sở (@FacTD, @FacCG) đều có biểu giá facility_rates cho mọi unit_type đang active
+    MERGE INTO [core].[facility_rates] AS target
+    USING (
+        SELECT
+            f.facility_id,
+            ut.[id] AS unit_type_id,
+            CASE ut.[id]
+                WHEN 1 THEN 1000.00
+                WHEN 2 THEN 1200.00
+                WHEN 3 THEN 1600.00
+                WHEN 4 THEN 1800.00
+                WHEN 5 THEN 2000.00
+                WHEN 6 THEN 1000.00
+                WHEN 7 THEN 1300.00
+                WHEN 8 THEN 1400.00
+                ELSE 1500.00
+            END AS rate_amount
+        FROM (VALUES (@FacTD), (@FacCG)) AS f(facility_id)
+        CROSS JOIN [core].[unit_types] ut
+        WHERE ut.[is_active] = 1
+    ) AS src
+    ON target.[facility_id] = src.facility_id
+       AND target.[unit_type_id] = src.unit_type_id
+       AND target.[valid_to] IS NULL
+    WHEN MATCHED THEN
+        UPDATE SET
+            [monthly_rate] = src.rate_amount,
+            [deposit_amount] = src.rate_amount
+    WHEN NOT MATCHED THEN
+        INSERT ([facility_id], [unit_type_id], [monthly_rate], [deposit_amount], [booking_fee], [valid_from], [created_at])
+        VALUES (src.facility_id, src.unit_type_id, src.rate_amount, src.rate_amount, 50000.00, '2026-01-01', SYSUTCDATETIME());
 
     PRINT N'>>> 5. Chuẩn hóa đúng 20 ô kho mỗi cơ sở (A-101..A-110, B-101..B-110) với giá 100đ/m2...';
     -- Ẩn tất cả các ô kho ở các cơ sở không kích hoạt
@@ -351,6 +368,10 @@ BEGIN TRY
     PRINT N'>>> 6. Tạo/Cập nhật các tài khoản với MẬT KHẨU = 1...';
     -- Mật khẩu "1" (BCrypt factor 11): $2a$11$HWcRgUvFaROkssbvAG.1COvFAbaL1dHcF0tCNYHP5B3vyCsdSGZ0O
     DECLARE @PasswordHash NVARCHAR(255) = N'$2a$11$HWcRgUvFaROkssbvAG.1COvFAbaL1dHcF0tCNYHP5B3vyCsdSGZ0O';
+    DECLARE @RoleCustomerId SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'storage_customer');
+    DECLARE @RoleStaffId    SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'facility_staff');
+    DECLARE @RoleManagerId  SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'facility_manager');
+    DECLARE @RoleAdminId    SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'system_administrator');
 
     -- 6.1. ADMIN (admin@gmail.com)
     IF NOT EXISTS (SELECT 1 FROM [core].[users] WHERE [email] = 'admin@gmail.com')
@@ -367,7 +388,7 @@ BEGIN TRY
 
     DECLARE @AdminId BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'admin@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @AdminId;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@AdminId, 5); -- system_administrator
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@AdminId, @RoleAdminId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @AdminId)
         INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
@@ -390,7 +411,7 @@ BEGIN TRY
 
     DECLARE @ManagerId BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'manager@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @ManagerId;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@ManagerId, 3); -- facility_manager
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@ManagerId, @RoleManagerId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @ManagerId)
         INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
@@ -417,7 +438,7 @@ BEGIN TRY
 
     DECLARE @Manager1Id BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'manager1@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @Manager1Id;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@Manager1Id, 3); -- facility_manager
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@Manager1Id, @RoleManagerId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @Manager1Id)
         INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
@@ -444,7 +465,7 @@ BEGIN TRY
 
     DECLARE @StaffId BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'staff@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @StaffId;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@StaffId, 2); -- facility_staff
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@StaffId, @RoleStaffId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @StaffId)
         INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
@@ -471,7 +492,7 @@ BEGIN TRY
 
     DECLARE @Staff1Id BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'staff1@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @Staff1Id;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@Staff1Id, 2); -- facility_staff
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@Staff1Id, @RoleStaffId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @Staff1Id)
         INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
@@ -498,7 +519,7 @@ BEGIN TRY
 
     DECLARE @CustomerId BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'customer@gmail.com');
     DELETE FROM [core].[user_roles] WHERE [user_id] = @CustomerId;
-    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@CustomerId, 1); -- storage_customer
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@CustomerId, @RoleCustomerId);
 
     IF NOT EXISTS (SELECT 1 FROM [core].[customer_profiles] WHERE [user_id] = @CustomerId)
         INSERT INTO [core].[customer_profiles] ([user_id], [full_name], [identity_number], [address], [created_at], [updated_at])
