@@ -919,6 +919,8 @@ public partial class FacilityManagerService : IFacilityManagerService
 
             .Include(r => r.RequestedUnitType)
 
+            .Include(r => r.SupportTicket)
+
             .Where(r => r.FromUnit.FacilityId == facilityId || r.RequestedFacilityId == facilityId)
 
             .OrderByDescending(r => r.CreatedAt)
@@ -973,6 +975,12 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 RequestedBy = r.RequestedBy,
 
+                SupportTicketId = r.SupportTicketId,
+
+                SupportTicketNo = r.SupportTicket != null ? r.SupportTicket.TicketNo : null,
+
+                TransferType = r.TransferType,
+
                 ReviewedBy = r.ReviewedBy,
 
                 ReviewedAt = r.ReviewedAt,
@@ -1019,6 +1027,8 @@ public partial class FacilityManagerService : IFacilityManagerService
 
             .Include(r => r.RequestedUnitType)
 
+            .Include(r => r.SupportTicket)
+
             .FirstOrDefaultAsync(r => r.Id == transferRequestId, cancellationToken);
 
 
@@ -1034,7 +1044,12 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
         var currentStatus = (transferReq.Status ?? string.Empty).Trim().ToLowerInvariant();
-        if (currentStatus is TransferRequestStatusConstants.Completed or TransferRequestStatusConstants.Rejected or TransferRequestStatusConstants.Cancelled)
+        if (transferReq.ReviewedAt.HasValue
+            || currentStatus is TransferRequestStatusConstants.Completed
+                or TransferRequestStatusConstants.Rejected
+                or TransferRequestStatusConstants.Cancelled
+                or TransferRequestStatusConstants.CancelledOverdueMoveOut
+                or TransferRequestStatusConstants.MovedOutInTransit)
             throw AppException.FromError(ManagerErrors.TransferRequestNotPending);
 
         var decision = (request.Decision ?? string.Empty).Trim().ToLowerInvariant();
@@ -1042,86 +1057,57 @@ public partial class FacilityManagerService : IFacilityManagerService
             throw AppException.FromError(ManagerErrors.InvalidDecision);
 
         var now = DateTimeOffset.UtcNow;
-
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-
-
+        var expectedFacilityId = transferReq.RequestedFacilityId > 0
+            ? transferReq.RequestedFacilityId
+            : transferReq.FromUnit.FacilityId;
 
         if (decision == "approved")
-
         {
+            if (expectedFacilityId != transferReq.FromUnit.FacilityId)
+            {
+                await EnsureFacilityAccessAsync(expectedFacilityId, currentUserId, isSystemAdmin, cancellationToken);
+            }
 
             StorageUnit? targetUnit = null;
 
             if (request.TargetUnitId.HasValue && request.TargetUnitId.Value > 0)
-
             {
-
                 targetUnit = await _dbContext.StorageUnits
-
                     .Include(u => u.UnitType)
-
                     .FirstOrDefaultAsync(u => u.Id == request.TargetUnitId.Value, cancellationToken);
 
-
-
                 if (targetUnit == null)
-
                     throw new AppException(Error.NotFound("StorageUnit.NotFound", "Không tìm thấy ô kho chỉ định."));
 
-
-
-                if (targetUnit.FacilityId != transferReq.RequestedFacilityId && targetUnit.FacilityId != transferReq.FromUnit.FacilityId)
-
+                if (targetUnit.FacilityId != expectedFacilityId)
                     throw new AppException(Error.Validation("StorageUnit.DifferentFacility", "Ô kho chỉ định không thuộc cơ sở chuyển đổi."));
 
+                var isSameReservedUnit = transferReq.ToUnitId == targetUnit.Id
+                    && string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Reserved, StringComparison.OrdinalIgnoreCase);
 
-
-                if (!string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Available, StringComparison.OrdinalIgnoreCase))
-
+                if (!isSameReservedUnit && !string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Available, StringComparison.OrdinalIgnoreCase))
                     throw new AppException(Error.Validation("StorageUnit.NotAvailable", "Ô kho chỉ định hiện không sẵn sàng (Available)."));
-
             }
-
             else
-
             {
-
                 targetUnit = await _dbContext.StorageUnits
-
                     .Include(u => u.UnitType)
-
-                    .Where(u => (u.FacilityId == transferReq.RequestedFacilityId || u.FacilityId == transferReq.FromUnit.FacilityId)
-
+                    .Where(u => u.FacilityId == expectedFacilityId
                                 && u.UnitTypeId == transferReq.RequestedUnitTypeId
-
                                 && u.PhysicalStatus.ToLower() == StorageUnitStatusConstants.Available
-
                                 && u.Id != transferReq.FromUnitId)
-
                     .FirstOrDefaultAsync(cancellationToken);
 
-
-
                 if (targetUnit == null)
-
                 {
-
                     targetUnit = await _dbContext.StorageUnits
-
                         .Include(u => u.UnitType)
-
-                        .Where(u => (u.FacilityId == transferReq.RequestedFacilityId || u.FacilityId == transferReq.FromUnit.FacilityId)
-
+                        .Where(u => u.FacilityId == expectedFacilityId
                                     && u.PhysicalStatus.ToLower() == StorageUnitStatusConstants.Available
-
                                     && u.Id != transferReq.FromUnitId)
-
                         .FirstOrDefaultAsync(cancellationToken);
-
                 }
-
-
 
                 if (targetUnit == null)
                     throw new AppException(Error.Validation("StorageUnit.NoneAvailable", "Không còn ô kho trống phù hợp tại cơ sở để thực hiện chuyển đổi."));
@@ -1132,7 +1118,114 @@ public partial class FacilityManagerService : IFacilityManagerService
                 await EnsureFacilityAccessAsync(targetUnit.FacilityId, currentUserId, isSystemAdmin, cancellationToken);
             }
 
+            var billingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transferReq.Id}";
+            var transferInvoice = await _dbContext.Invoices
+                .FirstOrDefaultAsync(i => (transferReq.TargetInvoiceId.HasValue && i.Id == transferReq.TargetInvoiceId.Value)
+                                       || (i.AgreementId == transferReq.AgreementId
+                                           && i.BillingPeriod == billingPeriod
+                                           && i.Status != InvoiceStatusConstants.Voided),
+                                     cancellationToken);
+
+            var requiresPayment = transferReq.TotalPaidAmount > 0m;
+            var isPaymentSettled = !requiresPayment
+                || currentStatus == TransferRequestStatusConstants.Paid
+                || (transferInvoice != null && transferInvoice.Status == InvoiceStatusConstants.Paid);
+
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+            if (!isPaymentSettled)
+            {
+                var prevTargetStatusUnpaid = targetUnit.PhysicalStatus;
+                if (!string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Reserved, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetUnit.PhysicalStatus = StorageUnitStatusConstants.Reserved;
+                    targetUnit.UpdatedAt = now;
+                    _dbContext.UnitStatusHistories.Add(new UnitStatusHistory
+                    {
+                        StorageUnitId = targetUnit.Id,
+                        OldStatus = prevTargetStatusUnpaid,
+                        NewStatus = StorageUnitStatusConstants.Reserved,
+                        Reason = $"Manager approved transfer #{transferReq.Id}; holding target unit pending customer payment.",
+                        ChangedBy = currentUserId,
+                        ChangedAt = now
+                    });
+                }
+
+                if (transferInvoice == null)
+                {
+                    var generatedInvoice = new Invoice
+                    {
+                        InvoiceNo = $"{TransferConstants.InvoicePrefix}{now:yyyyMMdd}-{transferReq.Id:D6}",
+                        CustomerId = transferReq.Agreement.CustomerId,
+                        AgreementId = transferReq.AgreementId,
+                        BillingPeriod = billingPeriod,
+                        IssueDate = today,
+                        DueDate = transferReq.MoveOutDate >= today ? transferReq.MoveOutDate : today,
+                        Currency = PaymentConstants.CurrencyVnd,
+                        SubtotalAmount = transferReq.TotalPaidAmount,
+                        TotalAmount = transferReq.TotalPaidAmount,
+                        Status = InvoiceStatusConstants.Open,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    _dbContext.Invoices.Add(generatedInvoice);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+
+                    transferReq.TargetInvoiceId = generatedInvoice.Id;
+                    _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Rent, Description = $"Transfer price difference #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.DiffRentAmount, LineAmount = transferReq.DiffRentAmount, Metadata = "{}" });
+                    _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Deposit, Description = $"Transfer deposit difference #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.DiffDepositAmount, LineAmount = transferReq.DiffDepositAmount, Metadata = "{}" });
+                    if (transferReq.CleaningFee > 0)
+                    {
+                        _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Fee, Description = $"Phí chuyển đổi / vệ sinh kho liên cơ sở #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.CleaningFee, LineAmount = transferReq.CleaningFee, Metadata = "{}" });
+                    }
+                }
+
+                transferReq.ToUnitId = targetUnit.Id;
+                transferReq.ToUnit = targetUnit;
+                transferReq.Status = TransferRequestStatusConstants.PendingPayment;
+                transferReq.ReviewedBy = currentUserId;
+                transferReq.ReviewedAt = now;
+                var approvedNote = !string.IsNullOrWhiteSpace(request.ReviewNotes)
+                    ? $"{transferReq.Reason} | Phê duyệt: {request.ReviewNotes}"
+                    : transferReq.Reason;
+                transferReq.Reason = approvedNote.Length <= 255 ? approvedNote : approvedNote[..255];
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                return new ManagerTransferRequestDto
+                {
+                    Id = transferReq.Id,
+                    AgreementId = transferReq.AgreementId,
+                    AgreementNo = transferReq.Agreement.AgreementNo,
+                    CustomerId = transferReq.Agreement.CustomerId,
+                    CustomerName = transferReq.Agreement.Customer.FullName,
+                    CustomerPhone = transferReq.Agreement.Customer.User.PhoneNumber ?? string.Empty,
+                    FromUnitId = transferReq.FromUnitId,
+                    FromUnitCode = transferReq.FromUnit.UnitCode,
+                    RequestedUnitTypeId = transferReq.RequestedUnitTypeId,
+                    RequestedUnitTypeName = transferReq.RequestedUnitType.Name,
+                    RequestedFacilityId = transferReq.RequestedFacilityId,
+                    MoveOutDate = transferReq.MoveOutDate,
+                    MoveInDate = transferReq.MoveInDate,
+                    DiffRentAmount = transferReq.DiffRentAmount,
+                    DiffDepositAmount = transferReq.DiffDepositAmount,
+                    TotalPaidAmount = transferReq.TotalPaidAmount,
+                    RescheduleCount = transferReq.RescheduleCount,
+                    ToUnitId = transferReq.ToUnitId,
+                    ToUnitCode = transferReq.ToUnit?.UnitCode,
+                    RequestedEffectiveDate = transferReq.RequestedEffectiveDate,
+                    Reason = transferReq.Reason,
+                    Status = transferReq.Status,
+                    RequestedBy = transferReq.RequestedBy,
+                    SupportTicketId = transferReq.SupportTicketId,
+                    SupportTicketNo = transferReq.SupportTicket?.TicketNo,
+                    TransferType = transferReq.TransferType,
+                    ReviewedBy = transferReq.ReviewedBy,
+                    ReviewedAt = transferReq.ReviewedAt,
+                    CreatedAt = transferReq.CreatedAt
+                };
+            }
 
 
 
@@ -1338,13 +1431,10 @@ public partial class FacilityManagerService : IFacilityManagerService
 
             transferReq.CompletedAt = now;
 
-            transferReq.Reason = !string.IsNullOrWhiteSpace(request.ReviewNotes)
-
+            var approvedReason = !string.IsNullOrWhiteSpace(request.ReviewNotes)
                 ? $"{transferReq.Reason} | Phê duyệt: {request.ReviewNotes}"
-
                 : transferReq.Reason;
-
-
+            transferReq.Reason = approvedReason.Length <= 255 ? approvedReason : approvedReason[..255];
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -1360,99 +1450,137 @@ public partial class FacilityManagerService : IFacilityManagerService
                     }
                     ticket.UpdatedAt = now;
                 }
-                await _dbContext.SaveChangesAsync(cancellationToken);
             }
 
-            await transaction.CommitAsync(cancellationToken);
-
-
-
-            transferReq.ToUnit = targetUnit;
-
-        }
-
-        else
-
-        {
-
-            transferReq.Status = "rejected";
-
-            transferReq.ReviewedBy = currentUserId;
-
-            transferReq.ReviewedAt = now;
-
-            transferReq.Reason = !string.IsNullOrWhiteSpace(request.ReviewNotes)
-
-                ? $"{transferReq.Reason} | Từ chối: {request.ReviewNotes}"
-
-                : transferReq.Reason;
-
-
+            if (transferReq.SupportTicketId.HasValue)
+            {
+                var transferTicket = linkedTickets?.FirstOrDefault(t => t.Id == transferReq.SupportTicketId.Value)
+                    ?? await _dbContext.SupportTickets.FirstOrDefaultAsync(t => t.Id == transferReq.SupportTicketId.Value, cancellationToken);
+                if (transferTicket != null && transferTicket.Status is not (TicketStatusConstants.Resolved or TicketStatusConstants.Closed or TicketStatusConstants.Cancelled))
+                {
+                    transferTicket.Status = TicketStatusConstants.Resolved;
+                    transferTicket.ResolvedAt = now;
+                    transferTicket.Resolution = $"Đã phê duyệt và hoàn tất chuyển kho theo yêu cầu #{transferReq.Id}.";
+                    transferTicket.UpdatedAt = now;
+                }
+            }
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await transaction.CommitAsync(cancellationToken);
+
+            transferReq.ToUnit = targetUnit;
+        }
+        else
+        {
+            if (transferReq.ToUnit != null && string.Equals(transferReq.ToUnit.PhysicalStatus, StorageUnitStatusConstants.Reserved, StringComparison.OrdinalIgnoreCase))
+            {
+                transferReq.ToUnit.PhysicalStatus = StorageUnitStatusConstants.Available;
+                transferReq.ToUnit.UpdatedAt = now;
+            }
+
+            var billingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transferReq.Id}";
+            var invoices = await _dbContext.Invoices
+                .Where(i => (transferReq.TargetInvoiceId.HasValue && i.Id == transferReq.TargetInvoiceId.Value)
+                         || (i.AgreementId == transferReq.AgreementId && i.BillingPeriod == billingPeriod))
+                .ToListAsync(cancellationToken);
+
+            foreach (var inv in invoices)
+            {
+                if (inv.Status != InvoiceStatusConstants.Paid && inv.Status != InvoiceStatusConstants.Voided)
+                {
+                    inv.Status = InvoiceStatusConstants.Voided;
+                    inv.VoidedAt = now;
+                    inv.UpdatedAt = now;
+                }
+                else if (inv.Status == InvoiceStatusConstants.Paid)
+                {
+                    var succeededPayment = await _dbContext.Payments
+                        .FirstOrDefaultAsync(p => p.TargetInvoiceId == inv.Id && p.Status == PaymentConstants.StatusSucceeded, cancellationToken);
+                    if (succeededPayment != null)
+                    {
+                        var existingRefund = await _dbContext.Refunds
+                            .AnyAsync(r => r.PaymentId == succeededPayment.Id && r.Status != "rejected" && r.Status != "failed", cancellationToken);
+                        if (!existingRefund)
+                        {
+                            _dbContext.Refunds.Add(new Refund
+                            {
+                                PaymentId = succeededPayment.Id,
+                                AgreementId = transferReq.AgreementId,
+                                Amount = succeededPayment.Amount,
+                                Currency = PaymentConstants.CurrencyVnd,
+                                Reason = $"Hoàn tiền do từ chối yêu cầu chuyển kho #{transferReq.Id}",
+                                Provider = succeededPayment.Provider,
+                                IdempotencyKey = $"TRF-REJ-RFD-{transferReq.Id}-{succeededPayment.Id}",
+                                Status = RefundStatusConstants.PendingManagerPayout,
+                                RequestedBy = currentUserId,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            });
+                        }
+                    }
+                }
+            }
+
+            if (transferReq.SupportTicketId.HasValue)
+            {
+                var transferTicket = await _dbContext.SupportTickets
+                    .FirstOrDefaultAsync(t => t.Id == transferReq.SupportTicketId.Value, cancellationToken);
+                if (transferTicket != null && transferTicket.Status is not (TicketStatusConstants.Resolved or TicketStatusConstants.Closed or TicketStatusConstants.Cancelled))
+                {
+                    transferTicket.Status = TicketStatusConstants.Resolved;
+                    transferTicket.ResolvedAt = now;
+                    var rejNote = !string.IsNullOrWhiteSpace(request.ReviewNotes)
+                        ? $"Yêu cầu chuyển kho #{transferReq.Id} bị từ chối: {request.ReviewNotes}"
+                        : $"Yêu cầu chuyển kho #{transferReq.Id} bị từ chối bởi Manager.";
+                    transferTicket.Resolution = rejNote.Length <= 255 ? rejNote : rejNote[..255];
+                    transferTicket.UpdatedAt = now;
+                }
+            }
+
+            transferReq.Status = TransferRequestStatusConstants.Rejected;
+            transferReq.ReviewedBy = currentUserId;
+            transferReq.ReviewedAt = now;
+            var rejectedReason = !string.IsNullOrWhiteSpace(request.ReviewNotes)
+                ? $"{transferReq.Reason} | Từ chối: {request.ReviewNotes}"
+                : transferReq.Reason;
+            transferReq.Reason = rejectedReason.Length <= 255 ? rejectedReason : rejectedReason[..255];
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
-
-
         return new ManagerTransferRequestDto
-
         {
-
             Id = transferReq.Id,
-
             AgreementId = transferReq.AgreementId,
-
             AgreementNo = transferReq.Agreement.AgreementNo,
-
             CustomerId = transferReq.Agreement.CustomerId,
-
             CustomerName = transferReq.Agreement.Customer.FullName,
-
             CustomerPhone = transferReq.Agreement.Customer.User.PhoneNumber ?? string.Empty,
-
             FromUnitId = transferReq.FromUnitId,
-
             FromUnitCode = transferReq.FromUnit.UnitCode,
-
             RequestedUnitTypeId = transferReq.RequestedUnitTypeId,
-
             RequestedUnitTypeName = transferReq.RequestedUnitType.Name,
-
             RequestedFacilityId = transferReq.RequestedFacilityId,
-
             MoveOutDate = transferReq.MoveOutDate,
-
             MoveInDate = transferReq.MoveInDate,
-
             DiffRentAmount = transferReq.DiffRentAmount,
-
             DiffDepositAmount = transferReq.DiffDepositAmount,
-
             TotalPaidAmount = transferReq.TotalPaidAmount,
-
             RescheduleCount = transferReq.RescheduleCount,
-
             ToUnitId = transferReq.ToUnitId,
-
             ToUnitCode = transferReq.ToUnit != null ? transferReq.ToUnit.UnitCode : null,
-
             RequestedEffectiveDate = transferReq.RequestedEffectiveDate,
-
             Reason = transferReq.Reason,
-
             Status = transferReq.Status,
-
             RequestedBy = transferReq.RequestedBy,
-
+            SupportTicketId = transferReq.SupportTicketId,
+            SupportTicketNo = transferReq.SupportTicket?.TicketNo,
+            TransferType = transferReq.TransferType,
             ReviewedBy = transferReq.ReviewedBy,
-
             ReviewedAt = transferReq.ReviewedAt,
-
             CreatedAt = transferReq.CreatedAt
-
         };
-
     }
 
 

@@ -1559,73 +1559,37 @@ public partial class CustomerRentalService : ICustomerRentalService
             .FirstOrDefaultAsync(f => f.Id == resolvedFacilityId, cancellationToken);
         targetFacilityName = targetFacility?.Name ?? currentFacilityName;
 
+        string? transferType = null;
         int availableUnitsCount = 0;
         if (requestedUnitTypeId.HasValue)
         {
             var targetType = await _dbContext.UnitTypes.AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Id == requestedUnitTypeId.Value, cancellationToken);
-            targetUnitTypeName = targetType?.Name;
+                .FirstOrDefaultAsync(t => t.Id == requestedUnitTypeId.Value, cancellationToken)
+                ?? throw AppException.FromError(RentalErrors.TargetUnitTypeNotFound);
+            targetUnitTypeName = targetType.Name;
 
-            var targetRate = await _dbContext.FacilityRates
-                .AsNoTracking()
-                .Where(r => r.FacilityId == resolvedFacilityId && r.UnitTypeId == requestedUnitTypeId.Value && r.ValidFrom <= today && (r.ValidTo == null || r.ValidTo >= today))
-                .OrderByDescending(r => r.ValidFrom)
-                .FirstOrDefaultAsync(cancellationToken);
+            if (!await _dbContext.Facilities.AsNoTracking().AnyAsync(f => f.Id == resolvedFacilityId, cancellationToken))
+                throw AppException.FromError(RentalErrors.TargetFacilityNotFound);
 
-            if (targetRate != null)
-            {
-                targetMonthlyRate = targetRate.MonthlyRate;
-                targetDeposit = targetRate.DepositAmount;
-            }
-            else
-            {
-                // Fallback 1: Lấy mức giá chuẩn từ PriceRanges
-                var priceRange = await _dbContext.PriceRanges
-                    .AsNoTracking()
-                    .Where(p => p.UnitTypeId == requestedUnitTypeId.Value && p.ValidFrom <= today && (p.ValidTo == null || p.ValidTo >= today))
-                    .OrderByDescending(p => p.ValidFrom)
-                    .FirstOrDefaultAsync(cancellationToken);
+            var effectiveMoveOut = moveOutDate ?? today;
+            var targetRate = await ResolveStrictTargetFacilityRateAsync(
+                resolvedFacilityId,
+                requestedUnitTypeId.Value,
+                effectiveMoveOut,
+                cancellationToken);
 
-                if (priceRange != null)
-                {
-                    targetMonthlyRate = priceRange.MinMonthlyRate > 0 ? priceRange.MinMonthlyRate : priceRange.MaxMonthlyRate;
-                    targetDeposit = targetMonthlyRate;
-                }
-                else
-                {
-                    // Fallback 2: Lấy FacilityRate của cơ sở khác cùng loại kho
-                    var anyRate = await _dbContext.FacilityRates
-                        .AsNoTracking()
-                        .Where(r => r.UnitTypeId == requestedUnitTypeId.Value && r.ValidFrom <= today && (r.ValidTo == null || r.ValidTo >= today))
-                        .OrderByDescending(r => r.ValidFrom)
-                        .FirstOrDefaultAsync(cancellationToken);
+            targetMonthlyRate = targetRate.MonthlyRate;
+            targetDeposit = targetRate.DepositAmount;
 
-                    if (anyRate != null)
-                    {
-                        targetMonthlyRate = anyRate.MonthlyRate;
-                        targetDeposit = anyRate.DepositAmount;
-                    }
-                    else
-                    {
-                        // Fallback 3: Dùng giá hợp đồng hiện tại
-                        targetMonthlyRate = agreement.MonthlyRateSnapshot;
-                        targetDeposit = agreement.DepositBalance;
-                    }
-                }
-            }
+            var effectiveDeposit = targetDeposit ?? targetMonthlyRate.Value;
+            var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveMoveOut.DayNumber);
 
-            if (targetMonthlyRate.HasValue)
-            {
-                var effectiveDeposit = targetDeposit ?? targetMonthlyRate.Value;
-                var effectiveMoveOut = moveOutDate ?? today;
-                var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveMoveOut.DayNumber);
-
-                diffRent = Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / 30m;
-                diffDeposit = Math.Max(0, effectiveDeposit - agreement.DepositBalance);
-                cleaningFee = isCrossFacility ? _rentalSettings.CrossFacilityCleaningFee : 0m;
-                total = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero) + diffDeposit + cleaningFee;
-                isDowngrade = targetMonthlyRate.Value < agreement.MonthlyRateSnapshot;
-            }
+            diffRent = Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / 30m;
+            diffDeposit = Math.Max(0, effectiveDeposit - agreement.DepositBalance);
+            cleaningFee = isCrossFacility ? _rentalSettings.CrossFacilityCleaningFee : 0m;
+            total = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero) + diffDeposit + cleaningFee;
+            transferType = ClassifyTransferType(targetMonthlyRate.Value, agreement.MonthlyRateSnapshot);
+            isDowngrade = string.Equals(transferType, TransferTypeConstants.Downgrade, StringComparison.Ordinal);
 
             availableUnitsCount = await _dbContext.StorageUnits
                 .AsNoTracking()
@@ -1660,7 +1624,8 @@ public partial class CustomerRentalService : ICustomerRentalService
             TotalRequiredPayment: total,
             IsDowngrade: isDowngrade,
             IsCrossFacility: isCrossFacility,
-            AvailableUnitsCount: availableUnitsCount
+            AvailableUnitsCount: availableUnitsCount,
+            TransferType: transferType
         );
     }
 
@@ -1673,6 +1638,7 @@ public partial class CustomerRentalService : ICustomerRentalService
         var transfer = await _dbContext.UnitTransferRequests.AsNoTracking()
             .Include(t => t.FromUnit)
             .Include(t => t.RequestedUnitType)
+            .Include(t => t.SupportTicket)
             .Where(t => t.AgreementId == agreementId)
             .OrderByDescending(t => t.CreatedAt).ThenByDescending(t => t.Id)
             .FirstOrDefaultAsync(cancellationToken);
@@ -1684,7 +1650,8 @@ public partial class CustomerRentalService : ICustomerRentalService
             .OrderByDescending(i => i.Id).FirstOrDefaultAsync(cancellationToken);
         var amountDue = invoice == null || invoice.Status == InvoiceStatusConstants.Voided
             ? 0 : Math.Max(0, invoice.TotalAmount - invoice.PaidAmount);
-        var holdUntil = transfer.CreatedAt.AddMinutes(_rentalSettings.TransferUnpaidHoldMinutes);
+        var holdAnchor = transfer.ReviewedAt ?? transfer.CreatedAt;
+        var holdUntil = holdAnchor.AddMinutes(_rentalSettings.TransferUnpaidHoldMinutes);
         var prefix = string.IsNullOrWhiteSpace(_paymentSettings.SePay.InvoicePrefix)
             ? SePayConstants.DefaultInvoicePrefix : _paymentSettings.SePay.InvoicePrefix.Trim();
         var content = invoice == null ? null : $"{prefix}{invoice.Id}";
@@ -1701,7 +1668,10 @@ public partial class CustomerRentalService : ICustomerRentalService
             InvoiceId: invoice?.Id, PaymentQrUrl: qr, PaymentContent: content, Reason: transfer.Reason,
             Status: transfer.Status, CreatedAt: transfer.CreatedAt,
             PaymentBankCode: cfg.BankCode, PaymentAccountNo: cfg.AccountNo, PaymentAccountName: cfg.AccountName,
-            AmountDue: amountDue, PaidAmount: invoice?.PaidAmount ?? 0, HoldUntil: holdUntil);
+            AmountDue: amountDue, PaidAmount: invoice?.PaidAmount ?? 0, HoldUntil: holdUntil,
+            TransferType: transfer.TransferType,
+            SupportTicketId: transfer.SupportTicketId,
+            SupportTicketNo: transfer.SupportTicket?.TicketNo);
     }
 
     public async Task<UnitTransferRequestDto> RequestUnitTransferAsync(
@@ -1771,15 +1741,21 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         foreach (var oldTransfer in uncompletedTransfers)
         {
-            if (oldTransfer.Status == TransferRequestStatusConstants.PendingPayment)
+            if ((oldTransfer.Status == TransferRequestStatusConstants.Pending || oldTransfer.Status == TransferRequestStatusConstants.PendingPayment)
+                && !oldTransfer.ReviewedAt.HasValue)
             {
+                var oldPeriod = $"{TransferConstants.BillingPeriodPrefix}{oldTransfer.Id}";
+                var hasPaidInvoice = await _dbContext.Invoices
+                    .AnyAsync(i => i.BillingPeriod == oldPeriod && i.Status == InvoiceStatusConstants.Paid, cancellationToken);
+                if (hasPaidInvoice)
+                    throw AppException.FromError(RentalErrors.TransferRequestAlreadyPending);
+
                 oldTransfer.Status = TransferRequestStatusConstants.Cancelled;
                 if (oldTransfer.ToUnit != null && oldTransfer.ToUnit.PhysicalStatus == StorageUnitStatusConstants.Reserved)
                 {
                     oldTransfer.ToUnit.PhysicalStatus = StorageUnitStatusConstants.Available;
                     oldTransfer.ToUnit.UpdatedAt = DateTimeOffset.UtcNow;
                 }
-                var oldPeriod = $"{TransferConstants.BillingPeriodPrefix}{oldTransfer.Id}";
                 var oldInvoices = await _dbContext.Invoices
                     .Where(i => i.BillingPeriod == oldPeriod && i.Status != InvoiceStatusConstants.Paid)
                     .ToListAsync(cancellationToken);
@@ -1792,7 +1768,7 @@ public partial class CustomerRentalService : ICustomerRentalService
             }
             else
             {
-                // A paid or scheduled transfer is already ongoing
+                // A reviewed, paid, or scheduled transfer is already ongoing
                 throw AppException.FromError(RentalErrors.TransferRequestAlreadyPending);
             }
         }
@@ -1815,63 +1791,21 @@ public partial class CustomerRentalService : ICustomerRentalService
         if (targetType == null)
             throw AppException.FromError(RentalErrors.TargetUnitTypeNotFound);
 
-        var targetFacilityExists = await _dbContext.Facilities
+        var targetFacility = await _dbContext.Facilities
             .AsNoTracking()
-            .AnyAsync(f => f.Id == request.RequestedFacilityId, cancellationToken);
+            .FirstOrDefaultAsync(f => f.Id == request.RequestedFacilityId, cancellationToken);
 
-        if (!targetFacilityExists)
+        if (targetFacility == null)
             throw AppException.FromError(RentalErrors.TargetFacilityNotFound);
 
-        var targetRate = await _dbContext.FacilityRates
-            .AsNoTracking()
-            .Where(r => r.FacilityId == request.RequestedFacilityId && r.UnitTypeId == request.RequestedUnitTypeId && r.ValidFrom <= today && (r.ValidTo == null || r.ValidTo >= today))
-            .OrderByDescending(r => r.ValidFrom)
-            .FirstOrDefaultAsync(cancellationToken);
+        var targetRate = await ResolveStrictTargetFacilityRateAsync(
+            request.RequestedFacilityId,
+            request.RequestedUnitTypeId,
+            request.MoveOutDate,
+            cancellationToken);
 
-        decimal targetMonthlyRate;
-        decimal targetDeposit;
-
-        if (targetRate != null)
-        {
-            targetMonthlyRate = targetRate.MonthlyRate;
-            targetDeposit = targetRate.DepositAmount;
-        }
-        else
-        {
-            // Fallback 1: Lấy mức giá chuẩn từ PriceRanges
-            var priceRange = await _dbContext.PriceRanges
-                .AsNoTracking()
-                .Where(p => p.UnitTypeId == request.RequestedUnitTypeId && p.ValidFrom <= today && (p.ValidTo == null || p.ValidTo >= today))
-                .OrderByDescending(p => p.ValidFrom)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (priceRange != null)
-            {
-                targetMonthlyRate = priceRange.MinMonthlyRate > 0 ? priceRange.MinMonthlyRate : priceRange.MaxMonthlyRate;
-                targetDeposit = targetMonthlyRate;
-            }
-            else
-            {
-                // Fallback 2: Lấy FacilityRate của cơ sở khác cùng loại kho
-                var anyRate = await _dbContext.FacilityRates
-                    .AsNoTracking()
-                    .Where(r => r.UnitTypeId == request.RequestedUnitTypeId && r.ValidFrom <= today && (r.ValidTo == null || r.ValidTo >= today))
-                    .OrderByDescending(r => r.ValidFrom)
-                    .FirstOrDefaultAsync(cancellationToken);
-
-                if (anyRate != null)
-                {
-                    targetMonthlyRate = anyRate.MonthlyRate;
-                    targetDeposit = anyRate.DepositAmount;
-                }
-                else
-                {
-                    // Fallback 3: Dùng giá snapshot hợp đồng hiện tại
-                    targetMonthlyRate = agreement.MonthlyRateSnapshot;
-                    targetDeposit = agreement.DepositBalance;
-                }
-            }
-        }
+        var targetMonthlyRate = targetRate.MonthlyRate;
+        var targetDeposit = targetRate.DepositAmount;
 
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
         if (_dbContext.Database.IsSqlServer())
@@ -1880,8 +1814,8 @@ public partial class CustomerRentalService : ICustomerRentalService
         }
 
         long? invoiceId = null;
-        string? paymentQrUrl = null;
         string? paymentContent = null;
+        string? linkedTicketNo = null;
         UnitTransferRequest transfer;
 
         try
@@ -1890,12 +1824,14 @@ public partial class CustomerRentalService : ICustomerRentalService
             if (_dbContext.Database.IsSqlServer())
             {
                 targetUnit = await _dbContext.StorageUnits
-                    .FromSqlInterpolated($"SELECT TOP 1 * FROM [core].[storage_units] WITH (UPDLOCK, ROWLOCK, READPAST) WHERE facility_id = {request.RequestedFacilityId} AND unit_type_id = {request.RequestedUnitTypeId} AND is_listed = 1 AND physical_status = {StorageUnitStatusConstants.Available}")
+                    .FromSqlInterpolated($"SELECT TOP 1 * FROM [core].[storage_units] WITH (READPAST) WHERE facility_id = {request.RequestedFacilityId} AND unit_type_id = {request.RequestedUnitTypeId} AND is_listed = 1 AND physical_status = {StorageUnitStatusConstants.Available}")
+                    .AsNoTracking()
                     .FirstOrDefaultAsync(cancellationToken);
             }
             else
             {
                 targetUnit = await _dbContext.StorageUnits
+                    .AsNoTracking()
                     .FirstOrDefaultAsync(u => u.FacilityId == request.RequestedFacilityId &&
                                               u.UnitTypeId == request.RequestedUnitTypeId &&
                                               u.PhysicalStatus == StorageUnitStatusConstants.Available,
@@ -1918,9 +1854,59 @@ public partial class CustomerRentalService : ICustomerRentalService
             var isCrossFacility = request.RequestedFacilityId != agreement.FacilityId;
             var cleaningFee = isCrossFacility ? _rentalSettings.CrossFacilityCleaningFee : 0m;
             var total = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero) + diffDeposit + cleaningFee;
-            var isDowngrade = targetMonthlyRate < agreement.MonthlyRateSnapshot && total <= 0m;
+            var transferType = ClassifyTransferType(targetMonthlyRate, agreement.MonthlyRateSnapshot);
+            var trimmedReason = TruncateText(request.Reason.Trim(), 255);
 
             var now = DateTimeOffset.UtcNow;
+            long? supportTicketId = null;
+
+            if (request.SupportTicketId.HasValue)
+            {
+                var existingTicket = await _dbContext.SupportTickets
+                    .FirstOrDefaultAsync(t => t.Id == request.SupportTicketId.Value && t.CustomerId == customerId, cancellationToken)
+                    ?? throw AppException.FromError(RentalErrors.TransferSupportTicketNotFound);
+
+                if (existingTicket.AgreementId != agreement.Id
+                    || existingTicket.FacilityId != agreement.FacilityId
+                    || existingTicket.Status is TicketStatusConstants.Resolved or TicketStatusConstants.Closed or TicketStatusConstants.Cancelled)
+                {
+                    throw AppException.FromError(RentalErrors.InvalidTransferSupportTicket);
+                }
+
+                if (isCrossFacility && existingTicket.Status == TicketStatusConstants.Open)
+                {
+                    existingTicket.Status = TicketStatusConstants.PendingManagerReview;
+                    existingTicket.UpdatedAt = now;
+                }
+
+                supportTicketId = existingTicket.Id;
+                linkedTicketNo = existingTicket.TicketNo;
+            }
+            else if (isCrossFacility)
+            {
+                var subject = TruncateText($"[TRANSFER] Yêu cầu chuyển cơ sở HĐ {agreement.AgreementNo} sang {targetFacility.Code}", 255);
+                var description = TruncateText($"Lý do chuyển cơ sở: {request.Reason.Trim()}", 255);
+                var crossTicket = new SupportTicket
+                {
+                    TicketNo = TicketConstants.GenerateTicketNo(),
+                    CustomerId = agreement.CustomerId,
+                    FacilityId = agreement.FacilityId,
+                    AgreementId = agreement.Id,
+                    StorageUnitId = activeAllocation.StorageUnitId,
+                    Category = TicketCategoryConstants.Unit,
+                    Priority = TicketPriorityConstants.Normal,
+                    Subject = subject,
+                    Description = description,
+                    Status = TicketStatusConstants.PendingManagerReview,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                _dbContext.SupportTickets.Add(crossTicket);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                supportTicketId = crossTicket.Id;
+                linkedTicketNo = crossTicket.TicketNo;
+            }
 
             transfer = new UnitTransferRequest
             {
@@ -1928,8 +1914,8 @@ public partial class CustomerRentalService : ICustomerRentalService
                 RequestedUnitTypeId = request.RequestedUnitTypeId,
                 RequestedFacilityId = request.RequestedFacilityId,
                 FromUnitId = activeAllocation.StorageUnitId,
-                ToUnitId = targetUnit.Id,
-                TransferType = isDowngrade ? "downgrade" : (total > 0 ? "upgrade" : "same_tier"),
+                ToUnitId = null,
+                TransferType = transferType,
                 RequestedEffectiveDate = request.MoveOutDate,
                 MoveOutDate = request.MoveOutDate,
                 MoveInDate = request.MoveInDate,
@@ -1937,57 +1923,19 @@ public partial class CustomerRentalService : ICustomerRentalService
                 DiffDepositAmount = diffDeposit,
                 CleaningFee = cleaningFee,
                 TotalPaidAmount = total,
-                Reason = request.Reason.Trim(),
-                Status = total > 0 ? TransferRequestStatusConstants.PendingPayment : TransferRequestStatusConstants.Completed,
-                CompletedAt = total > 0 ? null : now,
+                Reason = trimmedReason,
+                Status = TransferRequestStatusConstants.Pending,
+                CompletedAt = null,
                 RequestedBy = customerId,
+                SupportTicketId = supportTicketId,
                 CreatedAt = now
             };
 
             _dbContext.UnitTransferRequests.Add(transfer);
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            if (total <= 0)
+            if (total > 0)
             {
-                // Downgrade / 0 VND switch: execute unit transfer immediately without Manager approval
-                var oldUnit = await _dbContext.StorageUnits
-                    .FirstOrDefaultAsync(u => u.Id == activeAllocation.StorageUnitId, cancellationToken);
-                if (oldUnit != null)
-                {
-                    oldUnit.PhysicalStatus = StorageUnitStatusConstants.Available;
-                    oldUnit.UpdatedAt = now;
-                }
-
-                activeAllocation.Status = AllocationStatusConstants.Released;
-                activeAllocation.EndedAt = now;
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                targetUnit.PhysicalStatus = StorageUnitStatusConstants.Occupied;
-                targetUnit.UpdatedAt = now;
-
-                _dbContext.UnitAllocations.Add(new UnitAllocation
-                {
-                    AgreementId = agreement.Id,
-                    StorageUnitId = targetUnit.Id,
-                    AllocationKind = AllocationKindConstants.Rental,
-                    AllocationStartDate = today,
-                    AllocationEndDate = agreement.EndDate,
-                    Status = AllocationStatusConstants.Active,
-                    CreatedAt = now
-                });
-
-                agreement.FacilityId = targetUnit.FacilityId;
-                agreement.MonthlyRateSnapshot = targetMonthlyRate;
-                agreement.UpdatedAt = now;
-
-                await _dbContext.SaveChangesAsync(cancellationToken);
-            }
-            else
-            {
-                // Upgrade: hold target unit until SePay webhook confirms payment
-                targetUnit.PhysicalStatus = StorageUnitStatusConstants.Reserved;
-                targetUnit.UpdatedAt = now;
-
                 var invoice = new Invoice
                 {
                     InvoiceNo = $"{TransferConstants.InvoicePrefix}{now:yyyyMMdd}-{transfer.Id:D6}",
@@ -1995,7 +1943,7 @@ public partial class CustomerRentalService : ICustomerRentalService
                     AgreementId = agreement.Id,
                     BillingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}",
                     IssueDate = today,
-                    DueDate = today,
+                    DueDate = request.MoveOutDate,
                     Currency = PaymentConstants.CurrencyVnd,
                     SubtotalAmount = total,
                     TotalAmount = total,
@@ -2018,9 +1966,9 @@ public partial class CustomerRentalService : ICustomerRentalService
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 invoiceId = invoice.Id;
-                paymentContent = $"{_paymentSettings.SePay.InvoicePrefix}{invoice.Id}";
-                var cfg = _paymentSettings.VietQr;
-                paymentQrUrl = VietQrUrlBuilder.Build(cfg, total, paymentContent);
+                var prefix = string.IsNullOrWhiteSpace(_paymentSettings.SePay.InvoicePrefix)
+                    ? SePayConstants.DefaultInvoicePrefix : _paymentSettings.SePay.InvoicePrefix.Trim();
+                paymentContent = $"{prefix}{invoice.Id}";
             }
 
             if (transaction != null)
@@ -2039,59 +1987,66 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         var fromUnit = await _dbContext.StorageUnits.AsNoTracking().FirstOrDefaultAsync(u => u.Id == transfer.FromUnitId, cancellationToken);
 
-
-
         return new UnitTransferRequestDto(
-
             Id: transfer.Id,
-
             AgreementId: transfer.AgreementId,
-
             FromUnitId: transfer.FromUnitId,
-
             FromUnitCode: fromUnit?.UnitCode,
-
             RequestedUnitTypeId: transfer.RequestedUnitTypeId,
-
             RequestedUnitTypeName: targetType.Name,
-
             RequestedFacilityId: transfer.RequestedFacilityId,
-
             MoveOutDate: transfer.MoveOutDate,
-
             MoveInDate: transfer.MoveInDate,
-
             DiffRentAmount: transfer.DiffRentAmount,
-
             DiffDepositAmount: transfer.DiffDepositAmount,
-
             CleaningFee: transfer.CleaningFee,
-
             TotalPaidAmount: transfer.TotalPaidAmount,
-
             RescheduleCount: transfer.RescheduleCount,
-
             InvoiceId: invoiceId,
-
-            PaymentQrUrl: paymentQrUrl,
-
+            PaymentQrUrl: null,
             PaymentContent: paymentContent,
-
             Reason: transfer.Reason,
-
             Status: transfer.Status,
-
             CreatedAt: transfer.CreatedAt,
             PaymentBankCode: _paymentSettings.VietQr.BankCode,
             PaymentAccountNo: _paymentSettings.VietQr.AccountNo,
             PaymentAccountName: _paymentSettings.VietQr.AccountName,
             AmountDue: transfer.TotalPaidAmount,
             PaidAmount: 0,
-            HoldUntil: transfer.CreatedAt.AddMinutes(_rentalSettings.TransferUnpaidHoldMinutes)
-
+            HoldUntil: null,
+            TransferType: transfer.TransferType,
+            SupportTicketId: transfer.SupportTicketId,
+            SupportTicketNo: linkedTicketNo
         );
-
     }
+
+    private async Task<FacilityRate> ResolveStrictTargetFacilityRateAsync(
+        long facilityId,
+        long unitTypeId,
+        DateOnly effectiveDate,
+        CancellationToken cancellationToken)
+    {
+        var rate = await _dbContext.FacilityRates
+            .AsNoTracking()
+            .Where(r => r.FacilityId == facilityId
+                     && r.UnitTypeId == unitTypeId
+                     && r.ValidFrom <= effectiveDate
+                     && (r.ValidTo == null || r.ValidTo >= effectiveDate))
+            .OrderByDescending(r => r.ValidFrom)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return rate ?? throw AppException.FromError(RentalErrors.TargetFacilityRateNotFound);
+    }
+
+    private static string ClassifyTransferType(decimal targetMonthlyRate, decimal baseMonthlyRate) =>
+        targetMonthlyRate > baseMonthlyRate
+            ? TransferTypeConstants.Upgrade
+            : (targetMonthlyRate < baseMonthlyRate
+                ? TransferTypeConstants.Downgrade
+                : TransferTypeConstants.SameTier);
+
+    private static string TruncateText(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
 
 
 
@@ -2108,6 +2063,10 @@ public partial class CustomerRentalService : ICustomerRentalService
     {
 
         var transfer = await _dbContext.UnitTransferRequests
+
+            .Include(t => t.Agreement)
+
+            .Include(t => t.SupportTicket)
 
             .Include(t => t.RequestedUnitType)
 
@@ -2171,6 +2130,17 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
+        if (transfer.RequestedFacilityId > 0 && transfer.RequestedUnitTypeId > 0)
+        {
+            var targetRate = await ResolveStrictTargetFacilityRateAsync(
+                transfer.RequestedFacilityId,
+                transfer.RequestedUnitTypeId,
+                request.MoveOutDate,
+                cancellationToken);
+            if (transfer.Agreement is not null)
+                transfer.TransferType = ClassifyTransferType(targetRate.MonthlyRate, transfer.Agreement.MonthlyRateSnapshot);
+        }
+
         transfer.MoveOutDate = request.MoveOutDate;
 
         transfer.MoveInDate = request.MoveInDate;
@@ -2191,7 +2161,10 @@ public partial class CustomerRentalService : ICustomerRentalService
 
             transfer.MoveOutDate, transfer.MoveInDate, transfer.DiffRentAmount, transfer.DiffDepositAmount, transfer.CleaningFee,
 
-            transfer.TotalPaidAmount, transfer.RescheduleCount, null, null, null, transfer.Reason, transfer.Status, transfer.CreatedAt);
+            transfer.TotalPaidAmount, transfer.RescheduleCount, null, null, null, transfer.Reason, transfer.Status, transfer.CreatedAt,
+            TransferType: transfer.TransferType,
+            SupportTicketId: transfer.SupportTicketId,
+            SupportTicketNo: transfer.SupportTicket?.TicketNo);
 
     }
 
@@ -2218,7 +2191,14 @@ public partial class CustomerRentalService : ICustomerRentalService
         if (transfer.Status == TransferRequestStatusConstants.Cancelled)
             return true;
 
-        if (transfer.Status != TransferRequestStatusConstants.PendingPayment)
+        if (transfer.Status != TransferRequestStatusConstants.PendingPayment
+            && transfer.Status != TransferRequestStatusConstants.Pending)
+            throw AppException.FromError(RentalErrors.CannotCancelActiveTransfer);
+
+        var billingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}";
+        var hasPaidInvoice = await _dbContext.Invoices
+            .AnyAsync(i => i.BillingPeriod == billingPeriod && i.Status == InvoiceStatusConstants.Paid, cancellationToken);
+        if (hasPaidInvoice)
             throw AppException.FromError(RentalErrors.CannotCancelActiveTransfer);
 
         var now = DateTimeOffset.UtcNow;
@@ -2230,7 +2210,6 @@ public partial class CustomerRentalService : ICustomerRentalService
             transfer.ToUnit.UpdatedAt = now;
         }
 
-        var billingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}";
         var invoices = await _dbContext.Invoices
             .Where(i => i.BillingPeriod == billingPeriod && i.Status != InvoiceStatusConstants.Paid)
             .ToListAsync(cancellationToken);
@@ -2240,6 +2219,16 @@ public partial class CustomerRentalService : ICustomerRentalService
             inv.Status = InvoiceStatusConstants.Voided;
             inv.VoidedAt = now;
             inv.UpdatedAt = now;
+        }
+
+        if (transfer.SupportTicketId.HasValue)
+        {
+            var ticket = await _dbContext.SupportTickets.FirstOrDefaultAsync(t => t.Id == transfer.SupportTicketId.Value, cancellationToken);
+            if (ticket != null && ticket.Status is TicketStatusConstants.Open or TicketStatusConstants.PendingManagerReview)
+            {
+                ticket.Status = TicketStatusConstants.Cancelled;
+                ticket.UpdatedAt = now;
+            }
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -2326,13 +2315,23 @@ public partial class CustomerRentalService : ICustomerRentalService
                 var transfer = await _dbContext.UnitTransferRequests
                     .Include(t => t.ToUnit)
                     .FirstOrDefaultAsync(t => t.Id == trfId, cancellationToken);
-                if (transfer != null && transfer.Status == TransferRequestStatusConstants.PendingPayment)
+                if (transfer != null && (transfer.Status == TransferRequestStatusConstants.PendingPayment
+                    || transfer.Status == TransferRequestStatusConstants.Pending))
                 {
                     transfer.Status = TransferRequestStatusConstants.Cancelled;
                     if (transfer.ToUnit != null && transfer.ToUnit.PhysicalStatus == StorageUnitStatusConstants.Reserved)
                     {
                         transfer.ToUnit.PhysicalStatus = StorageUnitStatusConstants.Available;
                         transfer.ToUnit.UpdatedAt = now;
+                    }
+                    if (transfer.SupportTicketId.HasValue)
+                    {
+                        var ticket = await _dbContext.SupportTickets.FirstOrDefaultAsync(t => t.Id == transfer.SupportTicketId.Value, cancellationToken);
+                        if (ticket != null && ticket.Status is TicketStatusConstants.Open or TicketStatusConstants.PendingManagerReview)
+                        {
+                            ticket.Status = TicketStatusConstants.Cancelled;
+                            ticket.UpdatedAt = now;
+                        }
                     }
                 }
             }

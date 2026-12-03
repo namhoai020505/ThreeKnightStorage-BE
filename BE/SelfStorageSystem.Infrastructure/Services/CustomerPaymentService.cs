@@ -1011,8 +1011,10 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         DateTimeOffset now,
         CancellationToken ct)
     {
-        transfer.Status = TransferRequestStatusConstants.Completed;
-        transfer.CompletedAt = now;
+        if (!transfer.ReviewedAt.HasValue)
+        {
+            return;
+        }
 
         var agreement = transfer.Agreement;
         if (agreement == null)
@@ -1024,6 +1026,33 @@ public partial class CustomerPaymentService : ICustomerPaymentService
 
         if (agreement == null) return;
 
+        var targetUnit = transfer.ToUnit;
+        if (targetUnit == null && transfer.ToUnitId.HasValue)
+        {
+            targetUnit = await _dbContext.StorageUnits.FirstOrDefaultAsync(u => u.Id == transfer.ToUnitId.Value, ct);
+        }
+
+        if (targetUnit == null)
+        {
+            targetUnit = await _dbContext.StorageUnits
+                .FirstOrDefaultAsync(u => u.FacilityId == transfer.RequestedFacilityId
+                                       && u.UnitTypeId == transfer.RequestedUnitTypeId
+                                       && u.PhysicalStatus == StorageUnitStatusConstants.Available
+                                       && u.Id != transfer.FromUnitId, ct);
+            if (targetUnit != null)
+            {
+                transfer.ToUnitId = targetUnit.Id;
+                transfer.ToUnit = targetUnit;
+            }
+        }
+
+        if (targetUnit == null)
+        {
+            transfer.Status = TransferRequestStatusConstants.Paid;
+            await _dbContext.SaveChangesAsync(ct);
+            return;
+        }
+
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var activeAlloc = agreement.UnitAllocations
             .FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active);
@@ -1032,40 +1061,47 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         {
             activeAlloc.Status = AllocationStatusConstants.Released;
             activeAlloc.EndedAt = now;
+            if (today > activeAlloc.AllocationStartDate)
+            {
+                activeAlloc.AllocationEndDate = today;
+            }
+            else if (activeAlloc.AllocationEndDate <= activeAlloc.AllocationStartDate)
+            {
+                activeAlloc.AllocationEndDate = activeAlloc.AllocationStartDate.AddDays(1);
+            }
+        }
+
+        List<SupportTicket>? linkedTickets = null;
+        if (agreement.FacilityId != targetUnit.FacilityId)
+        {
+            linkedTickets = await _dbContext.SupportTickets
+                .Where(t => t.AgreementId == agreement.Id && t.FacilityId != targetUnit.FacilityId)
+                .ToListAsync(ct);
+            foreach (var ticket in linkedTickets)
+            {
+                ticket.AgreementId = null;
+            }
+        }
+
+        if (activeAlloc != null || linkedTickets is { Count: > 0 })
+        {
             await _dbContext.SaveChangesAsync(ct);
         }
 
         if (transfer.FromUnit != null)
         {
-            transfer.FromUnit.PhysicalStatus = StorageUnitStatusConstants.Available;
+            transfer.FromUnit.PhysicalStatus = StorageUnitStatusConstants.Maintenance;
             transfer.FromUnit.UpdatedAt = now;
         }
 
-        if (transfer.ToUnit != null)
-        {
-            transfer.ToUnit.PhysicalStatus = StorageUnitStatusConstants.Occupied;
-            transfer.ToUnit.UpdatedAt = now;
-
-            _dbContext.UnitAllocations.Add(new UnitAllocation
-            {
-                AgreementId = agreement.Id,
-                StorageUnitId = transfer.ToUnit.Id,
-                AllocationKind = AllocationKindConstants.Rental,
-                AllocationStartDate = today,
-                AllocationEndDate = agreement.EndDate,
-                Status = AllocationStatusConstants.Active,
-                CreatedAt = now
-            });
-
-            agreement.FacilityId = transfer.ToUnit.FacilityId;
-        }
-
+        agreement.FacilityId = targetUnit.FacilityId;
+        var effectiveRateDate = transfer.MoveOutDate != default ? transfer.MoveOutDate : today;
         var targetRate = await _dbContext.FacilityRates
             .AsNoTracking()
-            .Where(r => r.FacilityId == transfer.RequestedFacilityId
-                     && r.UnitTypeId == transfer.RequestedUnitTypeId
-                     && r.ValidFrom <= today
-                     && (r.ValidTo == null || r.ValidTo >= today))
+            .Where(r => r.FacilityId == targetUnit.FacilityId
+                     && r.UnitTypeId == targetUnit.UnitTypeId
+                     && r.ValidFrom <= effectiveRateDate
+                     && (r.ValidTo == null || r.ValidTo >= effectiveRateDate))
             .OrderByDescending(r => r.ValidFrom)
             .FirstOrDefaultAsync(ct);
 
@@ -1081,6 +1117,79 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         }
 
         agreement.UpdatedAt = now;
+        await _dbContext.SaveChangesAsync(ct);
+
+        targetUnit.PhysicalStatus = StorageUnitStatusConstants.Occupied;
+        targetUnit.UpdatedAt = now;
+
+        var allocStartDate = today < agreement.StartDate ? agreement.StartDate : today;
+        var allocEndDate = agreement.EndDate > allocStartDate ? agreement.EndDate : allocStartDate.AddDays(1);
+
+        _dbContext.UnitAllocations.Add(new UnitAllocation
+        {
+            AgreementId = agreement.Id,
+            StorageUnitId = targetUnit.Id,
+            AllocationKind = AllocationKindConstants.Rental,
+            AllocationStartDate = allocStartDate,
+            AllocationEndDate = allocEndDate,
+            Status = AllocationStatusConstants.Active,
+            CreatedAt = now
+        });
+
+        var randomPin = Random.Shared.Next(100000, 999999).ToString("D6");
+        var pinCred = await _dbContext.AccessCredentials
+            .FirstOrDefaultAsync(c => c.AgreementId == agreement.Id && c.CredentialType == CredentialTypeConstants.Pin, ct);
+        if (pinCred != null)
+        {
+            pinCred.SecretDigest = BCrypt.Net.BCrypt.HashPassword(randomPin);
+            pinCred.DisplayHint = PinProtectionHelper.Encrypt(randomPin);
+            pinCred.IssuedAt = now;
+            pinCred.Status = CredentialStatusConstants.Active;
+        }
+        else
+        {
+            _dbContext.AccessCredentials.Add(new AccessCredential
+            {
+                AgreementId = agreement.Id,
+                CredentialType = CredentialTypeConstants.Pin,
+                SecretDigest = BCrypt.Net.BCrypt.HashPassword(randomPin),
+                DisplayHint = PinProtectionHelper.Encrypt(randomPin),
+                IssuedAt = now,
+                ExpiresAt = now.AddYears(1),
+                Status = CredentialStatusConstants.Active,
+                CreatedAt = now
+            });
+        }
+
+        if (linkedTickets is { Count: > 0 })
+        {
+            foreach (var ticket in linkedTickets)
+            {
+                ticket.AgreementId = agreement.Id;
+                ticket.FacilityId = targetUnit.FacilityId;
+                if (ticket.StorageUnitId != null)
+                {
+                    ticket.StorageUnitId = targetUnit.Id;
+                }
+                ticket.UpdatedAt = now;
+            }
+        }
+
+        if (transfer.SupportTicketId.HasValue)
+        {
+            var transferTicket = linkedTickets?.FirstOrDefault(t => t.Id == transfer.SupportTicketId.Value)
+                ?? await _dbContext.SupportTickets.FirstOrDefaultAsync(t => t.Id == transfer.SupportTicketId.Value, ct);
+            if (transferTicket != null && transferTicket.Status is not (TicketStatusConstants.Resolved or TicketStatusConstants.Closed or TicketStatusConstants.Cancelled))
+            {
+                transferTicket.Status = TicketStatusConstants.Resolved;
+                transferTicket.ResolvedAt = now;
+                transferTicket.Resolution = $"Đã hoàn tất chuyển kho theo yêu cầu #{transfer.Id} sau khi Manager phê duyệt và xác nhận thanh toán.";
+                transferTicket.UpdatedAt = now;
+            }
+        }
+
+        transfer.Status = TransferRequestStatusConstants.Completed;
+        transfer.CompletedAt = now;
         await _dbContext.SaveChangesAsync(ct);
     }
 
@@ -1215,7 +1324,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                 await _dbContext.SaveChangesAsync(cancellationToken);
             }
 
-            var isTransfer = false;
+            string? transferAction = null;
             if (invoice != null)
             {
                 invoice.PaidAmount += allocatedAmount;
@@ -1234,11 +1343,25 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                             .ThenInclude(a => a.UnitAllocations)
                         .Include(t => t.FromUnit)
                         .Include(t => t.ToUnit)
+                        .Include(t => t.SupportTicket)
                         .FirstOrDefaultAsync(t => t.Id == transferId, cancellationToken);
-                    if (transfer != null && transfer.Status == TransferRequestStatusConstants.PendingPayment)
+                    if (transfer != null)
                     {
-                        await ExecutePaidUnitTransferAsync(transfer, now, cancellationToken);
-                        isTransfer = true;
+                        if (transfer.ReviewedAt.HasValue &&
+                            (transfer.Status == TransferRequestStatusConstants.PendingPayment || transfer.Status == TransferRequestStatusConstants.Approved))
+                        {
+                            await ExecutePaidUnitTransferAsync(transfer, now, cancellationToken);
+                            transferAction = transfer.Status == TransferRequestStatusConstants.Completed
+                                ? "transfer_confirmed"
+                                : "transfer_paid_pending_unit";
+                        }
+                        else if (!transfer.ReviewedAt.HasValue &&
+                            (transfer.Status == TransferRequestStatusConstants.Pending || transfer.Status == TransferRequestStatusConstants.PendingPayment))
+                        {
+                            // Manager has not approved yet — record payment without executing transfer
+                            transfer.Status = TransferRequestStatusConstants.Paid;
+                            transferAction = "transfer_paid_pending_approval";
+                        }
                     }
                 }
                 else if (invoice.Status == InvoiceStatusConstants.Paid &&
@@ -1363,7 +1486,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
 
             var action = overpaymentAmount > 0
                 ? "overpayment_refund_created"
-                : (isTransfer ? "transfer_confirmed" : "confirmed_full");
+                : (transferAction ?? "confirmed_full");
 
             return new SePayWebhookResultDto
             {

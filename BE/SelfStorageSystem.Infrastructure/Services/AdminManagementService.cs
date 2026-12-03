@@ -1482,6 +1482,7 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
                  (t.Status == TransferRequestStatusConstants.MovedOutInTransit || 
                   t.Status == TransferRequestStatusConstants.PendingPayment || 
                   t.Status == TransferRequestStatusConstants.Paid || 
+                  t.Status == TransferRequestStatusConstants.Approved ||
                   t.Status == TransferRequestStatusConstants.Scheduled || 
                   t.Status == TransferRequestStatusConstants.Pending), 
             cancellationToken);
