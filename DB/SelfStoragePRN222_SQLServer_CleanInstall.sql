@@ -710,6 +710,7 @@ CREATE TABLE [core].unit_transfer_requests (
     status nvarchar(255) NOT NULL DEFAULT 'pending_payment'
         CHECK (status IN ('pending_payment', 'paid', 'moved_out_in_transit', 'cancelled_overdue_move_out', 'pending', 'approved', 'scheduled', 'completed', 'rejected', 'cancelled')),
     requested_by bigint NOT NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    support_ticket_id bigint,
     reviewed_by bigint REFERENCES [core].users(id) ON DELETE NO ACTION,
     reviewed_at datetimeoffset(7),
     completed_at datetimeoffset(7),
@@ -726,6 +727,8 @@ CREATE INDEX unit_transfer_requests_from_unit_id_idx ON [core].unit_transfer_req
 CREATE INDEX unit_transfer_requests_to_unit_id_idx ON [core].unit_transfer_requests (to_unit_id)
     WHERE to_unit_id IS NOT NULL;
 CREATE INDEX unit_transfer_requests_requested_by_idx ON [core].unit_transfer_requests (requested_by);
+CREATE INDEX unit_transfer_requests_support_ticket_id_idx ON [core].unit_transfer_requests (support_ticket_id)
+    WHERE support_ticket_id IS NOT NULL;
 CREATE INDEX unit_transfer_requests_reviewed_by_idx ON [core].unit_transfer_requests (reviewed_by)
     WHERE reviewed_by IS NOT NULL;
 CREATE UNIQUE INDEX unit_transfer_requests_one_open_uidx ON [core].unit_transfer_requests (agreement_id)
@@ -839,6 +842,10 @@ CREATE INDEX support_tickets_agreement_id_idx ON [core].support_tickets (agreeme
     WHERE agreement_id IS NOT NULL;
 CREATE INDEX support_tickets_storage_unit_id_idx ON [core].support_tickets (storage_unit_id)
     WHERE storage_unit_id IS NOT NULL;
+
+ALTER TABLE [core].unit_transfer_requests
+    ADD CONSTRAINT FK_unit_transfer_requests_support_ticket
+    FOREIGN KEY (support_ticket_id) REFERENCES [core].support_tickets(id) ON DELETE NO ACTION;
 
 CREATE TABLE [core].ticket_assignments (
     id bigint IDENTITY(1,1) PRIMARY KEY,

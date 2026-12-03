@@ -87,4 +87,6 @@ public partial class SupportTicket
     public virtual ICollection<TicketChargeProposal> TicketChargeProposals { get; set; } = new List<TicketChargeProposal>();
 
     public virtual ICollection<TicketMessage> TicketMessages { get; set; } = new List<TicketMessage>();
+
+    public virtual ICollection<UnitTransferRequest> UnitTransferRequests { get; set; } = new List<UnitTransferRequest>();
 }

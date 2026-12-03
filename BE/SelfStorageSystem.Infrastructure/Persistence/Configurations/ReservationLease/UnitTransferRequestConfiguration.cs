@@ -25,6 +25,7 @@ public sealed class UnitTransferRequestConfiguration : IEntityTypeConfiguration<
         entity.HasIndex(e => e.RequestedFacilityId, "unit_transfer_requests_requested_facility_id_idx");
         entity.HasIndex(e => e.RequestedUnitTypeId, "unit_transfer_requests_requested_unit_type_id_idx");
         entity.HasIndex(e => e.ReviewedBy, "unit_transfer_requests_reviewed_by_idx").HasFilter("([reviewed_by] IS NOT NULL)");
+        entity.HasIndex(e => e.SupportTicketId, "unit_transfer_requests_support_ticket_id_idx").HasFilter("([support_ticket_id] IS NOT NULL)");
         entity.HasIndex(e => e.ToUnitId, "unit_transfer_requests_to_unit_id_idx").HasFilter("([to_unit_id] IS NOT NULL)");
         entity.HasIndex(e => e.TargetInvoiceId, "unit_transfer_requests_target_invoice_id_idx").HasFilter("([target_invoice_id] IS NOT NULL)");
 
@@ -49,6 +50,7 @@ public sealed class UnitTransferRequestConfiguration : IEntityTypeConfiguration<
         entity.Property(e => e.ReviewedAt).HasColumnName("reviewed_at");
         entity.Property(e => e.ReviewedBy).HasColumnName("reviewed_by");
         entity.Property(e => e.Status).HasMaxLength(255).HasDefaultValue("pending_payment").HasColumnName("status");
+        entity.Property(e => e.SupportTicketId).HasColumnName("support_ticket_id");
         entity.Property(e => e.TargetInvoiceId).HasColumnName("target_invoice_id");
         entity.Property(e => e.ToUnitId).HasColumnName("to_unit_id");
         entity.Property(e => e.TotalPaidAmount).HasColumnType("decimal(18, 2)").HasColumnName("total_paid_amount");
@@ -82,6 +84,10 @@ public sealed class UnitTransferRequestConfiguration : IEntityTypeConfiguration<
         entity.HasOne(d => d.ReviewedByNavigation).WithMany(p => p.UnitTransferRequestReviewedByNavigations)
             .HasForeignKey(d => d.ReviewedBy)
             .HasConstraintName("FK__unit_tran__revie__67DE6983");
+
+        entity.HasOne(d => d.SupportTicket).WithMany(p => p.UnitTransferRequests)
+            .HasForeignKey(d => d.SupportTicketId)
+            .HasConstraintName("FK_unit_transfer_requests_support_ticket");
 
         entity.HasOne(d => d.ToUnit).WithMany(p => p.UnitTransferRequestToUnits)
             .HasForeignKey(d => d.ToUnitId)

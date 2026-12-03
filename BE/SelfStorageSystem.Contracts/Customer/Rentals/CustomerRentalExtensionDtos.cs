@@ -100,7 +100,8 @@ public record CreateTransferRequest(
     long RequestedFacilityId,
     DateOnly MoveOutDate,
     DateOnly MoveInDate,
-    string Reason
+    string Reason,
+    long? SupportTicketId = null
 );
 
 public record RescheduleTransferRequest(
@@ -134,7 +135,10 @@ public record UnitTransferRequestDto(
     string? PaymentAccountName = null,
     decimal? AmountDue = null,
     decimal? PaidAmount = null,
-    DateTimeOffset? HoldUntil = null
+    DateTimeOffset? HoldUntil = null,
+    string? TransferType = null,
+    long? SupportTicketId = null,
+    string? SupportTicketNo = null
 );
 
 public record TransferPreviewDto(
@@ -162,5 +166,6 @@ public record TransferPreviewDto(
     decimal TotalRequiredPayment,
     bool IsDowngrade,
     bool IsCrossFacility,
-    int AvailableUnitsCount = 0
+    int AvailableUnitsCount = 0,
+    string? TransferType = null
 );

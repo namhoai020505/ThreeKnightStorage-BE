@@ -79,6 +79,14 @@ public static class TransferRequestStatusConstants
     public const string Requested = "pending";
 }
 
+public static class TransferTypeConstants
+{
+    public const string Upgrade = "upgrade";
+    public const string Downgrade = "downgrade";
+    public const string SameTier = "same_tier";
+    public const string Relocation = "relocation";
+}
+
 public static class AuthorizedMemberStatusConstants
 {
     public const string Active = "active";

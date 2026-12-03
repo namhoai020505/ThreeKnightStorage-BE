@@ -47,6 +47,8 @@ public partial class UnitTransferRequest
 
     public long RequestedBy { get; set; }
 
+    public long? SupportTicketId { get; set; }
+
     public long? ReviewedBy { get; set; }
 
     public DateTimeOffset? ReviewedAt { get; set; }
@@ -66,6 +68,8 @@ public partial class UnitTransferRequest
     public virtual UnitType RequestedUnitType { get; set; } = null!;
 
     public virtual User? ReviewedByNavigation { get; set; }
+
+    public virtual SupportTicket? SupportTicket { get; set; }
 
     public virtual StorageUnit? ToUnit { get; set; }
 }

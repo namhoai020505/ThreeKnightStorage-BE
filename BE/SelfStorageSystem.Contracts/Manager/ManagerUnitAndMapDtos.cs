@@ -164,6 +164,9 @@ public class ManagerTransferRequestDto
     public string Reason { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public long RequestedBy { get; set; }
+    public long? SupportTicketId { get; set; }
+    public string? SupportTicketNo { get; set; }
+    public string TransferType { get; set; } = string.Empty;
     public long? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

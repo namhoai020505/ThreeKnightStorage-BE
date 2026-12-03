@@ -112,6 +112,15 @@ public static class RentalErrors
     public static readonly Error EmptyTransferReason =
         Error.Validation("Rental.EmptyTransferReason", "Transfer reason is required.");
 
+    public static readonly Error TargetFacilityRateNotFound =
+        Error.Validation("Rental.TargetFacilityRateNotFound", "Cơ sở đích chưa có biểu giá hiệu lực cho loại kho và ngày áp dụng đã chọn.");
+
+    public static readonly Error TransferSupportTicketNotFound =
+        Error.NotFound("Rental.TransferSupportTicketNotFound", "Support ticket liên kết cho yêu cầu chuyển cơ sở không tồn tại hoặc không thuộc quyền sở hữu của bạn.");
+
+    public static readonly Error InvalidTransferSupportTicket =
+        Error.Validation("Rental.InvalidTransferSupportTicket", "Support ticket liên kết phải thuộc cùng hợp đồng, cơ sở hiện tại và chưa bị đóng/hủy.");
+
     public static readonly Error AccessForbidden =
         Error.Forbidden("Rental.AccessForbidden", "You do not have permission to access this rental agreement.");
 
