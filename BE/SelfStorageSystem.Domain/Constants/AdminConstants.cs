@@ -62,6 +62,8 @@ public static class AuditActionConstants
     public const string Create = "CREATE";
     public const string Update = "UPDATE";
     public const string Delete = "DELETE";
+    public const string Verify = "VERIFY";
+    public const string Snapshot = "SNAPSHOT";
     public const string UpdateStatus = "UPDATE_STATUS";
     public const string UpdateRoles = "UPDATE_ROLES";
     public const string AssignStaff = "ASSIGN_STAFF";
@@ -74,6 +76,8 @@ public static class AuditEntityTypeConstants
     public const string StaffFacilityAssignment = "StaffFacilityAssignment";
     public const string StorageUnit = "StorageUnit";
     public const string Facility = "Facility";
+    public const string StoredItem = "StoredItem";
+    public const string StoredItemSnapshot = "StoredItemSnapshot";
 }
 
 public static class LoginHistoryResultConstants

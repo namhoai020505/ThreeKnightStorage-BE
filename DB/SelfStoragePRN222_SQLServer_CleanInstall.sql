@@ -495,12 +495,20 @@ CREATE TABLE [core].stored_items (
     risk_classification nvarchar(50) NOT NULL DEFAULT 'standard',
     photo_url nvarchar(500),
     location_note nvarchar(255),
+    declaration_source nvarchar(50) NOT NULL DEFAULT 'customer_declared',
+    verification_status nvarchar(50) NOT NULL DEFAULT 'unverified' CHECK (verification_status IN ('unverified', 'verified')),
+    verified_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    verified_at datetimeoffset(7) NULL,
+    verification_note nvarchar(500) NULL,
+    verified_inspection_id bigint NULL,
     declared_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME()
 );
 
 CREATE INDEX stored_items_agreement_id_idx
     ON [core].stored_items (agreement_id, category);
+CREATE INDEX stored_items_agreement_verification_idx
+    ON [core].stored_items (agreement_id, verification_status);
 
 CREATE TABLE [core].unit_allocations (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -611,6 +619,10 @@ CREATE INDEX inspections_reservation_id_idx ON [core].inspections (reservation_i
 CREATE INDEX inspections_agreement_id_idx ON [core].inspections (agreement_id)
     WHERE agreement_id IS NOT NULL;
 CREATE INDEX inspections_inspected_by_idx ON [core].inspections (inspected_by);
+
+ALTER TABLE [core].stored_items
+    ADD CONSTRAINT FK_stored_items_verified_inspection
+    FOREIGN KEY (verified_inspection_id) REFERENCES [core].inspections(id) ON DELETE NO ACTION;
 
 CREATE TABLE [core].inspection_items (
     id bigint IDENTITY(1,1) PRIMARY KEY,

@@ -43,4 +43,16 @@ public static class StoredItemErrors
     public static readonly Error InvalidEstimatedValue = Error.Validation(
         "StoredItem.InvalidEstimatedValue",
         "Estimated value cannot be negative.");
+
+    public static readonly Error PhysicalInspectionRequired = Error.Conflict(
+        "StoredItem.PhysicalInspectionRequired",
+        "Stored items can only be verified after a completed physical inspection exists for this agreement.");
+
+    public static readonly Error InspectionNotFound = Error.NotFound(
+        "StoredItem.InspectionNotFound",
+        "Physical inspection was not found or does not belong to this agreement.");
+
+    public static readonly Error VerificationNoteTooLong = Error.Validation(
+        "StoredItem.VerificationNoteTooLong",
+        "Verification note cannot exceed 500 characters.");
 }

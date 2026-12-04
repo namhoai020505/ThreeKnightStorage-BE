@@ -33,10 +33,32 @@ public static class StoredItemRulesConstants
     };
 }
 
+public static class StoredItemDeclarationSourceConstants
+{
+    public const string CustomerDeclared = "customer_declared";
+}
+
+public static class StoredItemVerificationStatusConstants
+{
+    public const string Unverified = "unverified";
+    public const string Verified = "verified";
+
+    public static readonly string[] All = { Unverified, Verified };
+}
+
+public static class StoredItemAuditConstants
+{
+    public const string AgreementScopePrefix = "agreement:";
+
+    public static string BuildAgreementScopeKey(long agreementId) => $"{AgreementScopePrefix}{agreementId}";
+}
+
 public static class StoredItemMessages
 {
     public const string DeclaredSuccess = "Declared stored items successfully.";
     public const string RetrievedSuccess = "Retrieved declared stored items successfully.";
     public const string UpdatedSuccess = "Stored item updated successfully.";
     public const string DeletedSuccess = "Stored item deleted successfully.";
+    public const string HistoryRetrievedSuccess = "Retrieved stored item change history successfully.";
+    public const string VerifiedSuccess = "Stored item verified against physical inspection successfully.";
 }
