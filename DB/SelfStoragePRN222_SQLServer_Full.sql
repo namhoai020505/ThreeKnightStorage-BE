@@ -1338,6 +1338,7 @@ CREATE TABLE [core].notifications (
     attempts smallint NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     last_error nvarchar(255),
     deduplication_key nvarchar(255),
+    read_at datetimeoffset(7),
     created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME()
 );
 
@@ -1345,6 +1346,8 @@ CREATE INDEX notifications_delivery_queue_idx
     ON [core].notifications (scheduled_at, id)
     WHERE status IN ('pending', 'failed');
 CREATE INDEX notifications_user_created_idx ON [core].notifications (user_id, created_at DESC);
+CREATE INDEX notifications_user_unread_idx ON [core].notifications (user_id, created_at DESC)
+    WHERE read_at IS NULL;
 CREATE UNIQUE INDEX notifications_deduplication_key_uidx
     ON [core].notifications (deduplication_key)
     WHERE deduplication_key IS NOT NULL;
