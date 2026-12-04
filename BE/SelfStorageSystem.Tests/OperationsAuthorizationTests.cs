@@ -48,8 +48,9 @@ public class OperationsAuthorizationTests : IClassFixture<OperationsAuthorizatio
     {
         var method = (string)route[0];
         var path = (string)route[1];
-        var roles = new List<string> { RoleConstants.Customer, RoleConstants.FacilityStaff };
-        if (method == "PUT" && path.Contains("/pricing/"))
+        // System Administrator is strictly separated from Business Operations pricing/promotions endpoints
+        var roles = new List<string> { RoleConstants.Customer, RoleConstants.FacilityStaff, RoleConstants.SystemAdministrator };
+        if (method != "GET" && path.Contains("/promotions"))
         {
             roles.Add(RoleConstants.FacilityManager);
         }
@@ -60,9 +61,10 @@ public class OperationsAuthorizationTests : IClassFixture<OperationsAuthorizatio
     {
         var method = (string)route[0];
         var path = (string)route[1];
-        var roles = (method == "PUT" && path.Contains("/pricing/"))
-            ? new[] { RoleConstants.SystemAdministrator }
-            : new[] { RoleConstants.FacilityManager, RoleConstants.SystemAdministrator };
+        // Business Operations Manager owns promotions & global pricing; Facility Manager can read & update own facility rates (within PriceRange)
+        var roles = (method != "GET" && path.Contains("/promotions"))
+            ? new[] { RoleConstants.BusinessOperationsManager }
+            : new[] { RoleConstants.BusinessOperationsManager, RoleConstants.FacilityManager };
         return roles.Select(role => route.Concat(new object[] { role }).ToArray());
     });
 
@@ -163,6 +165,7 @@ public sealed class OperationsAuthorizationFixture : IDisposable
                 {
                     parts.ApplicationParts.Clear();
                     parts.ApplicationParts.Add(new ControllerPart(typeof(ManagerController)));
+                    parts.ApplicationParts.Add(new ControllerPart(typeof(OperationsController)));
                     parts.ApplicationParts.Add(new ControllerPart(typeof(AdminController)));
                 });
             })

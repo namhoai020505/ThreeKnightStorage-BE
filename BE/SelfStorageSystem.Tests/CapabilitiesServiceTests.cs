@@ -53,12 +53,50 @@ public class CapabilitiesServiceTests
         Assert.Equal(10, result.UserId);
         Assert.Contains(RoleConstants.FacilityManager, result.Roles);
         Assert.Contains("pricing:rates_manage", result.Permissions);
-        Assert.Contains("promotions:manage", result.Permissions);
+        Assert.Contains("pricing:ranges_view", result.Permissions);
         Assert.Contains("pricing:fees_view", result.Permissions);
+        Assert.Contains("policies:view", result.Permissions);
+        Assert.DoesNotContain("promotions:manage", result.Permissions);
         Assert.Contains("facility:dashboard", result.Permissions);
         Assert.Contains("shift:view", result.Permissions);
         Assert.NotNull(result.AssignedFacilityIds);
         Assert.Contains(1L, result.AssignedFacilityIds);
+    }
+
+    [Fact]
+    public async Task GetUserCapabilities_BusinessOperationsAndAdmin_AreStrictlySeparated()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var opsRole = new Role { Id = 5, Code = RoleConstants.BusinessOperationsManager, DisplayName = "Business Operations Manager" };
+        var adminRole = new Role { Id = 4, Code = RoleConstants.SystemAdministrator, DisplayName = "System Administrator" };
+        var opsUser = new User { Id = 50, Email = "ops@storage.local", PasswordHash = "hash", Status = UserStatusConstants.Active };
+        var adminUser = new User { Id = 60, Email = "admin@storage.local", PasswordHash = "hash", Status = UserStatusConstants.Active };
+        db.Roles.AddRange(opsRole, adminRole);
+        db.Users.AddRange(opsUser, adminUser);
+        db.UserRoles.AddRange(
+            new UserRole { UserId = 50, RoleId = 5, Role = opsRole, User = opsUser },
+            new UserRole { UserId = 60, RoleId = 4, Role = adminRole, User = adminUser });
+        await db.SaveChangesAsync();
+
+        var service = new CapabilitiesService(db);
+
+        var opsCaps = await service.GetUserCapabilitiesAsync(50);
+        Assert.Contains("operations:facilities_manage", opsCaps.Permissions);
+        Assert.Contains("operations:policies_manage", opsCaps.Permissions);
+        Assert.Contains("pricing:ranges_manage", opsCaps.Permissions);
+        Assert.Contains("pricing:fees_manage", opsCaps.Permissions);
+        Assert.Contains("promotions:manage", opsCaps.Permissions);
+        Assert.Contains("reports:system_export", opsCaps.Permissions);
+        Assert.DoesNotContain("admin:users_manage", opsCaps.Permissions);
+
+        var adminCaps = await service.GetUserCapabilitiesAsync(60);
+        Assert.Contains("admin:users_manage", adminCaps.Permissions);
+        Assert.Contains("admin:roles_manage", adminCaps.Permissions);
+        Assert.Contains("admin:staff_assignments", adminCaps.Permissions);
+        Assert.Contains("admin:audit_logs", adminCaps.Permissions);
+        Assert.Contains("admin:login_histories", adminCaps.Permissions);
+        Assert.DoesNotContain("pricing:fees_manage", adminCaps.Permissions);
+        Assert.DoesNotContain("operations:policies_manage", adminCaps.Permissions);
     }
 
     [Fact]
