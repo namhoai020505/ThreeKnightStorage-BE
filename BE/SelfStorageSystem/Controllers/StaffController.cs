@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Contracts.Common;
+using SelfStorageSystem.Contracts.Customer.Rentals;
 using SelfStorageSystem.Contracts.Staff;
 using SelfStorageSystem.Domain.Constants;
 
@@ -647,5 +648,55 @@ public class StaffController : ControllerBase
         var result = await _staffService.ProcessCounterCashPayoutAsync(
             userId, request.RefundId, new StaffCounterCashPayoutRequest { ProofImageUrl = request.ReceiptPhotoUrl, Note = request.Note }, cancellationToken);
         return Ok(ApiResponse<StaffCounterCashPayoutResultDto>.Ok(result, "Đã chi trả tiền mặt tại quầy và tất toán hợp đồng thành công."));
+    }
+
+    // ==========================================
+    // MODULE 5: Xác Minh Danh Mục Hàng Lưu Kho (Physical Verification)
+    // ==========================================
+
+    [HttpGet("agreements/{agreementId:long}/items")]
+    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAgreementStoredItems(
+        [FromRoute] long agreementId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.GetAgreementStoredItemsAsync(userId, agreementId, cancellationToken);
+        return Ok(ApiResponse<RentalStoredItemsResponseDto>.Ok(result, StoredItemMessages.RetrievedSuccess));
+    }
+
+    [HttpGet("agreements/{agreementId:long}/items/history")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAgreementStoredItemHistory(
+        [FromRoute] long agreementId,
+        [FromQuery] long? itemId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.GetAgreementStoredItemHistoryAsync(userId, agreementId, itemId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
+    }
+
+    [HttpPost("agreements/{agreementId:long}/items/{itemId:long}/verify")]
+    [ProducesResponseType(typeof(ApiResponse<StoredItemDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> VerifyStoredItem(
+        [FromRoute] long agreementId,
+        [FromRoute] long itemId,
+        [FromBody] VerifyStoredItemRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.VerifyStoredItemAsync(
+            userId, agreementId, itemId, request ?? new VerifyStoredItemRequest(), cancellationToken);
+        return Ok(ApiResponse<StoredItemDto>.Ok(result, StoredItemMessages.VerifiedSuccess));
     }
 }

@@ -1,4 +1,5 @@
 using SelfStorageSystem.Contracts.Common;
+using SelfStorageSystem.Contracts.Customer.Rentals;
 using SelfStorageSystem.Contracts.Staff;
 
 namespace SelfStorageSystem.Application.Interfaces;
@@ -178,6 +179,27 @@ public interface IFacilityStaffService
         long employeeUserId,
         long refundId,
         StaffCounterCashPayoutRequest request,
+        CancellationToken cancellationToken = default);
+
+    // ==========================================
+    // STORED ITEMS PHYSICAL VERIFICATION & HISTORY
+    // ==========================================
+    Task<RentalStoredItemsResponseDto> GetAgreementStoredItemsAsync(
+        long employeeUserId,
+        long agreementId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StoredItemHistoryEntryDto>> GetAgreementStoredItemHistoryAsync(
+        long employeeUserId,
+        long agreementId,
+        long? itemId = null,
+        CancellationToken cancellationToken = default);
+
+    Task<StoredItemDto> VerifyStoredItemAsync(
+        long employeeUserId,
+        long agreementId,
+        long itemId,
+        VerifyStoredItemRequest request,
         CancellationToken cancellationToken = default);
 
     // ==========================================

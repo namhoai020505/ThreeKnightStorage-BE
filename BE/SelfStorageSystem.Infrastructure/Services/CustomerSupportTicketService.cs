@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Application.Settings;
+using SelfStorageSystem.Contracts.Customer.Rentals;
 using SelfStorageSystem.Contracts.Customer.SupportTickets;
 using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Domain.Entities;
@@ -117,6 +119,11 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
 
         _dbContext.SupportTickets.Add(ticket);
         await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (ticket.AgreementId.HasValue)
+        {
+            await CaptureStoredItemsSnapshotForTicketAsync(customerId, ticket, cancellationToken);
+        }
 
         var facility = await _dbContext.Facilities
             .AsNoTracking()
@@ -270,6 +277,8 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
             );
         }
 
+        var storedItemsSnapshot = await LoadTicketStoredItemsSnapshotAsync(ticket.Id, cancellationToken);
+
         return new SupportTicketDetailDto(
             Id: ticket.Id,
             TicketNo: ticket.TicketNo,
@@ -290,7 +299,8 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
             UpdatedAt: ticket.UpdatedAt,
             InitialAttachments: initialAttachments,
             Messages: messages,
-            Rating: ratingDto
+            Rating: ratingDto,
+            StoredItemsSnapshot: storedItemsSnapshot
         );
     }
 
@@ -413,6 +423,96 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
         _dbContext.ServiceRatings.Add(rating);
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
+
+    private static readonly JsonSerializerOptions SnapshotJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private async Task CaptureStoredItemsSnapshotForTicketAsync(
+        long customerId,
+        SupportTicket ticket,
+        CancellationToken cancellationToken)
+    {
+        if (!ticket.AgreementId.HasValue)
+            return;
+
+        var agreementId = ticket.AgreementId.Value;
+        var items = await _dbContext.StoredItems
+            .AsNoTracking()
+            .Include(i => i.VerifiedByNavigation!)
+                .ThenInclude(u => u.EmployeeProfile)
+            .Where(i => i.AgreementId == agreementId)
+            .OrderBy(i => i.Id)
+            .ToListAsync(cancellationToken);
+
+        var itemDtos = items.Select(CustomerStoredItemService.MapToDto).ToList();
+        var payload = new TicketStoredItemsSnapshotPayload(
+            TicketId: ticket.Id,
+            AgreementId: agreementId,
+            CapturedAt: ticket.CreatedAt,
+            TotalItemsCount: itemDtos.Sum(i => i.Quantity),
+            TotalEstimatedValue: itemDtos.Sum(i => (i.EstimatedValue ?? 0m) * i.Quantity),
+            Items: itemDtos);
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = customerId,
+            ActorRole = RoleConstants.Customer,
+            EntitySchema = AdminConstants.DefaultAuditSchema,
+            EntityType = AuditEntityTypeConstants.StoredItemSnapshot,
+            EntityId = ticket.Id.ToString(),
+            Action = AuditActionConstants.Snapshot,
+            OldValues = null,
+            NewValues = JsonSerializer.Serialize(payload, SnapshotJsonOptions),
+            RequestId = StoredItemAuditConstants.BuildAgreementScopeKey(agreementId),
+            OccurredAt = ticket.CreatedAt
+        });
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<TicketStoredItemsSnapshotDto?> LoadTicketStoredItemsSnapshotAsync(
+        long ticketId,
+        CancellationToken cancellationToken)
+    {
+        var snapshotLog = await _dbContext.AuditLogs
+            .AsNoTracking()
+            .Where(l => l.EntityType == AuditEntityTypeConstants.StoredItemSnapshot
+                     && l.EntityId == ticketId.ToString()
+                     && l.Action == AuditActionConstants.Snapshot)
+            .OrderByDescending(l => l.OccurredAt)
+            .ThenByDescending(l => l.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (snapshotLog == null || string.IsNullOrWhiteSpace(snapshotLog.NewValues))
+            return null;
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<TicketStoredItemsSnapshotPayload>(snapshotLog.NewValues, SnapshotJsonOptions);
+            if (payload == null)
+                return null;
+
+            return new TicketStoredItemsSnapshotDto(
+                AuditLogId: snapshotLog.Id,
+                TicketId: payload.TicketId,
+                AgreementId: payload.AgreementId,
+                CapturedAt: payload.CapturedAt,
+                TotalItemsCount: payload.TotalItemsCount,
+                TotalEstimatedValue: payload.TotalEstimatedValue,
+                Items: payload.Items ?? []);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record TicketStoredItemsSnapshotPayload(
+        long TicketId,
+        long AgreementId,
+        DateTimeOffset CapturedAt,
+        int TotalItemsCount,
+        decimal TotalEstimatedValue,
+        List<StoredItemDto> Items);
 
     private static string GetDisplayStatus(string status) => status switch
     {

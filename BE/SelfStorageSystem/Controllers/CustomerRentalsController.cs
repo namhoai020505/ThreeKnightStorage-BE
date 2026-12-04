@@ -230,6 +230,27 @@ public class CustomerRentalsController : ControllerBase
     }
 
     /// <summary>
+    /// Retrieves immutable change history of declared stored items for a rental agreement.
+    /// </summary>
+    [HttpGet("{agreementId:long}/items/history")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetStoredItemHistory(
+        [FromRoute] long agreementId,
+        [FromQuery] long? itemId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCustomerId(out var customerId))
+        {
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
+        }
+
+        var result = await _itemService.GetStoredItemHistoryAsync(customerId, agreementId, itemId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
+    }
+
+    /// <summary>
     /// Requests move-out and return inspection for a rental agreement (Flow 6 & BR-FIN-02).
     /// </summary>
     [HttpPost("{agreementId:long}/move-out")]

@@ -6,6 +6,7 @@ using SelfStorageSystem.Contracts.Auth;
 using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Contracts.Customer;
 using SelfStorageSystem.Contracts.Customer.Rentals;
+using SelfStorageSystem.Domain.Constants;
 
 namespace SelfStorageSystem.Controllers;
 
@@ -226,6 +227,20 @@ public sealed class RentalsV1Controller(
 
         await storedItemService.DeleteStoredItemAsync(customerId, agreementId, itemId, ct);
         return Ok(ApiResponse<object>.Ok(new { deleted = true }, "Stored item deleted successfully."));
+    }
+
+    [HttpGet("api/v1/rentals/{agreementId:long}/items/history")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetStoredItemHistory(
+        long agreementId,
+        [FromQuery] long? itemId,
+        CancellationToken ct)
+    {
+        if (!TryGetCustomerId(out var customerId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
+
+        var result = await storedItemService.GetStoredItemHistoryAsync(customerId, agreementId, itemId, ct);
+        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
     }
 
     [HttpGet("api/v1/rentals/{agreementId:long}/move-out/refund-preview")]
