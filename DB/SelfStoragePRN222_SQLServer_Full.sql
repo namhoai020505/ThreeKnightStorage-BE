@@ -96,6 +96,7 @@ CREATE TABLE [core].roles (
         'storage_customer',
         'facility_staff',
         'facility_manager',
+        'business_operations_manager',
         'system_administrator'
     ))
 );
@@ -2574,7 +2575,8 @@ VALUES
     (1, 'storage_customer', 'Storage Customer', 'Customer who rents storage units'),
     (2, 'facility_staff', 'Facility Staff', 'On-site check-in, checkout and support staff'),
     (3, 'facility_manager', 'Facility Manager', 'Manager scoped to assigned facilities'),
-    (4, 'system_administrator', 'System Administrator', 'Accounts, authorization and audit administration');
+    (4, 'system_administrator', 'System Administrator', 'Accounts, authorization and audit administration'),
+    (5, 'business_operations_manager', 'Business Operations Manager', 'System-wide facilities, rental policies, price ranges, fees, promotions and reports');
 
 SET IDENTITY_INSERT [core].[roles] OFF;
 

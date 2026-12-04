@@ -85,14 +85,15 @@ public enum TicketStatus
 }
 
 /// <summary>
-/// Canonical 4 business roles in the refactored system.
+/// Canonical 5 business roles aligned with SWP391 specification.
 /// </summary>
 public enum UserRoleCode
 {
     Customer = 1,
     Staff = 2,
     Manager = 3,
-    Admin = 4
+    Admin = 4,
+    BusinessOperationsManager = 5
 }
 
 public enum UserStatus

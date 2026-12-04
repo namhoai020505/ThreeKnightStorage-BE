@@ -32,7 +32,8 @@ public static class AdminConstants
     public static readonly string[] ValidInternalRoles = 
     { 
         RoleConstants.FacilityStaff, 
-        RoleConstants.FacilityManager, 
+        RoleConstants.FacilityManager,
+        RoleConstants.BusinessOperationsManager,
         RoleConstants.SystemAdministrator 
     };
 

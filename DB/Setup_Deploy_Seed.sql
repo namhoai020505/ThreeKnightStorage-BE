@@ -372,6 +372,35 @@ BEGIN TRY
     DECLARE @RoleStaffId    SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'facility_staff');
     DECLARE @RoleManagerId  SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'facility_manager');
     DECLARE @RoleAdminId    SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'system_administrator');
+    DECLARE @RoleOpsId      SMALLINT = (SELECT TOP 1 [id] FROM [core].[roles] WHERE [code] = 'business_operations_manager');
+    IF @RoleOpsId IS NULL
+    BEGIN
+        INSERT INTO [core].[roles] ([code], [display_name], [description])
+        VALUES ('business_operations_manager', 'Business Operations Manager', 'System-wide facilities, rental policies, price ranges, fees, promotions and reports');
+        SET @RoleOpsId = SCOPE_IDENTITY();
+    END
+
+    -- 6.0. BUSINESS OPERATIONS MANAGER (operations@gmail.com)
+    IF NOT EXISTS (SELECT 1 FROM [core].[users] WHERE [email] = 'operations@gmail.com')
+    BEGIN
+        INSERT INTO [core].[users] ([email], [phone_number], [password_hash], [status], [created_at], [updated_at])
+        VALUES ('operations@gmail.com', '0909000005', @PasswordHash, 'active', SYSUTCDATETIME(), SYSUTCDATETIME());
+    END
+    ELSE
+    BEGIN
+        UPDATE [core].[users]
+        SET [password_hash] = @PasswordHash, [status] = 'active', [updated_at] = SYSUTCDATETIME()
+        WHERE [email] = 'operations@gmail.com';
+    END
+
+    DECLARE @OpsId BIGINT = (SELECT [id] FROM [core].[users] WHERE [email] = 'operations@gmail.com');
+    DELETE FROM [core].[user_roles] WHERE [user_id] = @OpsId;
+    INSERT INTO [core].[user_roles] ([user_id], [role_id]) VALUES (@OpsId, @RoleOpsId);
+    IF NOT EXISTS (SELECT 1 FROM [core].[employee_profiles] WHERE [user_id] = @OpsId)
+        INSERT INTO [core].[employee_profiles] ([user_id], [employee_code], [full_name], [hire_date], [employment_status], [created_at], [updated_at])
+        VALUES (@OpsId, 'OPS-001', N'Nguyễn Văn Vận Hành', '2026-01-01', 'active', SYSUTCDATETIME(), SYSUTCDATETIME());
+    ELSE
+        UPDATE [core].[employee_profiles] SET [full_name] = N'Nguyễn Văn Vận Hành', [employment_status] = 'active' WHERE [user_id] = @OpsId;
 
     -- 6.1. ADMIN (admin@gmail.com)
     IF NOT EXISTS (SELECT 1 FROM [core].[users] WHERE [email] = 'admin@gmail.com')

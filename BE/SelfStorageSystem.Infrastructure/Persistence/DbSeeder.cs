@@ -29,11 +29,12 @@ public static class DbSeeder
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var passwordHash = BCrypt.Net.BCrypt.HashPassword(DefaultDemoPasswordPlain);
 
-        // 1. Canonical 4 Roles
+        // 1. Canonical 5 Roles
         var roleCustomer = await EnsureRoleAsync(db, UserRoleCode.Customer.ToDbValue(), "Customer", "Self-service storage customer", cancellationToken);
         var roleStaff = await EnsureRoleAsync(db, UserRoleCode.Staff.ToDbValue(), "Staff", "On-site facility counter & operations staff", cancellationToken);
-        var roleManager = await EnsureRoleAsync(db, UserRoleCode.Manager.ToDbValue(), "Manager", "Global facility & business operations manager", cancellationToken);
-        var roleAdmin = await EnsureRoleAsync(db, UserRoleCode.Admin.ToDbValue(), "Admin", "System administrator", cancellationToken);
+        var roleManager = await EnsureRoleAsync(db, UserRoleCode.Manager.ToDbValue(), "Manager", "Manager scoped to assigned facilities", cancellationToken);
+        var roleAdmin = await EnsureRoleAsync(db, UserRoleCode.Admin.ToDbValue(), "Admin", "System administrator for accounts, RBAC, and audit logs", cancellationToken);
+        var roleOperations = await EnsureRoleAsync(db, UserRoleCode.BusinessOperationsManager.ToDbValue(), "Business Operations Manager", "System-wide facilities, policies, pricing, fees, promotions and reports", cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
 
         // Sentinel guard for idempotent re-runs
@@ -54,8 +55,9 @@ public static class DbSeeder
         var managerHcm = CreateUser(SentinelManagerEmail, "0903000001", passwordHash, now);
         var managerHn = CreateUser("manager.hn@selfstorage.local", "0903000002", passwordHash, now);
         var adminUser = CreateUser("admin@selfstorage.local", "0900000001", passwordHash, now);
+        var operationsUser = CreateUser("operations@selfstorage.local", "0904000001", passwordHash, now);
 
-        db.Users.AddRange(customer1, customer2, staffHcm, staffHn, managerHcm, managerHn, adminUser);
+        db.Users.AddRange(customer1, customer2, staffHcm, staffHn, managerHcm, managerHn, adminUser, operationsUser);
         await db.SaveChangesAsync(cancellationToken);
 
         db.UserRoles.AddRange(
@@ -65,7 +67,8 @@ public static class DbSeeder
             new UserRole { UserId = staffHn.Id, RoleId = roleStaff.Id, GrantedBy = managerHn.Id, GrantedAt = now },
             new UserRole { UserId = managerHcm.Id, RoleId = roleManager.Id, GrantedAt = now },
             new UserRole { UserId = managerHn.Id, RoleId = roleManager.Id, GrantedAt = now },
-            new UserRole { UserId = adminUser.Id, RoleId = roleAdmin.Id, GrantedAt = now }
+            new UserRole { UserId = adminUser.Id, RoleId = roleAdmin.Id, GrantedAt = now },
+            new UserRole { UserId = operationsUser.Id, RoleId = roleOperations.Id, GrantedBy = adminUser.Id, GrantedAt = now }
         );
 
         db.CustomerProfiles.AddRange(
@@ -100,7 +103,8 @@ public static class DbSeeder
             new EmployeeProfile { UserId = staffHn.Id, EmployeeCode = "SEED-EMP-HN-01", FullName = "Vu Minh Staff", HireDate = new DateOnly(2025, 2, 15), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now },
             new EmployeeProfile { UserId = managerHcm.Id, EmployeeCode = "SEED-MGR-HCM-01", FullName = "Pham Thu Manager", HireDate = new DateOnly(2024, 3, 1), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now },
             new EmployeeProfile { UserId = managerHn.Id, EmployeeCode = "SEED-MGR-HN-01", FullName = "Do Quang Manager", HireDate = new DateOnly(2024, 4, 1), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now },
-            new EmployeeProfile { UserId = adminUser.Id, EmployeeCode = "SEED-ADM-01", FullName = "System Administrator", HireDate = new DateOnly(2024, 1, 1), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now }
+            new EmployeeProfile { UserId = adminUser.Id, EmployeeCode = "SEED-ADM-01", FullName = "System Administrator", HireDate = new DateOnly(2024, 1, 1), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now },
+            new EmployeeProfile { UserId = operationsUser.Id, EmployeeCode = "SEED-OPS-01", FullName = "Business Operations Manager", HireDate = new DateOnly(2024, 2, 1), EmploymentStatus = EmploymentStatus.Active.ToDbValue(), CreatedAt = now, UpdatedAt = now }
         );
         await db.SaveChangesAsync(cancellationToken);
 
