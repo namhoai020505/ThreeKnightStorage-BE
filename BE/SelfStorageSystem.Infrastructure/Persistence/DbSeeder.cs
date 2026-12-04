@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Domain.Entities;
 using SelfStorageSystem.Domain.Enums;
 using SelfStorageSystem.Infrastructure.Common;
@@ -220,20 +221,22 @@ public static class DbSeeder
         db.FacilityRates.AddRange(rateHcmSmall, rateHcmMed, rateHcmLarge, rateHnSmall, rateHnMed);
         await db.SaveChangesAsync(cancellationToken);
 
-        var policyRental = await EnsurePolicyAsync(db, PolicyType.RentalTerms, "2026.1-SEED", "{\"minimum_months\":1,\"billing_cycle\":\"monthly\"}", rateStart, managerHcm.Id, now, cancellationToken);
+        var policyRental = await EnsurePolicyAsync(db, PolicyType.RentalTerms, "2026.1-SEED", "{\"minimum_months\":1,\"billing_cycle\":\"monthly\",\"basic_cleaning_included\":false}", rateStart, managerHcm.Id, now, cancellationToken);
         await EnsurePolicyAsync(db, PolicyType.Deposit, "2026.1-SEED", "{\"refund_after_checkout\":true,\"early_moveout_penalty_percent\":10}", rateStart, managerHcm.Id, now, cancellationToken);
         await EnsurePolicyAsync(db, PolicyType.Cancellation, "2026.1-SEED", "{\"free_before_start_days\":3}", rateStart, managerHcm.Id, now, cancellationToken);
         await EnsurePolicyAsync(db, PolicyType.Renewal, "2026.1-SEED", "{\"reminder_days\":[7,3,1]}", rateStart, managerHcm.Id, now, cancellationToken);
         await EnsurePolicyAsync(db, PolicyType.MoveOut, "2026.1-SEED", "{\"inspection_required\":true}", rateStart, managerHcm.Id, now, cancellationToken);
         await EnsurePolicyAsync(db, PolicyType.Overdue, "2026.1-SEED", "{\"grace_days\":0,\"suspend_pin_from_day\":1,\"default_after_days\":30}", rateStart, managerHcm.Id, now, cancellationToken);
 
-        db.FeeRules.AddRange(
-            new FeeRule { FacilityId = facHcm.Id, Code = "SEED-LATE-DAILY", FeeType = FeeType.LateFee.ToDbValue(), CalculationMethod = FeeCalculationMethod.PerDay.ToDbValue(), Amount = 50_000m, GraceDays = 0, Conditions = "{}", ValidFrom = rateStart, IsActive = true, CreatedBy = managerHcm.Id, CreatedAt = now },
-            new FeeRule { FacilityId = facHcm.Id, Code = "SEED-DAMAGE-STD", FeeType = FeeType.DamageFee.ToDbValue(), CalculationMethod = FeeCalculationMethod.Flat.ToDbValue(), Amount = 200_000m, GraceDays = 0, Conditions = "{}", ValidFrom = rateStart, IsActive = true, CreatedBy = managerHcm.Id, CreatedAt = now },
-            new FeeRule { FacilityId = facHcm.Id, Code = "SEED-LOST-KEY", FeeType = FeeType.LostKeyFee.ToDbValue(), CalculationMethod = FeeCalculationMethod.Flat.ToDbValue(), Amount = 150_000m, GraceDays = 0, Conditions = "{}", ValidFrom = rateStart, IsActive = true, CreatedBy = managerHcm.Id, CreatedAt = now },
-            new FeeRule { FacilityId = null, Code = "SEED-VAT-10", FeeType = FeeType.Tax.ToDbValue(), CalculationMethod = FeeCalculationMethod.Percentage.ToDbValue(), RatePercent = 10.0000m, GraceDays = 0, Conditions = "{}", ValidFrom = rateStart, IsActive = true, CreatedBy = managerHcm.Id, CreatedAt = now },
-            new FeeRule { FacilityId = null, Code = "SEED-BOOKING-STD", FeeType = FeeType.Booking.ToDbValue(), CalculationMethod = FeeCalculationMethod.Flat.ToDbValue(), Amount = 50_000m, GraceDays = 0, Conditions = "{}", ValidFrom = rateStart, IsActive = true, CreatedBy = managerHcm.Id, CreatedAt = now }
-        );
+        await EnsureFeeRuleAsync(db, facHcm.Id, "SEED-LATE-DAILY", FeeType.LateFee.ToDbValue(), FeeCalculationMethod.PerDay.ToDbValue(), 50_000m, null, "{}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, facHcm.Id, "SEED-DAMAGE-STD", FeeType.DamageFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 200_000m, null, "{}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, facHcm.Id, "SEED-LOST-KEY", FeeType.LostKeyFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 150_000m, null, "{}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, "SEED-VAT-10", FeeType.Tax.ToDbValue(), FeeCalculationMethod.Percentage.ToDbValue(), null, 10.0000m, "{}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, "SEED-BOOKING-STD", FeeType.Booking.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 50_000m, null, "{}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, OperationsConstants.CrossFacilityProcessingFeeCode, FeeType.TransferProcessingFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), OperationsConstants.InitialSeedCrossFacilityProcessingFee, null, "{\"scope\":\"cross_facility\",\"reason\":\"Initial default cross-facility transfer processing fee policy\"}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{utSmall.Id}", FeeType.CleaningFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 0m, null, $"{{\"scope\":\"old_unit_cleaning\",\"unit_type_id\":{utSmall.Id},\"reason\":\"Option 3 Hybrid: dry unit broom-swept 0 VND\"}}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{utMedium.Id}", FeeType.CleaningFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 0m, null, $"{{\"scope\":\"old_unit_cleaning\",\"unit_type_id\":{utMedium.Id},\"reason\":\"Option 3 Hybrid: dry unit broom-swept 0 VND\"}}", rateStart, managerHcm.Id, now, cancellationToken);
+        await EnsureFeeRuleAsync(db, null, $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{utLarge.Id}", FeeType.CleaningFee.ToDbValue(), FeeCalculationMethod.Flat.ToDbValue(), 120_000m, null, $"{{\"scope\":\"old_unit_cleaning\",\"unit_type_id\":{utLarge.Id},\"reason\":\"Option 3 Hybrid: climate unit cleaning fee\"}}", rateStart, managerHcm.Id, now, cancellationToken);
 
         var promoWelcome = new Promotion
         {
@@ -392,6 +395,44 @@ public static class DbSeeder
         db.PolicyVersions.Add(policy);
         await db.SaveChangesAsync(ct);
         return policy;
+    }
+
+    private static async Task EnsureFeeRuleAsync(
+        SelfStorageDbContext db,
+        long? facilityId,
+        string code,
+        string feeType,
+        string calculationMethod,
+        decimal? amount,
+        decimal? ratePercent,
+        string conditions,
+        DateOnly validFrom,
+        long createdBy,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var normalizedCode = code.Trim().ToUpperInvariant();
+        var exists = await db.FeeRules.AnyAsync(f =>
+            f.FacilityId == facilityId
+            && f.Code.ToUpper() == normalizedCode
+            && f.ValidFrom == validFrom, ct);
+        if (exists) return;
+
+        db.FeeRules.Add(new FeeRule
+        {
+            FacilityId = facilityId,
+            Code = normalizedCode,
+            FeeType = feeType,
+            CalculationMethod = calculationMethod,
+            Amount = amount,
+            RatePercent = ratePercent,
+            GraceDays = 0,
+            Conditions = conditions,
+            ValidFrom = validFrom,
+            IsActive = true,
+            CreatedBy = createdBy,
+            CreatedAt = now
+        });
     }
 
     private static async Task<Invoice> CreateAndOpenInvoiceAsync(

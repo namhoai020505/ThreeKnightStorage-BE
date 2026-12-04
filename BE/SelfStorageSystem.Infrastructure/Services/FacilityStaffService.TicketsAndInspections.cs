@@ -171,13 +171,15 @@ public partial class FacilityStaffService : IFacilityStaffService
         await ResolveFacilityIdAsync(employeeUserId, ticket.FacilityId, cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
+        var proposalDescription = string.IsNullOrWhiteSpace(request.Description)
+            ? request.Reason
+            : $"{request.Reason}: {request.Description}";
+
         var proposal = new TicketChargeProposal
         {
             TicketId = ticket.Id,
             ProposedBy = employee.UserId,
-            Description = string.IsNullOrWhiteSpace(request.Description)
-                ? request.Reason
-                : $"{request.Reason}: {request.Description}",
+            Description = proposalDescription,
             Amount = request.Amount,
             Status = "pending",
             CreatedAt = now,
@@ -210,7 +212,8 @@ public partial class FacilityStaffService : IFacilityStaffService
             Description: proposal.Description,
             Amount: proposal.Amount,
             Status: proposal.Status,
-            CreatedAt: proposal.CreatedAt
+            CreatedAt: proposal.CreatedAt,
+            ChargeType: request.ChargeType
         );
     }
 

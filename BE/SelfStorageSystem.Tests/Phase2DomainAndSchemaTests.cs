@@ -357,7 +357,7 @@ public class Phase2DomainAndSchemaTests
         Assert.Equal(7, usersCount);
         Assert.Equal(12, unitsCount);
         Assert.Equal(5, facilityRatesCount);
-        Assert.Equal(5, feeRulesCount);
+        Assert.Equal(9, feeRulesCount);
         Assert.Equal(2, promotionsCount);
 
         // Master/pricing/facility reference data (Flows 4 & 5)

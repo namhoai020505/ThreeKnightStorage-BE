@@ -31,4 +31,7 @@ public static class OperationsErrors
     public static readonly Error InvalidPromotionRule = Error.Validation("Operations.InvalidPromotionRule", "Promotion rules support one facility eq, unit_type eq and minimum_months gte rule each, with positive integer values.");
     public static readonly Error InvalidFacility = Error.Validation("Operations.InvalidFacility", "The facility details, coordinates, hours, status or time zone are invalid.");
     public static readonly Error InvalidQuery = Error.Validation("Operations.InvalidQuery", "The query parameters are invalid.");
+    public static readonly Error FeeChangeReasonRequired = Error.Validation("Operations.FeeChangeReasonRequired", "Vui lòng nhập lý do thay đổi biểu phí để lưu lịch sử kiểm toán.");
+    public static readonly Error CleaningFeeUnitTypeRequired = Error.Validation("Operations.CleaningFeeUnitTypeRequired", "Phí vệ sinh kho cũ phải gắn với một loại kho (UnitTypeId) hợp lệ.");
+    public static readonly Error FeeRuleInUse = Error.Conflict("Operations.FeeRuleInUse", "Biểu phí đã được áp dụng cho yêu cầu chuyển kho hoặc đã có hiệu lực; vui lòng tạo phiên bản hiệu lực mới thay vì sửa hồi tố.");
 }

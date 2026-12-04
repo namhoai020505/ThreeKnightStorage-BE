@@ -245,7 +245,8 @@ public record StaffProposeChargeRequest(
     decimal Amount,
     string Reason,
     string? Description = null,
-    string? PhotoUrl = null
+    string? PhotoUrl = null,
+    string? ChargeType = null
 );
 
 public record StaffCompleteTicketRequest(
@@ -457,7 +458,8 @@ public record TicketChargeProposalDto(
     string Description,
     decimal Amount,
     string Status,
-    DateTimeOffset CreatedAt
+    DateTimeOffset CreatedAt,
+    string? ChargeType = null
 );
 
 public record ResolveTicketRequest(
