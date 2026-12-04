@@ -140,6 +140,10 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
   - Thêm `verifyStoredItem(agreementId, itemId, payload)` → `POST /api/staff/agreements/${agreementId}/items/${itemId}/verify`.
 
 ### B. Màn hình Customer (`FE/src/pages/CustomerStoragePass.jsx` & `FE/src/pages/CustomerSupport.jsx`)
+- [ ] **Tách tách biệt "Xem/Quản lý danh mục đồ (`Inventory`)" khỏi trạng thái "Mở khóa ô kho (`isUnitUnlocked`)" (`CustomerStoragePass.jsx`):**
+  - Hiện tại khối `Inventory (storedItems)` đang bị bọc trong `{isUnitUnlocked ? (...) : ...}` khiến khách ở nhà chỉ muốn xem lại danh sách đồ phải nhập PIN mở khóa và **vô tình bắn `POST .../unlock` ghi oan 1 lượt ra/vào kho vào `core.access_events`**.
+  - Đưa khối `Inventory (storedItems)` + nút xem lịch sử ra hiển thị trực tiếp cho hợp đồng `active`/`expiring_soon` (**không** phụ thuộc `isUnitUnlocked`).
+  - Giữ riêng nút **"Mở khóa ô kho (Nhập PIN)"** đúng nghĩa thao tác mở khóa cửa kho tại cơ sở (mô phỏng smart lock) để nhật ký ra vào `access_events` phản ánh chính xác lượt mở cửa.
 - [ ] **Badge nguồn khai báo & trạng thái xác minh trên từng món (`CustomerStoragePass.jsx`):**
   - `unverified`: badge vàng/xám **"Khách tự khai • Chưa xác minh"**.
   - `verified`: badge xanh **"Đã xác minh bởi {verifiedByName} lúc {formatDateTime(verifiedAt)}"** kèm tooltip/dòng phụ hiển thị `verificationNote` (nếu có).
