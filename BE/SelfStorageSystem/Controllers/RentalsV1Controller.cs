@@ -357,6 +357,22 @@ public sealed class RentalsV1Controller(
         return Ok(ApiResponse<object>.Ok(new { cancelled = true }, "Transfer request cancelled successfully."));
     }
 
+    [HttpPost("api/v1/rentals/transfers/{transferId:long}/accept-fees")]
+    [ProducesResponseType(typeof(ApiResponse<UnitTransferRequestDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> AcceptTransferFees(
+        long transferId,
+        [FromBody] AcceptTransferFeesRequest? request,
+        CancellationToken ct)
+    {
+        if (!TryGetCustomerId(out var customerId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
+
+        var result = await rentalService.AcceptTransferFeesAsync(customerId, transferId, request, ct);
+        return Ok(ApiResponse<UnitTransferRequestDto>.Ok(result, "Transfer fee quote accepted successfully."));
+    }
+
     // Flow 6: Renewal & Settlement
     [HttpPost("api/v1/rentals/{agreementId:long}/renew")]
     [ProducesResponseType(typeof(ApiResponse<RenewAgreementResponseDto>), StatusCodes.Status201Created)]

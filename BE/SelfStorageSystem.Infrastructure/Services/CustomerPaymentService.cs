@@ -196,6 +196,23 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             throw AppException.FromError(PaymentErrors.InvoiceNotFound);
         }
 
+        if (!string.IsNullOrWhiteSpace(invoice.BillingPeriod)
+            && invoice.BillingPeriod.StartsWith(TransferConstants.BillingPeriodPrefix, StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(invoice.BillingPeriod[TransferConstants.BillingPeriodPrefix.Length..], out var transferRequestId))
+        {
+            var transferReq = await _dbContext.UnitTransferRequests
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == transferRequestId, cancellationToken);
+
+            if (transferReq == null
+                || !transferReq.CustomerAcceptedAt.HasValue
+                || !transferReq.ReviewedAt.HasValue
+                || transferReq.Status != TransferRequestStatusConstants.PendingPayment)
+            {
+                throw AppException.FromError(RentalErrors.TransferNotApprovedForPayment);
+            }
+        }
+
         var amountToPay = invoice.TotalAmount - invoice.PaidAmount;
         if (amountToPay <= 0)
             throw AppException.FromError(PaymentErrors.InvoiceAlreadyPaid);
@@ -1161,6 +1178,12 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             });
         }
 
+        if (linkedTickets is { Count: > 0 } || transfer.SupportTicketId.HasValue)
+        {
+            // Persist new UnitAllocation and Transfer target before re-attaching tickets so trg_support_tickets_validate_scope sees the active allocation
+            await _dbContext.SaveChangesAsync(ct);
+        }
+
         if (linkedTickets is { Count: > 0 })
         {
             foreach (var ticket in linkedTickets)
@@ -1210,10 +1233,32 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         var customer = payment.Customer ?? invoice?.Customer;
         var reservation = invoice?.Reservation;
 
+        UnitTransferRequest? linkedTransfer = null;
+        if (invoice != null
+            && !string.IsNullOrWhiteSpace(invoice.BillingPeriod)
+            && invoice.BillingPeriod.StartsWith(TransferConstants.BillingPeriodPrefix, StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(invoice.BillingPeriod[TransferConstants.BillingPeriodPrefix.Length..], out var transferIdCheck))
+        {
+            linkedTransfer = await _dbContext.UnitTransferRequests
+                .Include(t => t.Agreement)
+                    .ThenInclude(a => a.UnitAllocations)
+                .Include(t => t.FromUnit)
+                .Include(t => t.ToUnit)
+                .Include(t => t.SupportTicket)
+                .FirstOrDefaultAsync(t => t.Id == transferIdCheck, cancellationToken);
+        }
+
+        var isBlockedTransferPayment = linkedTransfer != null && (
+            !linkedTransfer.CustomerAcceptedAt.HasValue
+            || !linkedTransfer.ReviewedAt.HasValue
+            || linkedTransfer.Status is TransferRequestStatusConstants.Rejected
+                or TransferRequestStatusConstants.Cancelled
+                or TransferRequestStatusConstants.CancelledOverdueMoveOut);
+
         var isLatePayment = invoice?.Status == InvoiceStatusConstants.Voided ||
             (reservation != null && reservation.Status is ReservationStatusConstants.Expired or ReservationStatusConstants.Cancelled);
 
-        if (isLatePayment)
+        if (isLatePayment || isBlockedTransferPayment)
         {
             var providerName = string.IsNullOrWhiteSpace(payment.Provider)
                 ? PaymentConstants.ProviderSePay
@@ -1234,11 +1279,15 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                 payment.ProviderTransactionId = transactionNo;
                 payment.Metadata = JsonSerializer.Serialize(new
                 {
-                    note = "Late payment received after invoice or reservation was closed. Manual reconciliation required.",
-                    isLatePayment = true,
+                    note = isBlockedTransferPayment
+                        ? "Transfer payment received before customer fee acceptance and manager approval (or after rejection/cancellation). Manual reconciliation required."
+                        : "Late payment received after invoice or reservation was closed. Manual reconciliation required.",
+                    isLatePayment,
+                    isBlockedTransferPayment,
                     requiresReconciliation = true,
                     invoiceStatus = invoice?.Status,
-                    reservationStatus = reservation?.Status
+                    reservationStatus = reservation?.Status,
+                    transferStatus = linkedTransfer?.Status
                 });
                 payment.UpdatedAt = now;
                 await _dbContext.SaveChangesAsync(cancellationToken);
@@ -1252,15 +1301,27 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                         Amount = payment.Amount,
                         Currency = payment.Currency ?? PaymentConstants.CurrencyVnd,
                         Provider = providerName,
-                        IdempotencyKey = $"REFUND-LATE-{payment.Id}",
-                        Reason = "Late payment received after reservation hold expired or invoice voided.",
+                        IdempotencyKey = isBlockedTransferPayment
+                            ? $"REFUND-XFER-BLOCKED-{payment.Id}"
+                            : $"REFUND-LATE-{payment.Id}",
+                        Reason = isBlockedTransferPayment
+                            ? "Transfer payment received without required customer fee acceptance and manager approval."
+                            : "Late payment received after reservation hold expired or invoice voided.",
                         Status = RefundStatusConstants.Pending,
                         CreatedAt = now,
                         UpdatedAt = now
                     });
                 }
 
-                await RecordIntegrationEventAsync(integrationSource, externalEventId, "late_payment", invoice?.Id ?? 0, payment.Amount, IntegrationEventStatus.Processed, cancellationToken, save: false);
+                await RecordIntegrationEventAsync(
+                    integrationSource,
+                    externalEventId,
+                    isBlockedTransferPayment ? "transfer_blocked_requires_reconciliation" : "late_payment",
+                    invoice?.Id ?? 0,
+                    payment.Amount,
+                    IntegrationEventStatus.Processed,
+                    cancellationToken,
+                    save: false);
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 if (lateTx != null) await lateTx.CommitAsync(cancellationToken);
@@ -1270,7 +1331,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                 return new SePayWebhookResultDto
                 {
                     Processed = true,
-                    Action = "late_payment_flagged",
+                    Action = isBlockedTransferPayment ? "transfer_blocked_requires_reconciliation" : "late_payment_flagged",
                     InvoiceId = invoice?.Id,
                     ReservationId = reservation?.Id,
                     PaymentId = payment.Id
@@ -1347,20 +1408,14 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                         .FirstOrDefaultAsync(t => t.Id == transferId, cancellationToken);
                     if (transfer != null)
                     {
-                        if (transfer.ReviewedAt.HasValue &&
+                        if (transfer.CustomerAcceptedAt.HasValue &&
+                            transfer.ReviewedAt.HasValue &&
                             (transfer.Status == TransferRequestStatusConstants.PendingPayment || transfer.Status == TransferRequestStatusConstants.Approved))
                         {
                             await ExecutePaidUnitTransferAsync(transfer, now, cancellationToken);
                             transferAction = transfer.Status == TransferRequestStatusConstants.Completed
                                 ? "transfer_confirmed"
                                 : "transfer_paid_pending_unit";
-                        }
-                        else if (!transfer.ReviewedAt.HasValue &&
-                            (transfer.Status == TransferRequestStatusConstants.Pending || transfer.Status == TransferRequestStatusConstants.PendingPayment))
-                        {
-                            // Manager has not approved yet — record payment without executing transfer
-                            transfer.Status = TransferRequestStatusConstants.Paid;
-                            transferAction = "transfer_paid_pending_approval";
                         }
                     }
                 }

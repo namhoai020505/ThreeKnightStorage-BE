@@ -138,4 +138,7 @@ public static class ManagerErrors
 
     public static readonly Error CannotManageManagerAccount =
         Error.Forbidden("Manager.CannotManageManagerAccount", "Quản lý cơ sở không thể quản lý tài khoản Quản lý khác hoặc tự hạ quyền bản thân. Vui lòng cập nhật thông tin tại trang Hồ sơ cá nhân.");
+
+    public static readonly Error TransferNotAcceptedByCustomer =
+        Error.Conflict("Manager.TransferNotAcceptedByCustomer", "Khách hàng chưa chấp thuận báo giá phí chuyển kho nên Manager chưa thể phê duyệt thu phí.");
 }

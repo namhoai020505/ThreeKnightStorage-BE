@@ -1154,12 +1154,23 @@ public class CustomerRentalServiceTests
         var targetUnit = new StorageUnit { Id = 201, FacilityId = 2, UnitTypeId = 20, UnitCode = "B-201", PhysicalStatus = "available" };
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var policy = new PolicyVersion
+        {
+            Id = 1,
+            PolicyType = "rental_terms",
+            Version = "2026.2",
+            Content = """{"basic_cleaning_included":false}""",
+            ValidFrom = today.AddDays(-30),
+            CreatedAt = DateTimeOffset.UtcNow
+        };
         var agreement = new RentalAgreement
         {
             Id = agreementId,
             AgreementNo = "AGR-TRF-01",
             CustomerId = customerId,
             FacilityId = 1,
+            PolicyVersionId = 1,
+            PolicyVersion = policy,
             Status = RentalAgreementStatusConstants.Active,
             StartDate = today.AddDays(-10),
             EndDate = today.AddDays(20),
@@ -1190,13 +1201,41 @@ public class CustomerRentalServiceTests
 
         await dbContext.Facilities.AddRangeAsync(facility1, facility2);
         await dbContext.UnitTypes.AddRangeAsync(unitTypeSmall, unitTypeLarge);
+        await dbContext.PolicyVersions.AddAsync(policy);
+        await dbContext.FeeRules.AddRangeAsync(
+            new FeeRule
+            {
+                Id = 1,
+                FacilityId = null,
+                Code = OperationsConstants.CrossFacilityProcessingFeeCode,
+                FeeType = FeeRuleTypeConstants.TransferProcessingFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 150000m,
+                Conditions = """{"scope":"cross_facility"}""",
+                ValidFrom = today.AddDays(-30),
+                IsActive = true,
+                CreatedAt = DateTimeOffset.UtcNow
+            },
+            new FeeRule
+            {
+                Id = 2,
+                FacilityId = null,
+                Code = $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}10",
+                FeeType = FeeRuleTypeConstants.CleaningFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 75000m,
+                Conditions = """{"unit_type_id":10}""",
+                ValidFrom = today.AddDays(-30),
+                IsActive = true,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
         await dbContext.StorageUnits.AddRangeAsync(currentUnit, targetUnit);
         await dbContext.RentalAgreements.AddAsync(agreement);
         await dbContext.UnitAllocations.AddAsync(unitAllocation);
         await dbContext.FacilityRates.AddAsync(targetRate);
         await dbContext.SaveChangesAsync();
 
-        var service = CreateService(dbContext, rentalSettings: new RentalSettings { CrossFacilityCleaningFee = 50000m, MaxTransfersPerAgreement = 2 });
+        var service = CreateService(dbContext, rentalSettings: new RentalSettings { MaxTransfersPerAgreement = 2 });
 
         var preview = await service.GetTransferPreviewAsync(
             customerId, agreementId, requestedFacilityId: 2, requestedUnitTypeId: 20, moveOutDate: today, CancellationToken.None);
@@ -1204,9 +1243,13 @@ public class CustomerRentalServiceTests
         Assert.NotNull(preview);
         Assert.True(preview.CanTransfer);
         Assert.True(preview.IsCrossFacility);
-        Assert.Equal(50000m, preview.CleaningFee);
+        Assert.Equal(150000m, preview.ProcessingFee);
+        Assert.Equal(75000m, preview.CleaningFee);
+        Assert.Equal(0m, preview.ShippingFee);
         Assert.Equal(3000m, preview.DiffDepositAmount);
         Assert.True(preview.DiffRentAmount > 0);
+        Assert.Equal(preview.DiffRentAmount + 3000m + 150000m + 75000m, preview.TotalRequiredPayment);
+        Assert.NotNull(preview.FeeLines);
         Assert.Equal(0, preview.TransferCount);
         Assert.Equal(2, preview.MaxTransfers);
     }

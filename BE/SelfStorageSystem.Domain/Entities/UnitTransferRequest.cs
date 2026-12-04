@@ -33,7 +33,19 @@ public partial class UnitTransferRequest
 
     public decimal DiffDepositAmount { get; set; }
 
+    public decimal ProcessingFee { get; set; }
+
     public decimal CleaningFee { get; set; }
+
+    public long? ProcessingFeeRuleId { get; set; }
+
+    public long? CleaningFeeRuleId { get; set; }
+
+    public long? AppliedPolicyVersionId { get; set; }
+
+    public string FeeSnapshotJson { get; set; } = "{}";
+
+    public DateTimeOffset? CustomerAcceptedAt { get; set; }
 
     public decimal PenaltyAmount { get; set; }
 
@@ -70,6 +82,12 @@ public partial class UnitTransferRequest
     public virtual User? ReviewedByNavigation { get; set; }
 
     public virtual SupportTicket? SupportTicket { get; set; }
+
+    public virtual FeeRule? ProcessingFeeRule { get; set; }
+
+    public virtual FeeRule? CleaningFeeRule { get; set; }
+
+    public virtual PolicyVersion? AppliedPolicyVersion { get; set; }
 
     public virtual StorageUnit? ToUnit { get; set; }
 }

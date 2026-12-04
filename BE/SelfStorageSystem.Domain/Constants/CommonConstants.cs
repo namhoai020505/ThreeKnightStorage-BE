@@ -54,5 +54,7 @@ public static class FeeRuleTypeConstants
     public const string BookingFee = "booking_fee";
     public const string Tax = "tax";
     public const string VatTax = "vat_tax";
+    public const string TransferProcessingFee = "transfer_processing_fee";
+    public const string CleaningFee = "cleaning_fee";
     public const string Other = "other";
 }

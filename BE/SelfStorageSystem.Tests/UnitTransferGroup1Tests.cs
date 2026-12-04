@@ -41,9 +41,7 @@ public class UnitTransferGroup1Tests
             .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options);
 
-    private static CustomerRentalService CreateRentalService(
-        SelfStorageDbContext db,
-        decimal crossFacilityCleaningFee = 50_000m) =>
+    private static CustomerRentalService CreateRentalService(SelfStorageDbContext db) =>
         new(
             db,
             new MemoryCache(new MemoryCacheOptions()),
@@ -56,8 +54,7 @@ public class UnitTransferGroup1Tests
             NullLogger<CustomerRentalService>.Instance,
             Options.Create(new RentalSettings
             {
-                MaxTransfersPerAgreement = 2,
-                CrossFacilityCleaningFee = crossFacilityCleaningFee
+                MaxTransfersPerAgreement = 2
             }),
             Options.Create(new PaymentSettings
             {
@@ -105,8 +102,7 @@ public class UnitTransferGroup1Tests
             NullLogger<CustomerPaymentService>.Instance,
             Options.Create(new RentalSettings
             {
-                MaxTransfersPerAgreement = 2,
-                CrossFacilityCleaningFee = 50_000m
+                MaxTransfersPerAgreement = 2
             }),
             payOsGateway: payOsGateway);
     }
@@ -201,6 +197,30 @@ public class UnitTransferGroup1Tests
         var crossDownUnit = new StorageUnit { Id = 202, FacilityId = 2, UnitTypeId = 3, UnitCode = "F2-XS01", FloorLabel = "1", ZoneLabel = "B", PhysicalStatus = StorageUnitStatusConstants.Available, IsListed = true, CreatedAt = now, UpdatedAt = now };
         var crossUpUnit = new StorageUnit { Id = 203, FacilityId = 2, UnitTypeId = 2, UnitCode = "F2-M01", FloorLabel = "1", ZoneLabel = "B", PhysicalStatus = StorageUnitStatusConstants.Available, IsListed = true, CreatedAt = now, UpdatedAt = now };
         db.StorageUnits.AddRange(fromUnit, sameFacUpgradeUnit, sameFacSameTierUnit, crossSameUnit, crossDownUnit, crossUpUnit);
+
+        db.PolicyVersions.Add(new PolicyVersion
+        {
+            Id = 1,
+            PolicyType = "rental_terms",
+            Version = "2026.2",
+            Content = """{"basic_cleaning_included":true}""",
+            ValidFrom = today.AddDays(-30),
+            CreatedAt = now
+        });
+
+        db.FeeRules.Add(new FeeRule
+        {
+            Id = 1,
+            FacilityId = null,
+            Code = OperationsConstants.CrossFacilityProcessingFeeCode,
+            FeeType = FeeRuleTypeConstants.TransferProcessingFee,
+            CalculationMethod = OperationsConstants.FlatCalculationMethod,
+            Amount = 150_000m,
+            Conditions = """{"scope":"cross_facility"}""",
+            ValidFrom = today.AddDays(-30),
+            IsActive = true,
+            CreatedAt = now
+        });
 
         var agreement = new RentalAgreement
         {
@@ -316,9 +336,9 @@ public class UnitTransferGroup1Tests
     }
 
     [Theory]
-    [InlineData(1L, TransferTypeConstants.SameTier, 50_000, false)]
-    [InlineData(3L, TransferTypeConstants.Downgrade, 50_000, true)]
-    [InlineData(2L, TransferTypeConstants.Upgrade, 850_000, false)]
+    [InlineData(1L, TransferTypeConstants.SameTier, 150_000, false)]
+    [InlineData(3L, TransferTypeConstants.Downgrade, 150_000, true)]
+    [InlineData(2L, TransferTypeConstants.Upgrade, 950_000, false)]
     public async Task CrossFacilityTransfer_ClassifiesTransferTypeByBaseRate_AndCreatesSupportTicketAwaitingManager(
         long targetUnitTypeId,
         string expectedTransferType,
@@ -327,7 +347,7 @@ public class UnitTransferGroup1Tests
     {
         await using var db = CreateDbContext();
         var data = await SeedScenarioAsync(db);
-        var rentalService = CreateRentalService(db, crossFacilityCleaningFee: 50_000m);
+        var rentalService = CreateRentalService(db);
         var moveOut = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2);
         var moveIn = moveOut.AddDays(1);
 
@@ -341,7 +361,9 @@ public class UnitTransferGroup1Tests
         Assert.True(preview.IsCrossFacility);
         Assert.Equal(expectedTransferType, preview.TransferType);
         Assert.Equal(expectedIsDowngrade, preview.IsDowngrade);
-        Assert.Equal(50_000m, preview.CleaningFee);
+        Assert.Equal(150_000m, preview.ProcessingFee);
+        Assert.Equal(0m, preview.CleaningFee);
+        Assert.Equal(0m, preview.ShippingFee);
 
         var created = await rentalService.RequestUnitTransferAsync(
             data.Customer.Id,
@@ -350,11 +372,20 @@ public class UnitTransferGroup1Tests
 
         Assert.Equal(TransferRequestStatusConstants.Pending, created.Status);
         Assert.Equal(expectedTransferType, created.TransferType);
-        Assert.Equal(50_000m, created.CleaningFee);
+        Assert.Equal(150_000m, created.ProcessingFee);
+        Assert.Equal(0m, created.CleaningFee);
+        Assert.Equal(0m, created.ShippingFee);
+        Assert.Null(created.CustomerAcceptedAt);
         Assert.True(created.TotalPaidAmount >= expectedMinTotal);
         Assert.NotNull(created.SupportTicketId);
         Assert.False(string.IsNullOrWhiteSpace(created.SupportTicketNo));
-        Assert.NotNull(created.InvoiceId);
+        Assert.Null(created.InvoiceId);
+
+        var accepted = await rentalService.AcceptTransferFeesAsync(
+            data.Customer.Id,
+            created.Id,
+            new AcceptTransferFeesRequest(true));
+        Assert.NotNull(accepted.CustomerAcceptedAt);
 
         var ticket = await db.SupportTickets.FindAsync(created.SupportTicketId!.Value);
         Assert.NotNull(ticket);
@@ -481,11 +512,11 @@ public class UnitTransferGroup1Tests
     }
 
     [Fact]
-    public async Task SePayWebhook_BeforeManagerApproval_RecordsPaymentAndAwaitsManager_ThenExecutesOnApproval()
+    public async Task SePayWebhook_BeforeManagerApproval_BlocksFeeCollectionAndExecution_ThenSucceedsAfterAcceptanceAndApproval()
     {
         await using var db = CreateDbContext();
         var data = await SeedScenarioAsync(db);
-        var rentalService = CreateRentalService(db, crossFacilityCleaningFee: 50_000m);
+        var rentalService = CreateRentalService(db);
         var paymentService = CreatePaymentService(db);
         var managerService = CreateManagerService(db);
         var staffService = CreateStaffService(db);
@@ -494,31 +525,23 @@ public class UnitTransferGroup1Tests
         var created = await rentalService.RequestUnitTransferAsync(
             data.Customer.Id,
             data.Agreement.Id,
-            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Cross-facility job relocation"));
+            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Cross-facility job relocation", AcceptFeeQuote: false));
+        Assert.Null(created.InvoiceId);
 
-        var webhookResult = await paymentService.ProcessSePayWebhookWithResultAsync(new SePayWebhookPayload
-        {
-            Id = 55001,
-            TransferAmount = created.TotalPaidAmount,
-            TransferType = "in",
-            Content = $"DH{created.InvoiceId}",
-            ReferenceCode = "FT-G1-PRE-01"
-        });
+        // Manager cannot approve while Customer has not accepted fee quote
+        var exUnaccepted = await Assert.ThrowsAnyAsync<Exception>(() =>
+            managerService.DecideTransferRequestAsync(
+                created.Id,
+                new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
+                data.ManagerBothFacilities.Id,
+                isSystemAdmin: false));
+        Assert.Equal(ManagerErrors.TransferNotAcceptedByCustomer.Code, Assert.IsAssignableFrom<IHasAppError>(exUnaccepted).Error.Code);
 
-        Assert.True(webhookResult.Processed);
-        Assert.Equal("transfer_paid_pending_approval", webhookResult.Action);
+        // Customer accepts itemized quote -> still awaiting Manager approval
+        var accepted = await rentalService.AcceptTransferFeesAsync(data.Customer.Id, created.Id, new AcceptTransferFeesRequest(true));
+        Assert.NotNull(accepted.CustomerAcceptedAt);
 
-        var transferAfterPay = await db.UnitTransferRequests.FindAsync(created.Id);
-        Assert.Equal(TransferRequestStatusConstants.Paid, transferAfterPay!.Status);
-        Assert.Null(transferAfterPay.ReviewedAt);
-        Assert.Null(transferAfterPay.CompletedAt);
-        Assert.Null(transferAfterPay.ToUnitId);
-
-        var inv = await db.Invoices.FindAsync(created.InvoiceId!.Value);
-        Assert.Equal(InvoiceStatusConstants.Paid, inv!.Status);
-        Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
-
-        // Staff move-out cannot proceed on a paid transfer before Manager review
+        // Staff move-out cannot proceed before Manager review & payment
         var exStaff = await Assert.ThrowsAnyAsync<Exception>(() =>
             staffService.ConfirmQrActionAsync(
                 data.StaffFac1.Id,
@@ -528,15 +551,35 @@ public class UnitTransferGroup1Tests
                     Notes: "Checked before approval")));
         Assert.Equal(StaffErrors.TransferNotReady.Code, Assert.IsAssignableFrom<IHasAppError>(exStaff).Error.Code);
 
-        // Dual-facility Manager approves -> completes atomically and resolves ticket
+        // Dual-facility Manager approves -> transitions to PendingPayment and creates itemized Invoice
         var decided = await managerService.DecideTransferRequestAsync(
             created.Id,
             new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
             data.ManagerBothFacilities.Id,
             isSystemAdmin: false);
 
-        Assert.Equal(TransferRequestStatusConstants.Completed, decided.Status);
+        Assert.Equal(TransferRequestStatusConstants.PendingPayment, decided.Status);
         Assert.Equal(data.CrossFacSameTierUnit.Id, decided.ToUnitId);
+        Assert.Equal(150_000m, decided.ProcessingFee);
+
+        var invoice = await db.Invoices
+            .Include(i => i.InvoiceLines)
+            .SingleAsync(i => i.BillingPeriod == $"{TransferConstants.BillingPeriodPrefix}{created.Id}");
+        Assert.Equal(150_000m, invoice.TotalAmount);
+        Assert.Contains(invoice.InvoiceLines, l => l.LineType == InvoiceLineTypeConstants.Fee && l.LineAmount == 150_000m);
+
+        // Webhook after Manager approval -> settles payment & completes transfer atomically
+        var webhookResult = await paymentService.ProcessSePayWebhookWithResultAsync(new SePayWebhookPayload
+        {
+            Id = 55001,
+            TransferAmount = decided.TotalPaidAmount,
+            TransferType = "in",
+            Content = $"DH{invoice.Id}",
+            ReferenceCode = "FT-G1-POST-01"
+        });
+
+        Assert.True(webhookResult.Processed);
+        Assert.Equal("transfer_confirmed", webhookResult.Action);
 
         var updatedAgreement = await db.RentalAgreements.FindAsync(data.Agreement.Id);
         Assert.Equal(2, updatedAgreement!.FacilityId);
@@ -558,11 +601,11 @@ public class UnitTransferGroup1Tests
     }
 
     [Fact]
-    public async Task PayOsWebhook_BeforeManagerApproval_RecordsPaymentAndAwaitsManager_AndRejectionCreatesRefund()
+    public async Task PayOsWebhook_WhenTransferRejectedAfterCheckout_QuarantinesPaymentForRefundWithoutExecuting()
     {
         await using var db = CreateDbContext();
         var data = await SeedScenarioAsync(db);
-        var rentalService = CreateRentalService(db, crossFacilityCleaningFee: 50_000m);
+        var rentalService = CreateRentalService(db);
         const string checksumKey = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0";
         var realGateway = new PayOsGateway(
             new HttpClient(),
@@ -593,22 +636,35 @@ public class UnitTransferGroup1Tests
         var created = await rentalService.RequestUnitTransferAsync(
             data.Customer.Id,
             data.Agreement.Id,
-            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Relocate District 7"));
+            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Relocate District 7", AcceptFeeQuote: true));
+
+        var approved = await managerService.DecideTransferRequestAsync(
+            created.Id,
+            new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
+            data.ManagerBothFacilities.Id,
+            isSystemAdmin: false);
+
+        var invoice = await db.Invoices.SingleAsync(i => i.BillingPeriod == $"{TransferConstants.BillingPeriodPrefix}{created.Id}");
 
         var checkout = await paymentService.CreateCheckoutAsync(
             data.Customer.Id,
             new CreateCheckoutRequest
             {
-                InvoiceId = created.InvoiceId!.Value,
+                InvoiceId = invoice.Id,
                 PaymentMethod = PaymentConstants.MethodPayOs
             });
 
-        var amountInt = (long)created.TotalPaidAmount;
+        // Simulate late cancellation before webhook lands
+        var transferEntity = await db.UnitTransferRequests.FindAsync(created.Id);
+        transferEntity!.Status = TransferRequestStatusConstants.Rejected;
+        await db.SaveChangesAsync();
+
+        var amountInt = (long)approved.TotalPaidAmount;
         var dataJson = $$"""
         {
           "orderCode": {{checkout.OrderCode}},
           "amount": {{amountInt}},
-          "description": "DH{{created.InvoiceId}}",
+          "description": "DH{{invoice.Id}}",
           "accountNumber": "0001234567",
           "reference": "PAYOS-G1-01",
           "transactionDateTime": "2026-12-03 10:00:00",
@@ -625,31 +681,12 @@ public class UnitTransferGroup1Tests
 
         var payOsResult = await paymentService.ProcessPayOsWebhookAsync(payloadDoc.RootElement);
         Assert.True(payOsResult.Processed);
-        Assert.Equal("transfer_paid_pending_approval", payOsResult.Action);
+        Assert.Equal("transfer_blocked_requires_reconciliation", payOsResult.Action);
 
-        var transfer = await db.UnitTransferRequests.FindAsync(created.Id);
-        Assert.Equal(TransferRequestStatusConstants.Paid, transfer!.Status);
-        Assert.Null(transfer.ReviewedAt);
-        Assert.Null(transfer.CompletedAt);
-        Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
-
-        // Manager rejects already-paid transfer -> Refund record created, FacilityId untouched, ticket resolved
-        var rejected = await managerService.DecideTransferRequestAsync(
-            created.Id,
-            new ManagerDecideTransferRequest
-            {
-                Decision = ApprovalDecisionConstants.Rejected,
-                ReviewNotes = "No loading dock capacity"
-            },
-            data.ManagerBothFacilities.Id,
-            isSystemAdmin: false);
-
-        Assert.Equal(TransferRequestStatusConstants.Rejected, rejected.Status);
         Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
         var refund = await db.Refunds.SingleAsync(r => r.PaymentId == checkout.PaymentId);
-        Assert.Equal(created.TotalPaidAmount, refund.Amount);
-        Assert.Equal(RefundStatusConstants.PendingManagerPayout, refund.Status);
-        Assert.Equal(TicketStatusConstants.Resolved, (await db.SupportTickets.FindAsync(created.SupportTicketId!.Value))!.Status);
+        Assert.Equal(approved.TotalPaidAmount, refund.Amount);
+        Assert.Equal(RefundStatusConstants.Pending, refund.Status);
     }
 
     [Fact]
@@ -657,7 +694,7 @@ public class UnitTransferGroup1Tests
     {
         await using var db = CreateDbContext();
         var data = await SeedScenarioAsync(db);
-        var rentalService = CreateRentalService(db, crossFacilityCleaningFee: 50_000m);
+        var rentalService = CreateRentalService(db);
         var managerService = CreateManagerService(db);
         var paymentService = CreatePaymentService(db);
         var moveOut = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2);
@@ -665,7 +702,7 @@ public class UnitTransferGroup1Tests
         var created = await rentalService.RequestUnitTransferAsync(
             data.Customer.Id,
             data.Agreement.Id,
-            new CreateTransferRequest(2, 2, moveOut, moveOut.AddDays(1), "Need larger unit in District 7"));
+            new CreateTransferRequest(2, 2, moveOut, moveOut.AddDays(1), "Need larger unit in District 7", AcceptFeeQuote: true));
 
         var approved = await managerService.DecideTransferRequestAsync(
             created.Id,
@@ -676,6 +713,8 @@ public class UnitTransferGroup1Tests
         Assert.Equal(TransferRequestStatusConstants.PendingPayment, approved.Status);
         Assert.Equal(data.CrossFacUpgradeUnit.Id, approved.ToUnitId);
 
+        var invoice = await db.Invoices.SingleAsync(i => i.BillingPeriod == $"{TransferConstants.BillingPeriodPrefix}{created.Id}");
+
         var targetBeforePay = await db.StorageUnits.FindAsync(data.CrossFacUpgradeUnit.Id);
         Assert.Equal(StorageUnitStatusConstants.Reserved, targetBeforePay!.PhysicalStatus);
         Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
@@ -683,9 +722,9 @@ public class UnitTransferGroup1Tests
         var webhookResult = await paymentService.ProcessSePayWebhookWithResultAsync(new SePayWebhookPayload
         {
             Id = 55002,
-            TransferAmount = created.TotalPaidAmount,
+            TransferAmount = approved.TotalPaidAmount,
             TransferType = "in",
-            Content = $"DH{created.InvoiceId}",
+            Content = $"DH{invoice.Id}",
             ReferenceCode = "FT-G1-POST-02"
         });
 
@@ -709,10 +748,18 @@ public class UnitTransferGroup1Tests
     }
 
     [Fact]
-    public async Task ManagerDecideTransfer_EnforcesSourceAndDestinationFacilityPermissions()
+    public async Task ManagerDecideTransfer_RequiresOnlySourceFacilityManagerOrAdmin_DestinationOnlyAndOtherManagersForbidden()
     {
         await using var db = CreateDbContext();
         var data = await SeedScenarioAsync(db);
+        var now = DateTimeOffset.UtcNow;
+        // Seed a Manager assigned ONLY to destination Fac2 (not source Fac1)
+        var mgrDestOnly = new User { Id = 33, Email = "mgrfac2@g1.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
+        db.Users.Add(mgrDestOnly);
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 33, EmployeeCode = "MGR-2", FullName = "Manager Fac2 Only", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now });
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment { Id = 6, EmployeeId = 33, FacilityId = 2, AssignmentRole = StaffAssignmentRoles.FacilityManager, StartsAt = now.AddDays(-5) });
+        await db.SaveChangesAsync();
+
         var rentalService = CreateRentalService(db);
         var managerService = CreateManagerService(db);
         var moveOut = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2);
@@ -720,9 +767,9 @@ public class UnitTransferGroup1Tests
         var created = await rentalService.RequestUnitTransferAsync(
             data.Customer.Id,
             data.Agreement.Id,
-            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Transfer Fac1 to Fac2"));
+            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Transfer Fac1 to Fac2", AcceptFeeQuote: true));
 
-        // Manager assigned ONLY to Fac3 cannot decide
+        // 1. Manager assigned ONLY to unrelated Fac3 cannot decide
         var exOther = await Assert.ThrowsAnyAsync<Exception>(() =>
             managerService.DecideTransferRequestAsync(
                 created.Id,
@@ -731,27 +778,42 @@ public class UnitTransferGroup1Tests
                 isSystemAdmin: false));
         Assert.Equal(ManagerErrors.NotAssignedToFacility.Code, Assert.IsAssignableFrom<IHasAppError>(exOther).Error.Code);
 
-        // Manager assigned ONLY to source Fac1 cannot approve destination Fac2 transfer
-        var exSourceOnly = await Assert.ThrowsAnyAsync<Exception>(() =>
+        // 2. Manager assigned ONLY to destination Fac2 cannot decide outbound transfer from Fac1
+        var exDestOnly = await Assert.ThrowsAnyAsync<Exception>(() =>
             managerService.DecideTransferRequestAsync(
                 created.Id,
                 new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
-                data.ManagerFac1Only.Id,
+                mgrDestOnly.Id,
                 isSystemAdmin: false));
-        Assert.Equal(ManagerErrors.NotAssignedToFacility.Code, Assert.IsAssignableFrom<IHasAppError>(exSourceOnly).Error.Code);
+        Assert.Equal(ManagerErrors.NotAssignedToFacility.Code, Assert.IsAssignableFrom<IHasAppError>(exDestOnly).Error.Code);
 
-        // SystemAdmin can approve cross-facility transfer
-        var decidedByAdmin = await managerService.DecideTransferRequestAsync(
+        // 3. Manager assigned ONLY to source Fac1 CAN approve cross-facility transfer to Fac2 (single-side approval, no dual-facility role needed)
+        var decidedBySourceMgr = await managerService.DecideTransferRequestAsync(
             created.Id,
+            new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
+            data.ManagerFac1Only.Id,
+            isSystemAdmin: false);
+        Assert.Equal(TransferRequestStatusConstants.PendingPayment, decidedBySourceMgr.Status);
+        Assert.Equal(data.ManagerFac1Only.Id, (await db.UnitTransferRequests.FindAsync(created.Id))!.ReviewedBy);
+
+        // 4. Create another transfer and verify SystemAdmin can also approve cross-facility transfer
+        await rentalService.CancelTransferRequestAsync(data.Customer.Id, created.Id);
+        var created2 = await rentalService.RequestUnitTransferAsync(
+            data.Customer.Id,
+            data.Agreement.Id,
+            new CreateTransferRequest(1, 2, moveOut, moveOut.AddDays(1), "Transfer Fac1 to Fac2 (Admin)", AcceptFeeQuote: true));
+
+        var decidedByAdmin = await managerService.DecideTransferRequestAsync(
+            created2.Id,
             new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved },
             999,
             isSystemAdmin: true);
         Assert.Equal(TransferRequestStatusConstants.PendingPayment, decidedByAdmin.Status);
-        Assert.Equal(999, (await db.UnitTransferRequests.FindAsync(created.Id))!.ReviewedBy);
+        Assert.Equal(999, (await db.UnitTransferRequests.FindAsync(created2.Id))!.ReviewedBy);
     }
 
     [Fact]
-    public async Task HttpPipeline_MissingTargetRateReturns422_AndTransferWebhookBeforeApprovalRequiresManager()
+    public async Task HttpPipeline_MissingTargetRateReturns422_AndTransferRequiresConsentAndApprovalBeforePayment()
     {
         await using var factory = new Phase3Group1WebFactory();
         await factory.SeedBaselineAsync();
@@ -761,6 +823,24 @@ public class UnitTransferGroup1Tests
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+            var basePolicy = await db.PolicyVersions.FindAsync(1L);
+            if (basePolicy != null)
+            {
+                basePolicy.Content = """{"basic_cleaning_included":true}""";
+            }
+            db.FeeRules.Add(new FeeRule
+            {
+                Id = 10,
+                FacilityId = null,
+                Code = OperationsConstants.CrossFacilityProcessingFeeCode,
+                FeeType = FeeRuleTypeConstants.TransferProcessingFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 150_000m,
+                Conditions = """{"scope":"cross_facility"}""",
+                ValidFrom = today.AddDays(-30),
+                IsActive = true,
+                CreatedAt = now
+            });
             db.StorageUnits.Add(new StorageUnit
             {
                 Id = 201,
@@ -866,48 +946,37 @@ public class UnitTransferGroup1Tests
             requestedFacilityId = 2,
             moveOutDate = today.AddDays(2),
             moveInDate = today.AddDays(3),
-            reason = "Moving near District 7"
+            reason = "Moving near District 7",
+            acceptFeeQuote = false
         });
         createResp.EnsureSuccessStatusCode();
         var createdDto = (await createResp.Content.ReadFromJsonAsync<ApiResponse<UnitTransferRequestDto>>(JsonOpts))!.Data!;
         Assert.Equal(TransferRequestStatusConstants.Pending, createdDto.Status);
         Assert.Equal(TransferTypeConstants.SameTier, createdDto.TransferType);
+        Assert.Equal(150_000m, createdDto.ProcessingFee);
+        Assert.Equal(0m, createdDto.ShippingFee);
         Assert.NotNull(createdDto.SupportTicketId);
-        Assert.NotNull(createdDto.InvoiceId);
+        Assert.Null(createdDto.InvoiceId);
+        Assert.Null(createdDto.CustomerAcceptedAt);
 
-        // 3. SePay webhook BEFORE manager approval -> paid, NOT completed
-        var webhookReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
-        {
-            Content = JsonContent.Create(new SePayWebhookPayload
-            {
-                Id = 88001,
-                TransferAmount = createdDto.TotalPaidAmount,
-                TransferType = "in",
-                Content = $"DH{createdDto.InvoiceId}",
-                ReferenceCode = "FT-HTTP-G1"
-            })
-        };
-        webhookReq.Headers.Add("X-Api-Key", factory.SePayApiKey);
-        var webhookResp = await client.SendAsync(webhookReq);
-        webhookResp.EnsureSuccessStatusCode();
-        var webhookBody = await webhookResp.Content.ReadFromJsonAsync<ApiResponse<SePayWebhookResultDto>>(JsonOpts);
-        Assert.Equal("transfer_paid_pending_approval", webhookBody!.Data!.Action);
+        // 3. Customer accepts itemized fee quote before Manager approval
+        var acceptResp = await client.PostAsJsonAsync($"/api/customer/rentals/transfer-requests/{createdDto.Id}/accept-fees", new AcceptTransferFeesRequest(true));
+        acceptResp.EnsureSuccessStatusCode();
+        var acceptedDto = (await acceptResp.Content.ReadFromJsonAsync<ApiResponse<UnitTransferRequestDto>>(JsonOpts))!.Data!;
+        Assert.NotNull(acceptedDto.CustomerAcceptedAt);
 
-        // 4. Manager 30 (assigned ONLY to Facility 1) attempts to approve cross-facility transfer to Facility 2 -> 403 Forbidden
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
-        var forbiddenDecide = await client.PutAsJsonAsync(
-            $"/api/manager/transfer-requests/{createdDto.Id}/decide",
-            new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved });
-        Assert.Equal(HttpStatusCode.Forbidden, forbiddenDecide.StatusCode);
-
-        // 5. Assign Manager 30 to destination Facility 2 as well -> lists & approves transfer -> 200 Completed
+        // 4. Manager assigned ONLY to destination Facility 2 attempts to approve -> 403 Forbidden; source Manager 30 (Facility 1) approves directly -> 200 PendingPayment
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+            var pwHash = BCrypt.Net.BCrypt.HashPassword("Pass@123");
+            db.Users.Add(new User { Id = 31, Email = "mgr2@test.local", PhoneNumber = "0903000031", PasswordHash = pwHash, Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now });
+            db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 31, EmployeeCode = "MGR-02", FullName = "Manager Fac2", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now });
+            db.UserRoles.Add(new UserRole { UserId = 31, RoleId = 3, GrantedAt = now });
             db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
             {
                 Id = 10,
-                EmployeeId = 30,
+                EmployeeId = 31,
                 FacilityId = 2,
                 AssignmentRole = StaffAssignmentRoles.FacilityManager,
                 StartsAt = now.AddDays(-5)
@@ -915,19 +984,63 @@ public class UnitTransferGroup1Tests
             await db.SaveChangesAsync();
         }
 
-        var listResp = await client.GetFromJsonAsync<ApiResponse<IReadOnlyList<ManagerTransferRequestDto>>>("/api/manager/facilities/2/transfer-requests", JsonOpts);
+        var mgr2Login = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest { Email = "mgr2@test.local", Password = "Pass@123" });
+        mgr2Login.EnsureSuccessStatusCode();
+        var mgr2Token = (await mgr2Login.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(JsonOpts))!.Data!.AccessToken;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgr2Token);
+        var forbiddenDest = await client.PutAsJsonAsync(
+            $"/api/manager/transfer-requests/{createdDto.Id}/decide",
+            new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved });
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenDest.StatusCode);
+
+        // Source Manager (Facility 1 ONLY) lists & approves transfer to Facility 2 without needing Fac2 permission -> 200 PendingPayment + Invoice created
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+        var listResp = await client.GetFromJsonAsync<ApiResponse<IReadOnlyList<ManagerTransferRequestDto>>>("/api/manager/facilities/1/transfer-requests", JsonOpts);
         var listed = Assert.Single(listResp!.Data!);
         Assert.Equal(createdDto.Id, listed.Id);
         Assert.Equal(createdDto.SupportTicketId, listed.SupportTicketId);
-        Assert.Equal(TransferTypeConstants.SameTier, listed.TransferType);
+        Assert.Equal(150_000m, listed.ProcessingFee);
 
         var decideResp = await client.PutAsJsonAsync(
             $"/api/manager/transfer-requests/{createdDto.Id}/decide",
             new ManagerDecideTransferRequest { Decision = ApprovalDecisionConstants.Approved });
         decideResp.EnsureSuccessStatusCode();
         var decidedDto = (await decideResp.Content.ReadFromJsonAsync<ApiResponse<ManagerTransferRequestDto>>(JsonOpts))!.Data!;
-        Assert.Equal(TransferRequestStatusConstants.Completed, decidedDto.Status);
+        Assert.Equal(TransferRequestStatusConstants.PendingPayment, decidedDto.Status);
         Assert.Equal(201L, decidedDto.ToUnitId);
+
+        long approvedInvoiceId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+            var inv = await db.Invoices.SingleAsync(i => i.BillingPeriod == $"{TransferConstants.BillingPeriodPrefix}{createdDto.Id}");
+            approvedInvoiceId = inv.Id;
+        }
+
+        // 6. SePay webhook after customer consent & Manager approval -> executes transfer
+        var webhookReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
+        {
+            Content = JsonContent.Create(new SePayWebhookPayload
+            {
+                Id = 88001,
+                TransferAmount = decidedDto.TotalPaidAmount,
+                TransferType = "in",
+                Content = $"DH{approvedInvoiceId}",
+                ReferenceCode = "FT-HTTP-G1"
+            })
+        };
+        webhookReq.Headers.Add("X-Api-Key", factory.SePayApiKey);
+        var webhookResp = await client.SendAsync(webhookReq);
+        webhookResp.EnsureSuccessStatusCode();
+        var webhookBody = await webhookResp.Content.ReadFromJsonAsync<ApiResponse<SePayWebhookResultDto>>(JsonOpts);
+        Assert.Equal("transfer_confirmed", webhookBody!.Data!.Action);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+            var completedTransfer = await db.UnitTransferRequests.FindAsync(createdDto.Id);
+            Assert.Equal(TransferRequestStatusConstants.Completed, completedTransfer!.Status);
+        }
     }
 
     [Fact]

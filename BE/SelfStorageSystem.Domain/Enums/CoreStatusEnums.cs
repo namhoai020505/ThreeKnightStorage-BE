@@ -196,7 +196,9 @@ public enum FeeType
     BookingFee = 5,
     Tax = 6,
     VatTax = 7,
-    Other = 8
+    TransferProcessingFee = 8,
+    CleaningFee = 9,
+    Other = 10
 }
 
 public enum FeeCalculationMethod

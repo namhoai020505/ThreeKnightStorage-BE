@@ -959,6 +959,12 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 DiffDepositAmount = r.DiffDepositAmount,
 
+                ProcessingFee = r.ProcessingFee,
+
+                CleaningFee = r.CleaningFee,
+
+                ShippingFee = 0m,
+
                 TotalPaidAmount = r.TotalPaidAmount,
 
                 RescheduleCount = r.RescheduleCount,
@@ -980,6 +986,10 @@ public partial class FacilityManagerService : IFacilityManagerService
                 SupportTicketNo = r.SupportTicket != null ? r.SupportTicket.TicketNo : null,
 
                 TransferType = r.TransferType,
+
+                AppliedPolicyVersionId = r.AppliedPolicyVersionId,
+
+                CustomerAcceptedAt = r.CustomerAcceptedAt,
 
                 ReviewedBy = r.ReviewedBy,
 
@@ -1064,10 +1074,8 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         if (decision == "approved")
         {
-            if (expectedFacilityId != transferReq.FromUnit.FacilityId)
-            {
-                await EnsureFacilityAccessAsync(expectedFacilityId, currentUserId, isSystemAdmin, cancellationToken);
-            }
+            if (transferReq.TotalPaidAmount > 0m && !transferReq.CustomerAcceptedAt.HasValue)
+                throw AppException.FromError(ManagerErrors.TransferNotAcceptedByCustomer);
 
             StorageUnit? targetUnit = null;
 
@@ -1111,11 +1119,6 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 if (targetUnit == null)
                     throw new AppException(Error.Validation("StorageUnit.NoneAvailable", "Không còn ô kho trống phù hợp tại cơ sở để thực hiện chuyển đổi."));
-            }
-
-            if (targetUnit.FacilityId != transferReq.FromUnit.FacilityId)
-            {
-                await EnsureFacilityAccessAsync(targetUnit.FacilityId, currentUserId, isSystemAdmin, cancellationToken);
             }
 
             var billingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transferReq.Id}";
@@ -1172,11 +1175,57 @@ public partial class FacilityManagerService : IFacilityManagerService
                     await _dbContext.SaveChangesAsync(cancellationToken);
 
                     transferReq.TargetInvoiceId = generatedInvoice.Id;
-                    _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Rent, Description = $"Transfer price difference #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.DiffRentAmount, LineAmount = transferReq.DiffRentAmount, Metadata = "{}" });
-                    _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Deposit, Description = $"Transfer deposit difference #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.DiffDepositAmount, LineAmount = transferReq.DiffDepositAmount, Metadata = "{}" });
+                    if (transferReq.DiffRentAmount > 0)
+                    {
+                        _dbContext.InvoiceLines.Add(new InvoiceLine
+                        {
+                            InvoiceId = generatedInvoice.Id,
+                            LineType = InvoiceLineTypeConstants.Rent,
+                            Description = $"Chênh lệch tiền thuê còn lại #{transferReq.Id}",
+                            Quantity = 1,
+                            UnitPrice = transferReq.DiffRentAmount,
+                            LineAmount = transferReq.DiffRentAmount,
+                            Metadata = "{}"
+                        });
+                    }
+                    if (transferReq.DiffDepositAmount > 0)
+                    {
+                        _dbContext.InvoiceLines.Add(new InvoiceLine
+                        {
+                            InvoiceId = generatedInvoice.Id,
+                            LineType = InvoiceLineTypeConstants.Deposit,
+                            Description = $"Chênh lệch tiền đặt cọc #{transferReq.Id}",
+                            Quantity = 1,
+                            UnitPrice = transferReq.DiffDepositAmount,
+                            LineAmount = transferReq.DiffDepositAmount,
+                            Metadata = "{}"
+                        });
+                    }
+                    if (transferReq.ProcessingFee > 0)
+                    {
+                        _dbContext.InvoiceLines.Add(new InvoiceLine
+                        {
+                            InvoiceId = generatedInvoice.Id,
+                            LineType = InvoiceLineTypeConstants.Fee,
+                            Description = $"Phí xử lý chuyển cơ sở #{transferReq.Id}",
+                            Quantity = 1,
+                            UnitPrice = transferReq.ProcessingFee,
+                            LineAmount = transferReq.ProcessingFee,
+                            Metadata = "{}"
+                        });
+                    }
                     if (transferReq.CleaningFee > 0)
                     {
-                        _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = generatedInvoice.Id, LineType = InvoiceLineTypeConstants.Fee, Description = $"Phí chuyển đổi / vệ sinh kho liên cơ sở #{transferReq.Id}", Quantity = 1, UnitPrice = transferReq.CleaningFee, LineAmount = transferReq.CleaningFee, Metadata = "{}" });
+                        _dbContext.InvoiceLines.Add(new InvoiceLine
+                        {
+                            InvoiceId = generatedInvoice.Id,
+                            LineType = InvoiceLineTypeConstants.Service,
+                            Description = $"Phí vệ sinh kho cũ #{transferReq.Id}",
+                            Quantity = 1,
+                            UnitPrice = transferReq.CleaningFee,
+                            LineAmount = transferReq.CleaningFee,
+                            Metadata = "{}"
+                        });
                     }
                 }
 
@@ -1210,6 +1259,9 @@ public partial class FacilityManagerService : IFacilityManagerService
                     MoveInDate = transferReq.MoveInDate,
                     DiffRentAmount = transferReq.DiffRentAmount,
                     DiffDepositAmount = transferReq.DiffDepositAmount,
+                    ProcessingFee = transferReq.ProcessingFee,
+                    CleaningFee = transferReq.CleaningFee,
+                    ShippingFee = 0m,
                     TotalPaidAmount = transferReq.TotalPaidAmount,
                     RescheduleCount = transferReq.RescheduleCount,
                     ToUnitId = transferReq.ToUnitId,
@@ -1221,6 +1273,8 @@ public partial class FacilityManagerService : IFacilityManagerService
                     SupportTicketId = transferReq.SupportTicketId,
                     SupportTicketNo = transferReq.SupportTicket?.TicketNo,
                     TransferType = transferReq.TransferType,
+                    AppliedPolicyVersionId = transferReq.AppliedPolicyVersionId,
+                    CustomerAcceptedAt = transferReq.CustomerAcceptedAt,
                     ReviewedBy = transferReq.ReviewedBy,
                     ReviewedAt = transferReq.ReviewedAt,
                     CreatedAt = transferReq.CreatedAt
@@ -1566,6 +1620,9 @@ public partial class FacilityManagerService : IFacilityManagerService
             MoveInDate = transferReq.MoveInDate,
             DiffRentAmount = transferReq.DiffRentAmount,
             DiffDepositAmount = transferReq.DiffDepositAmount,
+            ProcessingFee = transferReq.ProcessingFee,
+            CleaningFee = transferReq.CleaningFee,
+            ShippingFee = 0m,
             TotalPaidAmount = transferReq.TotalPaidAmount,
             RescheduleCount = transferReq.RescheduleCount,
             ToUnitId = transferReq.ToUnitId,
@@ -1577,6 +1634,8 @@ public partial class FacilityManagerService : IFacilityManagerService
             SupportTicketId = transferReq.SupportTicketId,
             SupportTicketNo = transferReq.SupportTicket?.TicketNo,
             TransferType = transferReq.TransferType,
+            AppliedPolicyVersionId = transferReq.AppliedPolicyVersionId,
+            CustomerAcceptedAt = transferReq.CustomerAcceptedAt,
             ReviewedBy = transferReq.ReviewedBy,
             ReviewedAt = transferReq.ReviewedAt,
             CreatedAt = transferReq.CreatedAt

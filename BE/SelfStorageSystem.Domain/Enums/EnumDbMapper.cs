@@ -208,6 +208,8 @@ public static class EnumDbMapper
         FeeType.BookingFee => "booking_fee",
         FeeType.Tax => "tax",
         FeeType.VatTax => "vat_tax",
+        FeeType.TransferProcessingFee => "transfer_processing_fee",
+        FeeType.CleaningFee => "cleaning_fee",
         FeeType.Other => "other",
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };

@@ -20,6 +20,11 @@ public static class OperationsConstants
     public const decimal MaxRatePercent = 999.9999m;
     public const string MaxRatePercentText = "999.9999";
     public const decimal DefaultLateFeeRatePercent = 150m;
+    public const string CrossFacilityProcessingFeeCode = "CROSS_FACILITY_PROCESSING_FEE";
+    public const string TransferProcessingFeeType = "transfer_processing_fee";
+    public const string CleaningFeeType = "cleaning_fee";
+    public const string OldUnitCleaningFeeCodePrefix = "OLD_UNIT_CLEANING_UT_";
+    public const decimal InitialSeedCrossFacilityProcessingFee = 150_000m;
 
     public const int MinGraceDays = 0;
     public const int MinUsageLimit = 1;
@@ -40,7 +45,7 @@ public static class OperationsConstants
     public const string DefaultConditions = "{}";
     public const string AuditSchema = "core";
 
-    public const string FeeTypeRegex = "^(late_fee|damage_fee|lost_key_fee|maintenance_fee|other)$";
+    public const string FeeTypeRegex = "^(late_fee|damage_fee|lost_key_fee|maintenance_fee|transfer_processing_fee|cleaning_fee|other)$";
     public const string CalculationMethodRegex = "^(flat|percentage|per_day)$";
     public const string DiscountTypeRegex = "^(percentage|fixed)$";
     public const string PromotionRuleTypeRegex = "^(facility|unit_type|minimum_months)$";

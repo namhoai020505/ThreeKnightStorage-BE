@@ -1550,10 +1550,15 @@ public partial class CustomerRentalService : ICustomerRentalService
         decimal? targetDeposit = null;
         decimal diffRent = 0m;
         decimal diffDeposit = 0m;
+        decimal processingFee = 0m;
         decimal cleaningFee = 0m;
+        decimal shippingFee = 0m;
         decimal total = 0m;
         bool isDowngrade = false;
         bool isCrossFacility = resolvedFacilityId != agreement.FacilityId;
+        long? appliedPolicyVersionId = agreement.PolicyVersionId;
+        string? cleaningFeePolicyStatus = null;
+        IReadOnlyList<TransferFeeLineDto>? feeLines = null;
 
         var targetFacility = await _dbContext.Facilities.AsNoTracking()
             .FirstOrDefaultAsync(f => f.Id == resolvedFacilityId, cancellationToken);
@@ -1584,12 +1589,35 @@ public partial class CustomerRentalService : ICustomerRentalService
             var effectiveDeposit = targetDeposit ?? targetMonthlyRate.Value;
             var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveMoveOut.DayNumber);
 
-            diffRent = Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / 30m;
+            diffRent = decimal.Round(Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / 30m, 0, MidpointRounding.AwayFromZero);
             diffDeposit = Math.Max(0, effectiveDeposit - agreement.DepositBalance);
-            cleaningFee = isCrossFacility ? _rentalSettings.CrossFacilityCleaningFee : 0m;
-            total = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero) + diffDeposit + cleaningFee;
             transferType = ClassifyTransferType(targetMonthlyRate.Value, agreement.MonthlyRateSnapshot);
             isDowngrade = string.Equals(transferType, TransferTypeConstants.Downgrade, StringComparison.Ordinal);
+
+            if (activeAllocation?.StorageUnit != null)
+            {
+                var fees = await ResolveTransferFeeBreakdownAsync(
+                    agreement,
+                    activeAllocation.StorageUnit,
+                    resolvedFacilityId,
+                    effectiveMoveOut,
+                    diffRent,
+                    diffDeposit,
+                    cancellationToken);
+
+                processingFee = fees.ProcessingFee;
+                cleaningFee = fees.CleaningFee;
+                shippingFee = fees.ShippingFee;
+                total = fees.TotalAmount;
+                appliedPolicyVersionId = fees.AppliedPolicyVersionId;
+                cleaningFeePolicyStatus = fees.CleaningFeePolicyStatus;
+                feeLines = fees.FeeLines;
+            }
+            else
+            {
+                total = diffRent + diffDeposit;
+                cleaningFeePolicyStatus = "no_active_unit";
+            }
 
             availableUnitsCount = await _dbContext.StorageUnits
                 .AsNoTracking()
@@ -1618,14 +1646,19 @@ public partial class CustomerRentalService : ICustomerRentalService
             TargetUnitTypeName: targetUnitTypeName,
             TargetMonthlyRate: targetMonthlyRate,
             TargetDeposit: targetDeposit,
-            DiffRentAmount: decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero),
+            DiffRentAmount: diffRent,
             DiffDepositAmount: diffDeposit,
             CleaningFee: cleaningFee,
             TotalRequiredPayment: total,
             IsDowngrade: isDowngrade,
             IsCrossFacility: isCrossFacility,
             AvailableUnitsCount: availableUnitsCount,
-            TransferType: transferType
+            TransferType: transferType,
+            ProcessingFee: processingFee,
+            ShippingFee: shippingFee,
+            AppliedPolicyVersionId: appliedPolicyVersionId,
+            CleaningFeePolicyStatus: cleaningFeePolicyStatus,
+            FeeLines: feeLines
         );
     }
 
@@ -1671,7 +1704,12 @@ public partial class CustomerRentalService : ICustomerRentalService
             AmountDue: amountDue, PaidAmount: invoice?.PaidAmount ?? 0, HoldUntil: holdUntil,
             TransferType: transfer.TransferType,
             SupportTicketId: transfer.SupportTicketId,
-            SupportTicketNo: transfer.SupportTicket?.TicketNo);
+            SupportTicketNo: transfer.SupportTicket?.TicketNo,
+            ProcessingFee: transfer.ProcessingFee,
+            ShippingFee: 0m,
+            AppliedPolicyVersionId: transfer.AppliedPolicyVersionId,
+            CustomerAcceptedAt: transfer.CustomerAcceptedAt,
+            FeeLines: ParseFeeSnapshotLines(transfer));
     }
 
     public async Task<UnitTransferRequestDto> RequestUnitTransferAsync(
@@ -1688,12 +1726,14 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         var agreement = await _dbContext.RentalAgreements
             .Include(a => a.UnitAllocations)
+                .ThenInclude(u => u.StorageUnit)
             .FirstOrDefaultAsync(a => a.Id == agreementId && a.CustomerId == customerId, cancellationToken);
 
         if (agreement == null)
         {
             agreement = await _dbContext.RentalAgreements
                 .Include(a => a.UnitAllocations)
+                    .ThenInclude(u => u.StorageUnit)
                 .OrderByDescending(a => a.Id)
                 .FirstOrDefaultAsync(a => a.CustomerId == customerId
                     && a.UnitAllocations.Any(ua => ua.StorageUnitId == agreementId || ua.Id == agreementId), cancellationToken);
@@ -1848,12 +1888,23 @@ public partial class CustomerRentalService : ICustomerRentalService
             if (hasActiveAllocation)
                 throw AppException.FromError(RentalErrors.TargetUnitUnavailable);
 
+            var fromUnit = activeAllocation.StorageUnit
+                ?? await _dbContext.StorageUnits.AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.Id == activeAllocation.StorageUnitId, cancellationToken)
+                ?? throw AppException.FromError(RentalErrors.AgreementNotCheckedIn);
+
             var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - request.MoveOutDate.DayNumber);
-            var diffRent = Math.Max(0, targetMonthlyRate - agreement.MonthlyRateSnapshot) * remainingDays / 30m;
-            var diffDeposit = Math.Max(0, targetDeposit - agreement.DepositBalance);
+            var diffRent = decimal.Round(Math.Max(0m, targetMonthlyRate - agreement.MonthlyRateSnapshot) * remainingDays / 30m, 0, MidpointRounding.AwayFromZero);
+            var diffDeposit = Math.Max(0m, targetDeposit - agreement.DepositBalance);
             var isCrossFacility = request.RequestedFacilityId != agreement.FacilityId;
-            var cleaningFee = isCrossFacility ? _rentalSettings.CrossFacilityCleaningFee : 0m;
-            var total = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero) + diffDeposit + cleaningFee;
+            var fees = await ResolveTransferFeeBreakdownAsync(
+                agreement,
+                fromUnit,
+                request.RequestedFacilityId,
+                request.MoveOutDate,
+                diffRent,
+                diffDeposit,
+                cancellationToken);
             var transferType = ClassifyTransferType(targetMonthlyRate, agreement.MonthlyRateSnapshot);
             var trimmedReason = TruncateText(request.Reason.Trim(), 255);
 
@@ -1919,10 +1970,16 @@ public partial class CustomerRentalService : ICustomerRentalService
                 RequestedEffectiveDate = request.MoveOutDate,
                 MoveOutDate = request.MoveOutDate,
                 MoveInDate = request.MoveInDate,
-                DiffRentAmount = decimal.Round(diffRent, 0, MidpointRounding.AwayFromZero),
-                DiffDepositAmount = diffDeposit,
-                CleaningFee = cleaningFee,
-                TotalPaidAmount = total,
+                DiffRentAmount = fees.DiffRentAmount,
+                DiffDepositAmount = fees.DiffDepositAmount,
+                ProcessingFee = fees.ProcessingFee,
+                ProcessingFeeRuleId = fees.ProcessingFeeRuleId,
+                CleaningFee = fees.CleaningFee,
+                CleaningFeeRuleId = fees.CleaningFeeRuleId,
+                AppliedPolicyVersionId = fees.AppliedPolicyVersionId,
+                FeeSnapshotJson = fees.SnapshotJson,
+                CustomerAcceptedAt = request.AcceptFeeQuote ? now : null,
+                TotalPaidAmount = fees.TotalAmount,
                 Reason = trimmedReason,
                 Status = TransferRequestStatusConstants.Pending,
                 CompletedAt = null,
@@ -1934,47 +1991,48 @@ public partial class CustomerRentalService : ICustomerRentalService
             _dbContext.UnitTransferRequests.Add(transfer);
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            if (total > 0)
-            {
-                var invoice = new Invoice
-                {
-                    InvoiceNo = $"{TransferConstants.InvoicePrefix}{now:yyyyMMdd}-{transfer.Id:D6}",
-                    CustomerId = agreement.CustomerId,
-                    AgreementId = agreement.Id,
-                    BillingPeriod = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}",
-                    IssueDate = today,
-                    DueDate = request.MoveOutDate,
-                    Currency = PaymentConstants.CurrencyVnd,
-                    SubtotalAmount = total,
-                    TotalAmount = total,
-                    Status = InvoiceStatusConstants.Open,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                _dbContext.Invoices.Add(invoice);
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                transfer.TargetInvoiceId = invoice.Id;
-
-                _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = invoice.Id, LineType = InvoiceLineTypeConstants.Rent, Description = $"Transfer price difference #{transfer.Id}", Quantity = 1, UnitPrice = transfer.DiffRentAmount, LineAmount = transfer.DiffRentAmount, Metadata = "{}" });
-                _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = invoice.Id, LineType = InvoiceLineTypeConstants.Deposit, Description = $"Transfer deposit difference #{transfer.Id}", Quantity = 1, UnitPrice = transfer.DiffDepositAmount, LineAmount = transfer.DiffDepositAmount, Metadata = "{}" });
-                if (cleaningFee > 0)
-                {
-                    _dbContext.InvoiceLines.Add(new InvoiceLine { InvoiceId = invoice.Id, LineType = InvoiceLineTypeConstants.Fee, Description = $"Phí chuyển đổi / vệ sinh kho liên cơ sở #{transfer.Id}", Quantity = 1, UnitPrice = cleaningFee, LineAmount = cleaningFee, Metadata = "{}" });
-                }
-
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                invoiceId = invoice.Id;
-                var prefix = string.IsNullOrWhiteSpace(_paymentSettings.SePay.InvoicePrefix)
-                    ? SePayConstants.DefaultInvoicePrefix : _paymentSettings.SePay.InvoicePrefix.Trim();
-                paymentContent = $"{prefix}{invoice.Id}";
-            }
-
+            // Fee invoice is NOT generated until Customer accepts the fee quote AND Manager approves the transfer.
             if (transaction != null)
             {
                 await transaction.CommitAsync(cancellationToken);
             }
+
+            return new UnitTransferRequestDto(
+                Id: transfer.Id,
+                AgreementId: transfer.AgreementId,
+                FromUnitId: transfer.FromUnitId,
+                FromUnitCode: fromUnit.UnitCode,
+                RequestedUnitTypeId: transfer.RequestedUnitTypeId,
+                RequestedUnitTypeName: targetType.Name,
+                RequestedFacilityId: transfer.RequestedFacilityId,
+                MoveOutDate: transfer.MoveOutDate,
+                MoveInDate: transfer.MoveInDate,
+                DiffRentAmount: transfer.DiffRentAmount,
+                DiffDepositAmount: transfer.DiffDepositAmount,
+                CleaningFee: transfer.CleaningFee,
+                TotalPaidAmount: transfer.TotalPaidAmount,
+                RescheduleCount: transfer.RescheduleCount,
+                InvoiceId: invoiceId,
+                PaymentQrUrl: null,
+                PaymentContent: paymentContent,
+                Reason: transfer.Reason,
+                Status: transfer.Status,
+                CreatedAt: transfer.CreatedAt,
+                PaymentBankCode: _paymentSettings.VietQr.BankCode,
+                PaymentAccountNo: _paymentSettings.VietQr.AccountNo,
+                PaymentAccountName: _paymentSettings.VietQr.AccountName,
+                AmountDue: transfer.TotalPaidAmount,
+                PaidAmount: 0,
+                HoldUntil: null,
+                TransferType: transfer.TransferType,
+                SupportTicketId: transfer.SupportTicketId,
+                SupportTicketNo: linkedTicketNo,
+                ProcessingFee: transfer.ProcessingFee,
+                ShippingFee: 0m,
+                AppliedPolicyVersionId: transfer.AppliedPolicyVersionId,
+                CustomerAcceptedAt: transfer.CustomerAcceptedAt,
+                FeeLines: fees.FeeLines
+            );
         }
         catch
         {
@@ -1984,40 +2042,6 @@ public partial class CustomerRentalService : ICustomerRentalService
             }
             throw;
         }
-
-        var fromUnit = await _dbContext.StorageUnits.AsNoTracking().FirstOrDefaultAsync(u => u.Id == transfer.FromUnitId, cancellationToken);
-
-        return new UnitTransferRequestDto(
-            Id: transfer.Id,
-            AgreementId: transfer.AgreementId,
-            FromUnitId: transfer.FromUnitId,
-            FromUnitCode: fromUnit?.UnitCode,
-            RequestedUnitTypeId: transfer.RequestedUnitTypeId,
-            RequestedUnitTypeName: targetType.Name,
-            RequestedFacilityId: transfer.RequestedFacilityId,
-            MoveOutDate: transfer.MoveOutDate,
-            MoveInDate: transfer.MoveInDate,
-            DiffRentAmount: transfer.DiffRentAmount,
-            DiffDepositAmount: transfer.DiffDepositAmount,
-            CleaningFee: transfer.CleaningFee,
-            TotalPaidAmount: transfer.TotalPaidAmount,
-            RescheduleCount: transfer.RescheduleCount,
-            InvoiceId: invoiceId,
-            PaymentQrUrl: null,
-            PaymentContent: paymentContent,
-            Reason: transfer.Reason,
-            Status: transfer.Status,
-            CreatedAt: transfer.CreatedAt,
-            PaymentBankCode: _paymentSettings.VietQr.BankCode,
-            PaymentAccountNo: _paymentSettings.VietQr.AccountNo,
-            PaymentAccountName: _paymentSettings.VietQr.AccountName,
-            AmountDue: transfer.TotalPaidAmount,
-            PaidAmount: 0,
-            HoldUntil: null,
-            TransferType: transfer.TransferType,
-            SupportTicketId: transfer.SupportTicketId,
-            SupportTicketNo: linkedTicketNo
-        );
     }
 
     private async Task<FacilityRate> ResolveStrictTargetFacilityRateAsync(
@@ -2164,8 +2188,302 @@ public partial class CustomerRentalService : ICustomerRentalService
             transfer.TotalPaidAmount, transfer.RescheduleCount, null, null, null, transfer.Reason, transfer.Status, transfer.CreatedAt,
             TransferType: transfer.TransferType,
             SupportTicketId: transfer.SupportTicketId,
-            SupportTicketNo: transfer.SupportTicket?.TicketNo);
+            SupportTicketNo: transfer.SupportTicket?.TicketNo,
+            ProcessingFee: transfer.ProcessingFee,
+            ShippingFee: 0m,
+            AppliedPolicyVersionId: transfer.AppliedPolicyVersionId,
+            CustomerAcceptedAt: transfer.CustomerAcceptedAt,
+            FeeLines: ParseFeeSnapshotLines(transfer));
 
+    }
+
+    public async Task<UnitTransferRequestDto> AcceptTransferFeesAsync(
+        long customerId,
+        long transferRequestId,
+        AcceptTransferFeesRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (request != null && !request.Accepted)
+            throw AppException.FromError(RentalErrors.TransferFeeAcceptanceRequired);
+
+        var transfer = await _dbContext.UnitTransferRequests
+            .Include(t => t.Agreement)
+            .Include(t => t.FromUnit)
+            .Include(t => t.RequestedUnitType)
+            .Include(t => t.SupportTicket)
+            .FirstOrDefaultAsync(t => t.Id == transferRequestId, cancellationToken)
+            ?? throw AppException.FromError(RentalErrors.TransferRequestNotFound);
+
+        var isOwner = transfer.RequestedBy == customerId
+                   || (transfer.Agreement != null && transfer.Agreement.CustomerId == customerId);
+        if (!isOwner)
+            throw AppException.FromError(RentalErrors.TransferRequestNotFound);
+
+        var normalizedStatus = (transfer.Status ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalizedStatus is TransferRequestStatusConstants.Cancelled
+            or TransferRequestStatusConstants.Rejected
+            or TransferRequestStatusConstants.Completed
+            or TransferRequestStatusConstants.CancelledOverdueMoveOut)
+        {
+            throw AppException.FromError(RentalErrors.TransferRequestNotFound);
+        }
+
+        if (!transfer.CustomerAcceptedAt.HasValue)
+        {
+            transfer.CustomerAcceptedAt = DateTimeOffset.UtcNow;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var period = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}";
+        var invoice = await _dbContext.Invoices.AsNoTracking()
+            .Where(i => i.CustomerId == customerId && i.AgreementId == transfer.AgreementId && i.BillingPeriod == period)
+            .OrderByDescending(i => i.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var amountDue = invoice == null || invoice.Status == InvoiceStatusConstants.Voided
+            ? transfer.TotalPaidAmount
+            : Math.Max(0m, invoice.TotalAmount - invoice.PaidAmount);
+
+        return new UnitTransferRequestDto(
+            Id: transfer.Id,
+            AgreementId: transfer.AgreementId,
+            FromUnitId: transfer.FromUnitId,
+            FromUnitCode: transfer.FromUnit?.UnitCode,
+            RequestedUnitTypeId: transfer.RequestedUnitTypeId,
+            RequestedUnitTypeName: transfer.RequestedUnitType?.Name,
+            RequestedFacilityId: transfer.RequestedFacilityId,
+            MoveOutDate: transfer.MoveOutDate,
+            MoveInDate: transfer.MoveInDate,
+            DiffRentAmount: transfer.DiffRentAmount,
+            DiffDepositAmount: transfer.DiffDepositAmount,
+            CleaningFee: transfer.CleaningFee,
+            TotalPaidAmount: transfer.TotalPaidAmount,
+            RescheduleCount: transfer.RescheduleCount,
+            InvoiceId: invoice?.Id,
+            PaymentQrUrl: null,
+            PaymentContent: invoice == null ? null : $"{_paymentSettings.SePay.InvoicePrefix.Trim()}{invoice.Id}",
+            Reason: transfer.Reason,
+            Status: transfer.Status ?? TransferRequestStatusConstants.Pending,
+            CreatedAt: transfer.CreatedAt,
+            PaymentBankCode: _paymentSettings.VietQr.BankCode,
+            PaymentAccountNo: _paymentSettings.VietQr.AccountNo,
+            PaymentAccountName: _paymentSettings.VietQr.AccountName,
+            AmountDue: amountDue,
+            PaidAmount: invoice?.PaidAmount ?? 0m,
+            HoldUntil: null,
+            TransferType: transfer.TransferType,
+            SupportTicketId: transfer.SupportTicketId,
+            SupportTicketNo: transfer.SupportTicket?.TicketNo,
+            ProcessingFee: transfer.ProcessingFee,
+            ShippingFee: 0m,
+            AppliedPolicyVersionId: transfer.AppliedPolicyVersionId,
+            CustomerAcceptedAt: transfer.CustomerAcceptedAt,
+            FeeLines: ParseFeeSnapshotLines(transfer));
+    }
+
+    private sealed record ResolvedTransferFees(
+        decimal DiffRentAmount,
+        decimal DiffDepositAmount,
+        decimal ProcessingFee,
+        long? ProcessingFeeRuleId,
+        decimal CleaningFee,
+        long? CleaningFeeRuleId,
+        decimal ShippingFee,
+        decimal TotalAmount,
+        long? AppliedPolicyVersionId,
+        string CleaningFeePolicyStatus,
+        IReadOnlyList<TransferFeeLineDto> FeeLines,
+        string SnapshotJson);
+
+    private async Task<ResolvedTransferFees> ResolveTransferFeeBreakdownAsync(
+        RentalAgreement agreement,
+        StorageUnit fromUnit,
+        long targetFacilityId,
+        DateOnly effectiveDate,
+        decimal diffRentAmount,
+        decimal diffDepositAmount,
+        CancellationToken cancellationToken)
+    {
+        var isCrossFacility = targetFacilityId != agreement.FacilityId;
+
+        decimal processingFee = 0m;
+        long? processingFeeRuleId = null;
+
+        if (isCrossFacility)
+        {
+            var processingRule = await _dbContext.FeeRules
+                .AsNoTracking()
+                .Where(r => r.IsActive
+                         && r.FacilityId == null
+                         && r.FeeType == FeeRuleTypeConstants.TransferProcessingFee
+                         && r.Code == OperationsConstants.CrossFacilityProcessingFeeCode
+                         && r.ValidFrom <= effectiveDate
+                         && (r.ValidTo == null || r.ValidTo > effectiveDate))
+                .OrderByDescending(r => r.ValidFrom)
+                .ThenByDescending(r => r.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (processingRule?.Amount is not decimal configuredProcessingFee)
+                throw AppException.FromError(RentalErrors.TransferProcessingFeeNotConfigured);
+
+            processingFee = configuredProcessingFee;
+            processingFeeRuleId = processingRule.Id;
+        }
+
+        var policyVersion = agreement.PolicyVersion;
+        if (policyVersion == null && agreement.PolicyVersionId > 0)
+        {
+            policyVersion = await _dbContext.PolicyVersions
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == agreement.PolicyVersionId, cancellationToken);
+        }
+
+        var basicCleaningIncluded = ParsePolicyCleaningIncluded(policyVersion?.Content)
+            ?? throw AppException.FromError(RentalErrors.CleaningPolicyNotConfigured);
+
+        decimal cleaningFee = 0m;
+        long? cleaningFeeRuleId = null;
+        string? cleaningRuleCode = null;
+        string cleaningPolicyStatus;
+
+        if (basicCleaningIncluded)
+        {
+            cleaningPolicyStatus = "included_in_contract";
+        }
+        else
+        {
+            var expectedCleaningCode = $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{fromUnit.UnitTypeId}";
+            var cleaningRule = await _dbContext.FeeRules
+                .AsNoTracking()
+                .Where(r => r.IsActive
+                         && r.FacilityId == null
+                         && r.FeeType == FeeRuleTypeConstants.CleaningFee
+                         && r.Code == expectedCleaningCode
+                         && r.ValidFrom <= effectiveDate
+                         && (r.ValidTo == null || r.ValidTo > effectiveDate))
+                .OrderByDescending(r => r.ValidFrom)
+                .ThenByDescending(r => r.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (cleaningRule?.Amount is not decimal configuredCleaningFee)
+                throw AppException.FromError(RentalErrors.CleaningFeeNotConfigured);
+
+            cleaningFee = configuredCleaningFee;
+            cleaningFeeRuleId = cleaningRule.Id;
+            cleaningRuleCode = cleaningRule.Code;
+            cleaningPolicyStatus = "separate_unit_type_fee";
+        }
+
+        const decimal shippingFee = 0m;
+        var total = diffRentAmount + diffDepositAmount + processingFee + cleaningFee;
+
+        var lines = new List<TransferFeeLineDto>
+        {
+            new(
+                Code: "DIFF_RENT",
+                Label: "Chênh lệch tiền thuê còn lại",
+                FeeCategory: "rent",
+                Amount: diffRentAmount),
+            new(
+                Code: "DIFF_DEPOSIT",
+                Label: "Chênh lệch tiền đặt cọc",
+                FeeCategory: "deposit",
+                Amount: diffDepositAmount),
+            new(
+                Code: OperationsConstants.CrossFacilityProcessingFeeCode,
+                Label: "Phí xử lý chuyển cơ sở",
+                FeeCategory: "processing_fee",
+                Amount: processingFee,
+                FeeRuleId: processingFeeRuleId,
+                Notes: isCrossFacility
+                    ? "Áp dụng cho chuyển khác cơ sở; không phụ thuộc diện tích."
+                    : "Không áp dụng cho chuyển cùng cơ sở."),
+            new(
+                Code: cleaningRuleCode ?? $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{fromUnit.UnitTypeId}_INCLUDED",
+                Label: "Phí vệ sinh kho cũ",
+                FeeCategory: "cleaning_fee",
+                Amount: cleaningFee,
+                FeeRuleId: cleaningFeeRuleId,
+                PolicyVersionId: policyVersion?.Id,
+                UnitTypeId: fromUnit.UnitTypeId,
+                Notes: basicCleaningIncluded
+                    ? "Đã bao gồm vệ sinh cơ bản trong chính sách hợp đồng (không thu trùng)."
+                    : "Tính theo loại kho cũ rời đi (mức cố định); không phát sinh thêm phụ phí vệ sinh ngoài hợp đồng."),
+            new(
+                Code: "CUSTOMER_SELF_TRANSPORT",
+                Label: "Phí vận chuyển",
+                FeeCategory: "shipping_fee",
+                Amount: shippingFee,
+                Notes: "Khách hàng tự vận chuyển hàng hóa; không thu phí vận chuyển.")
+        };
+
+        var snapshotJson = JsonSerializer.Serialize(lines, new JsonSerializerOptions
+        {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
+
+        return new ResolvedTransferFees(
+            DiffRentAmount: diffRentAmount,
+            DiffDepositAmount: diffDepositAmount,
+            ProcessingFee: processingFee,
+            ProcessingFeeRuleId: processingFeeRuleId,
+            CleaningFee: cleaningFee,
+            CleaningFeeRuleId: cleaningFeeRuleId,
+            ShippingFee: shippingFee,
+            TotalAmount: total,
+            AppliedPolicyVersionId: policyVersion?.Id,
+            CleaningFeePolicyStatus: cleaningPolicyStatus,
+            FeeLines: lines,
+            SnapshotJson: snapshotJson);
+    }
+
+    private static bool? ParsePolicyCleaningIncluded(string? policyContent)
+    {
+        if (string.IsNullOrWhiteSpace(policyContent))
+            return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(policyContent);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("basic_cleaning_included", out var prop))
+            {
+                if (prop.ValueKind == JsonValueKind.True) return true;
+                if (prop.ValueKind == JsonValueKind.False) return false;
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static IReadOnlyList<TransferFeeLineDto> ParseFeeSnapshotLines(UnitTransferRequest transfer)
+    {
+        if (!string.IsNullOrWhiteSpace(transfer.FeeSnapshotJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<TransferFeeLineDto>>(transfer.FeeSnapshotJson);
+                if (parsed != null && parsed.Count > 0)
+                    return parsed;
+            }
+            catch (JsonException)
+            {
+                // Fall back to persisted numeric columns if legacy snapshot JSON is malformed
+            }
+        }
+
+        return
+        [
+            new("DIFF_RENT", "Chênh lệch tiền thuê còn lại", "rent", transfer.DiffRentAmount),
+            new("DIFF_DEPOSIT", "Chênh lệch tiền đặt cọc", "deposit", transfer.DiffDepositAmount),
+            new(OperationsConstants.CrossFacilityProcessingFeeCode, "Phí xử lý chuyển cơ sở", "processing_fee", transfer.ProcessingFee, FeeRuleId: transfer.ProcessingFeeRuleId),
+            new($"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{transfer.FromUnit?.UnitTypeId ?? 0}", "Phí vệ sinh kho cũ", "cleaning_fee", transfer.CleaningFee, FeeRuleId: transfer.CleaningFeeRuleId, PolicyVersionId: transfer.AppliedPolicyVersionId, UnitTypeId: transfer.FromUnit?.UnitTypeId),
+            new("CUSTOMER_SELF_TRANSPORT", "Phí vận chuyển", "shipping_fee", 0m)
+        ];
     }
 
 
