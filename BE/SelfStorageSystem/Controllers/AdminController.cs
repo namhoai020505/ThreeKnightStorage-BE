@@ -11,7 +11,7 @@ namespace SelfStorageSystem.Controllers;
 
 [ApiController]
 [Route("api/admin")]
-[Authorize(Roles = ManagerConstants.ManagerOrAdmin)]
+[Authorize]
 public class AdminController : ControllerBase
 {
     private readonly IAdminManagementService _adminService;
@@ -193,8 +193,9 @@ public class AdminController : ControllerBase
 
     /// <summary>
     /// Thống kê KPI chuỗi kho (doanh thu tổng, tỷ lệ lấp đầy toàn hệ thống).
+    /// Alias của /api/operations/dashboard/overview — thuộc Business Operations Manager.
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpGet("dashboard/overview")]
     [ProducesResponseType(typeof(ApiResponse<AdminDashboardOverviewDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetDashboardOverview(CancellationToken cancellationToken)
@@ -204,13 +205,13 @@ public class AdminController : ControllerBase
     }
 
     // ==========================================
-    // 4. Quản lý Cơ Sở (Facilities)
+    // 4. Cơ Sở (Read-only cho Admin gán phạm vi; CRUD thuộc Business Operations Manager)
     // ==========================================
 
     /// <summary>
-    /// Danh sách cơ sở (kèm số ô kho và nhân sự đang hoạt động).
+    /// Danh sách cơ sở (Admin đọc để cấu hình Data Access Scope; Business Operations Manager quản lý toàn hệ thống).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOrAdmin)]
     [HttpGet("facilities")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<AdminFacilitySummaryDto>>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -225,7 +226,7 @@ public class AdminController : ControllerBase
     /// <summary>
     /// Chi tiết cơ sở (kèm nhân sự đang gán và thống kê trạng thái ô kho).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOrAdmin)]
     [HttpGet("facilities/{id:long}")]
     [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
@@ -238,9 +239,9 @@ public class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// Tạo cơ sở mới.
+    /// Tạo cơ sở mới (Alias của /api/operations/facilities — thuộc Business Operations Manager).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPost("facilities")]
     [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -249,17 +250,17 @@ public class AdminController : ControllerBase
         [FromBody] AdminCreateFacilityRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _adminService.CreateFacilityAsync(request, adminUserId, cancellationToken);
+        var result = await _adminService.CreateFacilityAsync(request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility created successfully."));
     }
 
     /// <summary>
-    /// Cập nhật thông tin cơ sở.
+    /// Cập nhật thông tin cơ sở (Alias của /api/operations/facilities/{id} — thuộc Business Operations Manager).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("facilities/{id:long}")]
     [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -270,17 +271,17 @@ public class AdminController : ControllerBase
         [FromBody] AdminUpdateFacilityRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _adminService.UpdateFacilityAsync(id, request, adminUserId, cancellationToken);
+        var result = await _adminService.UpdateFacilityAsync(id, request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility updated successfully."));
     }
 
     /// <summary>
-    /// Cập nhật nhanh trạng thái cơ sở (active / inactive / maintenance).
+    /// Cập nhật nhanh trạng thái cơ sở (Alias của /api/operations/facilities/{id}/status — thuộc Business Operations Manager).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("facilities/{id:long}/status")]
     [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -290,20 +291,21 @@ public class AdminController : ControllerBase
         [FromBody] AdminUpdateFacilityStatusRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _adminService.UpdateFacilityStatusAsync(id, request, adminUserId, cancellationToken);
+        var result = await _adminService.UpdateFacilityStatusAsync(id, request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility status updated successfully."));
     }
 
     // ==========================================
-    // 5. Quản Lý Quy Tắc Phí & Biểu Phí Hệ Thống
+    // 5. Quản Lý Quy Tắc Phí & Biểu Phí Hệ Thống (Alias — thuộc Business Operations Manager)
     // ==========================================
 
     /// <summary>
     /// Tra cứu danh mục quy tắc phí hệ thống (phí vệ sinh, phạt quá hạn, phí hư hỏng).
     /// </summary>
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
     [HttpGet("pricing/fees")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsFeeDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetFees(
@@ -315,9 +317,9 @@ public class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// Thiết lập / cập nhật quy tắc tính phí toàn hệ thống hoặc theo cơ sở.
+    /// Thiết lập / cập nhật quy tắc tính phí toàn hệ thống hoặc theo cơ sở (chỉ Business Operations Manager).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("pricing/fees")]
     [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -327,17 +329,17 @@ public class AdminController : ControllerBase
         [FromBody] OperationsUpsertFeeRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _operationsService.UpsertFeeAsync(request, adminUserId, cancellationToken);
+        var result = await _operationsService.UpsertFeeAsync(request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Fee rule saved successfully."));
     }
 
     /// <summary>
     /// Tổng quan biểu phí chuyển cơ sở và biểu phí vệ sinh kho cũ theo UnitType cùng lịch sử thay đổi.
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpGet("pricing/transfer-fees")]
     [ProducesResponseType(typeof(ApiResponse<AdminTransferFeeOverviewDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetTransferFeeOverview(
@@ -349,9 +351,9 @@ public class AdminController : ControllerBase
     }
 
     /// <summary>
-    /// Cập nhật phí xử lý chuyển cơ sở (chỉ SystemAdministrator, không âm, bắt buộc lý do & audit, không hồi tố).
+    /// Cập nhật phí xử lý chuyển cơ sở (chỉ Business Operations Manager, không âm, bắt buộc lý do & audit, không hồi tố).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("pricing/transfer-processing-fee")]
     [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
@@ -360,17 +362,17 @@ public class AdminController : ControllerBase
         [FromBody] AdminUpsertTransferProcessingFeeRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _operationsService.UpsertTransferProcessingFeeAsync(request, adminUserId, cancellationToken);
+        var result = await _operationsService.UpsertTransferProcessingFeeAsync(request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Transfer processing fee saved successfully."));
     }
 
     /// <summary>
-    /// Thiết lập / cập nhật phí vệ sinh kho cũ theo từng UnitType (chỉ SystemAdministrator, có ngày hiệu lực & audit).
+    /// Thiết lập / cập nhật phí vệ sinh kho cũ theo từng UnitType (chỉ Business Operations Manager, có ngày hiệu lực & audit).
     /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("pricing/cleaning-fees")]
     [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
@@ -380,10 +382,10 @@ public class AdminController : ControllerBase
         [FromBody] AdminUpsertOldUnitCleaningFeeRequest request,
         CancellationToken cancellationToken)
     {
-        if (!TryGetUserId(out var adminUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+        if (!TryGetUserId(out var operatorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
-        var result = await _operationsService.UpsertOldUnitCleaningFeeAsync(request, adminUserId, cancellationToken);
+        var result = await _operationsService.UpsertOldUnitCleaningFeeAsync(request, operatorUserId, cancellationToken);
         return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Old-unit cleaning fee saved successfully."));
     }
 

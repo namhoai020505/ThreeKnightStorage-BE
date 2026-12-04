@@ -87,10 +87,10 @@ public class Phase2DomainAndSchemaTests
     [InlineData("facility_staff", UserRoleCode.Staff)]
     [InlineData("staff", UserRoleCode.Staff)]
     [InlineData("facility_manager", UserRoleCode.Manager)]
-    [InlineData("business_operations_manager", UserRoleCode.Manager)]
+    [InlineData("business_operations_manager", UserRoleCode.BusinessOperationsManager)]
     [InlineData("system_administrator", UserRoleCode.Admin)]
     [InlineData("admin", UserRoleCode.Admin)]
-    public void EnumDbMapper_RoleCode_MapsLegacyAndCanonicalRolesIntoFourRoles(string raw, UserRoleCode expected)
+    public void EnumDbMapper_RoleCode_MapsLegacyAndCanonicalRolesIntoFiveRoles(string raw, UserRoleCode expected)
     {
         Assert.True(EnumDbMapper.TryParseRoleCode(raw, out var actual));
         Assert.Equal(expected, actual);
@@ -346,7 +346,7 @@ public class Phase2DomainAndSchemaTests
         await DbSeeder.SeedAsync(db);
 
         var roles = await db.Roles.Select(r => r.Code).OrderBy(x => x).ToListAsync();
-        Assert.Equal(["facility_manager", "facility_staff", "storage_customer", "system_administrator"], roles);
+        Assert.Equal(["business_operations_manager", "facility_manager", "facility_staff", "storage_customer", "system_administrator"], roles);
 
         var usersCount = await db.Users.CountAsync();
         var unitsCount = await db.StorageUnits.CountAsync();
@@ -354,7 +354,7 @@ public class Phase2DomainAndSchemaTests
         var feeRulesCount = await db.FeeRules.CountAsync();
         var promotionsCount = await db.Promotions.CountAsync();
 
-        Assert.Equal(7, usersCount);
+        Assert.Equal(8, usersCount);
         Assert.Equal(12, unitsCount);
         Assert.Equal(5, facilityRatesCount);
         Assert.Equal(9, feeRulesCount);

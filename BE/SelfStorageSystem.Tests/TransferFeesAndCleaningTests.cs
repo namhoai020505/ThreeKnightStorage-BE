@@ -640,11 +640,15 @@ public class TransferFeesAndCleaningTests
         {
             var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
             var adminRole = new Role { Id = 4, Code = RoleConstants.SystemAdministrator, DisplayName = "Admin" };
+            var opsRole = new Role { Id = 5, Code = RoleConstants.BusinessOperationsManager, DisplayName = "Business Operations Manager" };
             var pwHash = BCrypt.Net.BCrypt.HashPassword("Pass@123");
             var adminUser = new User { Id = 99, Email = "admin1@test.local", PhoneNumber = "0909000099", PasswordHash = pwHash, Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
-            db.Roles.Add(adminRole);
-            db.Users.Add(adminUser);
-            db.UserRoles.Add(new UserRole { UserId = 99, RoleId = 4, GrantedAt = now });
+            var opsUser = new User { Id = 98, Email = "ops1@test.local", PhoneNumber = "0909000098", PasswordHash = pwHash, Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
+            db.Roles.AddRange(adminRole, opsRole);
+            db.Users.AddRange(adminUser, opsUser);
+            db.UserRoles.AddRange(
+                new UserRole { UserId = 99, RoleId = 4, GrantedAt = now },
+                new UserRole { UserId = 98, RoleId = 5, GrantedAt = now });
             db.UnitTypes.Add(new UnitType { Id = 2, Code = "L-DRY", Name = "Large 8m2", WidthM = 2m, LengthM = 4m, HeightM = 2.5m, AreaM2 = 8m, VolumeM3 = 20m, IsActive = true, CreatedAt = now, UpdatedAt = now });
             db.FeeRules.Add(new FeeRule
             {
@@ -657,7 +661,7 @@ public class TransferFeesAndCleaningTests
                 Conditions = """{"scope":"cross_facility","reason":"Initial baseline"}""",
                 ValidFrom = today.AddDays(-5),
                 IsActive = true,
-                CreatedBy = 99,
+                CreatedBy = 98,
                 CreatedAt = now
             });
             await db.SaveChangesAsync();
@@ -666,14 +670,15 @@ public class TransferFeesAndCleaningTests
         var client = factory.CreateClient();
 
         // Anonymous -> 401
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/operations/pricing/transfer-fees")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/admin/pricing/transfer-fees")).StatusCode);
 
-        // Manager -> 403 on all transfer-fee Admin endpoints
+        // Manager -> 403 on all transfer-fee Operations/alias endpoints
         var mgrLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest { Email = "mgr1@test.local", Password = "Pass@123" });
         var mgrToken = (await mgrLogin.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(JsonOpts))!.Data!.AccessToken;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/admin/pricing/transfer-fees")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/admin/pricing/transfer-processing-fee", new
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/operations/pricing/transfer-fees")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/operations/pricing/transfer-processing-fee", new
         {
             amount = 160_000m,
             validFrom = today.AddDays(5),
@@ -681,13 +686,27 @@ public class TransferFeesAndCleaningTests
             isActive = true
         })).StatusCode);
 
-        // SystemAdministrator -> 200 & rejects negative values (422), allows configuring > 200k + writes AuditLog
+        // SystemAdministrator -> 403 (strictly separated from Business Operations pricing/fees)
         var adminLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest { Email = "admin1@test.local", Password = "Pass@123" });
         adminLogin.EnsureSuccessStatusCode();
         var adminToken = (await adminLogin.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(JsonOpts))!.Data!.AccessToken;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/operations/pricing/transfer-fees")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/admin/pricing/transfer-processing-fee", new
+        {
+            amount = 160_000m,
+            validFrom = today.AddDays(5),
+            reason = "Admin should not edit fees after RBAC split",
+            isActive = true
+        })).StatusCode);
 
-        var negativeAmount = await client.PutAsJsonAsync("/api/admin/pricing/transfer-processing-fee", new
+        // BusinessOperationsManager -> 200 & rejects negative values (422), allows configuring > 200k + writes AuditLog
+        var opsLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest { Email = "ops1@test.local", Password = "Pass@123" });
+        opsLogin.EnsureSuccessStatusCode();
+        var opsToken = (await opsLogin.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(JsonOpts))!.Data!.AccessToken;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opsToken);
+
+        var negativeAmount = await client.PutAsJsonAsync("/api/operations/pricing/transfer-processing-fee", new
         {
             amount = -1000m,
             validFrom = today.AddDays(5),
@@ -696,7 +715,7 @@ public class TransferFeesAndCleaningTests
         });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, negativeAmount.StatusCode);
 
-        // Close open-ended processing rule at today+5 before adding future fee
+        // Close open-ended processing rule at today+5 before adding future fee (verify alias route works for BusinessOperationsManager too)
         await client.PutAsJsonAsync("/api/admin/pricing/transfer-processing-fee", new
         {
             id = 10L,
@@ -707,7 +726,7 @@ public class TransferFeesAndCleaningTests
             isActive = true
         });
 
-        var updateProc = await client.PutAsJsonAsync("/api/admin/pricing/transfer-processing-fee", new
+        var updateProc = await client.PutAsJsonAsync("/api/operations/pricing/transfer-processing-fee", new
         {
             amount = 250_000m,
             validFrom = today.AddDays(5),
@@ -716,7 +735,7 @@ public class TransferFeesAndCleaningTests
         });
         updateProc.EnsureSuccessStatusCode();
 
-        var updateClean = await client.PutAsJsonAsync("/api/admin/pricing/cleaning-fees", new
+        var updateClean = await client.PutAsJsonAsync("/api/operations/pricing/cleaning-fees", new
         {
             unitTypeId = 1,
             amount = 80_000m,
@@ -726,7 +745,7 @@ public class TransferFeesAndCleaningTests
         });
         updateClean.EnsureSuccessStatusCode();
 
-        var overviewResp = await client.GetFromJsonAsync<ApiResponse<AdminTransferFeeOverviewDto>>("/api/admin/pricing/transfer-fees", JsonOpts);
+        var overviewResp = await client.GetFromJsonAsync<ApiResponse<AdminTransferFeeOverviewDto>>("/api/operations/pricing/transfer-fees", JsonOpts);
         Assert.Contains(overviewResp!.Data!.ProcessingFees, f => f.Amount == 150_000m);
         Assert.Contains(overviewResp.Data.ProcessingFees, f => f.Amount == 250_000m);
         Assert.Contains(overviewResp.Data.CleaningFees, f => f.UnitTypeId == 1 && f.Amount == 80_000m);

@@ -86,6 +86,7 @@ public static class EnumDbMapper
         UserRoleCode.Staff => "facility_staff",
         UserRoleCode.Manager => "facility_manager",
         UserRoleCode.Admin => "system_administrator",
+        UserRoleCode.BusinessOperationsManager => "business_operations_manager",
         _ => throw new ArgumentOutOfRangeException(nameof(role), role, null)
     };
 
@@ -95,6 +96,7 @@ public static class EnumDbMapper
         UserRoleCode.Staff => "Staff",
         UserRoleCode.Manager => "Manager",
         UserRoleCode.Admin => "Admin",
+        UserRoleCode.BusinessOperationsManager => "BusinessOperationsManager",
         _ => throw new ArgumentOutOfRangeException(nameof(role), role, null)
     };
 
@@ -762,8 +764,12 @@ public static class EnumDbMapper
                 return true;
             case "facility_manager":
             case "manager":
-            case "business_operations_manager":
                 role = UserRoleCode.Manager;
+                return true;
+            case "business_operations_manager":
+            case "businessoperationsmanager":
+            case "operations":
+                role = UserRoleCode.BusinessOperationsManager;
                 return true;
             case "system_administrator":
             case "admin":

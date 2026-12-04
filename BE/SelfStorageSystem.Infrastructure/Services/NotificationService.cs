@@ -291,6 +291,52 @@ public sealed class NotificationService(
         }
     }
 
+    public async Task DispatchToRolesAsync(
+        NotificationDispatchRequest request,
+        IEnumerable<string> roleCodes,
+        long? scopeFacilityId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (scopeFacilityId.HasValue && scopeFacilityId.Value > 0)
+        {
+            await DispatchToFacilityRolesAsync(request, scopeFacilityId.Value, roleCodes, cancellationToken);
+            return;
+        }
+
+        var normalizedRoles = roleCodes
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .Select(r => r.Trim().ToLowerInvariant())
+            .Distinct()
+            .ToList();
+        if (normalizedRoles.Count == 0) return;
+
+        try
+        {
+            var activeStatus = UserStatus.Active.ToDbValue();
+            var roleUsers = await (
+                from ur in db.UserRoles.AsNoTracking()
+                join r in db.Roles.AsNoTracking() on ur.RoleId equals r.Id
+                join u in db.Users.AsNoTracking() on ur.UserId equals u.Id
+                where u.Status == activeStatus
+                select new { u.Id, r.Code }
+            ).ToListAsync(cancellationToken);
+
+            var recipientIds = roleUsers
+                .Where(x => !string.IsNullOrWhiteSpace(x.Code) && normalizedRoles.Contains(x.Code.Trim().ToLowerInvariant()))
+                .Select(x => x.Id)
+                .Distinct()
+                .ToList();
+
+            await PersistAndPushBatchAsync(request, recipientIds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex,
+                "Notification global role broadcast failed (non-fatal) for template {TemplateCode}.",
+                request.TemplateCode);
+        }
+    }
+
     private async Task PersistAndPushBatchAsync(
         NotificationDispatchRequest request,
         IReadOnlyList<long> userIds,

@@ -39,7 +39,7 @@ public sealed class CapabilitiesService(SelfStorageDbContext db) : ICapabilities
         "ticket:complete"
     };
 
-    // Merged facility_manager permissions (includes previous business_operations_manager capabilities)
+    // Facility Manager: scoped to assigned facilities (operations + facility rates within PriceRange)
     private static readonly IReadOnlyList<string> ManagerPermissions = new[]
     {
         "shift:view",
@@ -54,16 +54,36 @@ public sealed class CapabilitiesService(SelfStorageDbContext db) : ICapabilities
         "facility:refund_approvals",
         "facility:charge_proposals",
         "facility:debts",
-        // Merged from Operations:
         "pricing:rates_manage",
-        "promotions:manage",
-        "pricing:fees_view"
+        "pricing:ranges_view",
+        "pricing:fees_view",
+        "policies:view"
     };
 
+    // Business Operations Manager: system-wide facilities, policies, price ranges, fees, promotions & reports
+    private static readonly IReadOnlyList<string> OperationsPermissions = new[]
+    {
+        "operations:dashboard",
+        "operations:facilities_manage",
+        "operations:policies_manage",
+        "pricing:ranges_manage",
+        "pricing:rates_manage",
+        "pricing:fees_manage",
+        "pricing:fees_view",
+        "promotions:manage",
+        "reports:system_view",
+        "reports:system_export"
+    };
+
+    // System Administrator: user accounts, roles, data access scopes, login history & audit logs ONLY
     private static readonly IReadOnlyList<string> AdminPermissions = new[]
     {
-        "*",
-        "shift:view"
+        "admin:users_manage",
+        "admin:roles_manage",
+        "admin:staff_assignments",
+        "admin:audit_logs",
+        "admin:login_histories",
+        "facilities:view"
     };
 
     public async Task<UserCapabilitiesDto> GetUserCapabilitiesAsync(long userId, CancellationToken cancellationToken = default)
@@ -117,7 +137,13 @@ public sealed class CapabilitiesService(SelfStorageDbContext db) : ICapabilities
             switch (role.Trim().ToLowerInvariant())
             {
                 case RoleConstants.SystemAdministrator:
+                case "admin":
                     foreach (var p in AdminPermissions) permissions.Add(p);
+                    break;
+                case RoleConstants.BusinessOperationsManager:
+                case "businessoperationsmanager":
+                case "operations":
+                    foreach (var p in OperationsPermissions) permissions.Add(p);
                     break;
                 case RoleConstants.FacilityManager:
                 case "manager":

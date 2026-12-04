@@ -1,0 +1,385 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using SelfStorageSystem.Application.Interfaces;
+using SelfStorageSystem.Contracts.Admin;
+using SelfStorageSystem.Contracts.Common;
+using SelfStorageSystem.Contracts.Operations;
+using SelfStorageSystem.Domain.Constants;
+
+namespace SelfStorageSystem.Controllers;
+
+/// <summary>
+/// Dedicated controller for Role 4: Business Operations Manager (+ scoped Facility Manager read/rate actions).
+/// Manages system-wide facilities, general rental policies, price ranges, rates, extra/overdue/transfer/cleaning fees,
+/// discounts/fee-waiver promotions, system KPI monitoring, and system-wide reports + CSV export.
+/// Strictly separated from System Administrator (Role 5) and branch-level Facility Manager operational endpoints.
+/// </summary>
+[ApiController]
+[Route("api/operations")]
+[Route("api/v1/operations")]
+[Authorize]
+public sealed class OperationsController(
+    IBusinessOperationsService operationsService,
+    IAdminManagementService adminFacilityService,
+    IFacilityManagerService managerService) : ControllerBase
+{
+    // ==========================================
+    // 1. System-Wide Facilities Management (Business Operations Manager ONLY)
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("facilities")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<AdminFacilitySummaryDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFacilities(
+        [FromQuery] AdminFacilityQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await adminFacilityService.GetFacilitiesAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<AdminFacilitySummaryDto>>.Ok(result, "Retrieved system facilities successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("facilities/{id:long}")]
+    [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFacilityDetail(
+        [FromRoute] long id,
+        CancellationToken cancellationToken)
+    {
+        var result = await adminFacilityService.GetFacilityDetailAsync(id, cancellationToken);
+        return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Retrieved facility detail successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPost("facilities")]
+    [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CreateFacility(
+        [FromBody] AdminCreateFacilityRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await adminFacilityService.CreateFacilityAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility created successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("facilities/{id:long}")]
+    [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateFacility(
+        [FromRoute] long id,
+        [FromBody] AdminUpdateFacilityRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await adminFacilityService.UpdateFacilityAsync(id, request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility updated successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("facilities/{id:long}/status")]
+    [ProducesResponseType(typeof(ApiResponse<AdminFacilityDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateFacilityStatus(
+        [FromRoute] long id,
+        [FromBody] AdminUpdateFacilityStatusRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await adminFacilityService.UpdateFacilityStatusAsync(id, request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<AdminFacilityDetailDto>.Ok(result, "Facility status updated successfully."));
+    }
+
+    // ==========================================
+    // 2. General Rental Policies (deposit, renewal, cancellation, unit return, overdue, fee-waiver)
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("policies")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsPolicyDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetPolicies(
+        [FromQuery] OperationsPolicyQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetPoliciesAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsPolicyDto>>.Ok(result, "Retrieved rental policies successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPost("policies")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsPolicyDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CreatePolicy(
+        [FromBody] OperationsCreatePolicyRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.CreatePolicyAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsPolicyDto>.Ok(result, "Policy version published successfully."));
+    }
+
+    // ==========================================
+    // 3. Price Ranges & Facility Rates
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("price-ranges")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsPriceRangeDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetPriceRanges(
+        [FromQuery] OperationsPriceRangeQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetPriceRangesAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsPriceRangeDto>>.Ok(result, "Retrieved rental price ranges successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("price-ranges")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsPriceRangeDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpsertPriceRange(
+        [FromBody] OperationsUpsertPriceRangeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpsertPriceRangeAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsPriceRangeDto>.Ok(result, "Rental price range saved successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("pricing/rates")]
+    [HttpGet("/api/manager/facilities/{facilityId:long}/pricing/rates")]
+    [HttpGet("/api/manager/pricing/rates")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsRateDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetRates(
+        [FromRoute] long? facilityId,
+        [FromQuery] OperationsRateQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var targetFacilityId = facilityId ?? query.FacilityId;
+        if (targetFacilityId.HasValue)
+        {
+            await managerService.ValidateFacilityAccessAsync(targetFacilityId.Value, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+            query.FacilityId = targetFacilityId.Value;
+        }
+
+        var result = await operationsService.GetRatesAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsRateDto>>.Ok(result, "Retrieved facility rates successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPut("pricing/rates")]
+    [HttpPut("/api/manager/facilities/{facilityId:long}/pricing/rates")]
+    [HttpPut("/api/manager/pricing/rates")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsRateDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpsertRate(
+        [FromRoute] long? facilityId,
+        [FromBody] OperationsUpsertRateRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        if (facilityId.HasValue)
+            request.FacilityId = facilityId.Value;
+
+        await managerService.ValidateFacilityAccessAsync(request.FacilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+
+        var result = await operationsService.UpsertRateAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsRateDto>.Ok(result, "Facility rate saved successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("pricing/rates/bulk-sync")]
+    [HttpPost("/api/manager/facilities/{facilityId:long}/pricing/rates/bulk-sync")]
+    [HttpPost("/api/manager/pricing/rates/bulk-sync")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<OperationsRateDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> BulkUpsertRates(
+        [FromRoute] long? facilityId,
+        [FromBody] BulkUpsertRatesRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        if (facilityId.HasValue && facilityId.Value > 0)
+            request.FacilityId = facilityId.Value;
+
+        await managerService.ValidateFacilityAccessAsync(request.FacilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+
+        var result = await operationsService.BulkUpsertRatesAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<OperationsRateDto>>.Ok(result, "Bulk facility rates synchronized successfully."));
+    }
+
+    // ==========================================
+    // 4. Extra Fees, Overdue Fees, Transfer Processing Fee & Cleaning Fees
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("pricing/fees")]
+    [HttpGet("/api/manager/pricing/fees")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsFeeDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFees(
+        [FromQuery] OperationsFeeQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetFeesAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsFeeDto>>.Ok(result, "Retrieved fee rules successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("pricing/fees")]
+    [HttpPut("/api/manager/pricing/fees")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpsertFee(
+        [FromBody] OperationsUpsertFeeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpsertFeeAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Fee rule saved successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("pricing/transfer-fees")]
+    [ProducesResponseType(typeof(ApiResponse<AdminTransferFeeOverviewDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTransferFeeOverview(
+        [FromQuery] DateOnly? effectiveOn,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetTransferFeeOverviewAsync(effectiveOn, cancellationToken);
+        return Ok(ApiResponse<AdminTransferFeeOverviewDto>.Ok(result, "Retrieved transfer fee configuration successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("pricing/transfer-processing-fee")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpsertTransferProcessingFee(
+        [FromBody] AdminUpsertTransferProcessingFeeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpsertTransferProcessingFeeAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Transfer processing fee saved successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("pricing/cleaning-fees")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpsertOldUnitCleaningFee(
+        [FromBody] AdminUpsertOldUnitCleaningFeeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpsertOldUnitCleaningFeeAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Old-unit cleaning fee saved successfully."));
+    }
+
+    // ==========================================
+    // 5. Promotions & Discounts
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("promotions")]
+    [HttpGet("/api/manager/promotions")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsPromotionDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetPromotions(
+        [FromQuery] OperationsPromotionQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetPromotionsAsync(query, cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsPromotionDto>>.Ok(result, "Retrieved promotions successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPost("promotions")]
+    [HttpPost("/api/manager/promotions")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsPromotionDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CreatePromotion(
+        [FromBody] OperationsCreatePromotionRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.CreatePromotionAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsPromotionDto>.Ok(result, "Promotion created successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("promotions/{id:long}/status")]
+    [HttpPut("/api/manager/promotions/{id:long}/status")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsPromotionDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdatePromotionStatus(
+        [FromRoute] long id,
+        [FromBody] OperationsUpdatePromotionStatusRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpdatePromotionStatusAsync(id, request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsPromotionDto>.Ok(result, "Promotion status updated successfully."));
+    }
+
+    // ==========================================
+    // 6. System-Wide Monitoring Dashboard & Reports (+ CSV Export)
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("dashboard/overview")]
+    [ProducesResponseType(typeof(ApiResponse<AdminDashboardOverviewDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetDashboardOverview(CancellationToken cancellationToken)
+    {
+        var result = await adminFacilityService.GetDashboardOverviewAsync(cancellationToken);
+        return Ok(ApiResponse<AdminDashboardOverviewDto>.Ok(result, "Retrieved system-wide operations KPIs successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("reports/system")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsSystemReportDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetSystemReport(
+        [FromQuery] OperationsSystemReportQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetSystemReportAsync(query, cancellationToken);
+        return Ok(ApiResponse<OperationsSystemReportDto>.Ok(result, "Retrieved system-wide report successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpGet("reports/system/export")]
+    public async Task<IActionResult> ExportSystemReportCsv(
+        [FromQuery] OperationsSystemReportQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        var export = await operationsService.ExportSystemReportCsvAsync(query, cancellationToken);
+        return File(export.Content, export.ContentType, export.FileName);
+    }
+
+    private bool TryGetUserId(out long userId)
+    {
+        userId = 0;
+        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        return !string.IsNullOrEmpty(claim) && long.TryParse(claim, out userId);
+    }
+
+    private bool IsBusinessOperationsManager() =>
+        User.IsInRole(RoleConstants.BusinessOperationsManager) ||
+        User.IsInRole("BusinessOperationsManager") ||
+        User.IsInRole("business_operations_manager");
+}

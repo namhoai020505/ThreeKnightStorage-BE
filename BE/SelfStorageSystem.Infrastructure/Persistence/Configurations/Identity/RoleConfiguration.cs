@@ -10,7 +10,7 @@ public sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
     {
         entity.HasKey(e => e.Id).HasName("PK__roles__3213E83F47C336B5");
         entity.ToTable("roles", "core", tb =>
-            tb.HasCheckConstraint("CK_roles_code", "[code] IN ('storage_customer', 'facility_staff', 'facility_manager', 'system_administrator')"));
+            tb.HasCheckConstraint("CK_roles_code", "[code] IN ('storage_customer', 'facility_staff', 'facility_manager', 'business_operations_manager', 'system_administrator')"));
 
         entity.HasIndex(e => e.Code, "UQ__roles__357D4CF96675988C").IsUnique();
 
