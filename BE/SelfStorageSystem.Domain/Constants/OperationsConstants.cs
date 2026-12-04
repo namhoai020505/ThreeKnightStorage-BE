@@ -50,4 +50,29 @@ public static class OperationsConstants
     public const string DiscountTypeRegex = "^(percentage|fixed)$";
     public const string PromotionRuleTypeRegex = "^(facility|unit_type|minimum_months)$";
     public const string PromotionOperatorRegex = "^(eq|gte)$";
+
+    // General Rental Policy Types (Business Operations Manager)
+    public const string PolicyTypeRentalTerms = "rental_terms";
+    public const string PolicyTypeDeposit = "deposit";
+    public const string PolicyTypeRenewal = "renewal";
+    public const string PolicyTypeCancellation = "cancellation";
+    public const string PolicyTypeUnitReturn = "unit_return";
+    public const string PolicyTypeOverdue = "overdue";
+    public const string PolicyTypeFeeWaiver = "fee_waiver";
+    public const string PolicyTypeTransfer = "transfer";
+
+    public static readonly string[] SupportedPolicyTypes =
+    [
+        PolicyTypeRentalTerms,
+        PolicyTypeDeposit,
+        PolicyTypeRenewal,
+        PolicyTypeCancellation,
+        PolicyTypeUnitReturn,
+        PolicyTypeOverdue,
+        PolicyTypeFeeWaiver,
+        PolicyTypeTransfer
+    ];
+
+    public const string ReportCsvContentType = "text/csv; charset=utf-8";
+    public const string ReportFileNamePrefix = "system-operations-report";
 }

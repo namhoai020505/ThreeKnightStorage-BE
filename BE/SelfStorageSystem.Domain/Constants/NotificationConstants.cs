@@ -41,10 +41,16 @@ public static class NotificationDefaults
 
 public static class NotificationTemplateCodes
 {
-    // Flow 4: Pricing, Fees & Promotions
+    // Flow 4: Pricing, Fees, Policies & Promotions
     public const string PriceRateUpdated = "price_rate_updated";
+    public const string PriceRateUpdatedInternal = "price_rate_updated_internal";
     public const string FeeRuleUpdated = "fee_rule_updated";
+    public const string FeeRuleUpdatedInternal = "fee_rule_updated_internal";
+    public const string PriceRangeUpdatedInternal = "price_range_updated_internal";
+    public const string PolicyVersionPublishedCustomer = "policy_version_published_customer";
+    public const string PolicyVersionPublishedInternal = "policy_version_published_internal";
     public const string PromotionLaunched = "promotion_launched";
+    public const string PromotionLaunchedInternal = "promotion_launched_internal";
 
     // Flow 3/5: Transfers (cross-facility & same-facility)
     public const string IncomingCrossFacilityTransferRequested = "incoming_cross_facility_transfer_requested";

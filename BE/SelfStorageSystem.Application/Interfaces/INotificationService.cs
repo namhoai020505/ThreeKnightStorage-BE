@@ -45,4 +45,10 @@ public interface INotificationService
         NotificationDispatchRequest request,
         long? scopeFacilityId = null,
         CancellationToken cancellationToken = default);
+
+    Task DispatchToRolesAsync(
+        NotificationDispatchRequest request,
+        IEnumerable<string> roleCodes,
+        long? scopeFacilityId = null,
+        CancellationToken cancellationToken = default);
 }

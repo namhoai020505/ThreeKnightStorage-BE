@@ -28,6 +28,12 @@ public class NotificationSettings
     public bool ScopeFeeNotificationsToFacilityCustomersOnly { get; set; } = false;
 
     public bool NotifyCustomersOnPromotionLaunched { get; set; } = true;
+    public bool NotifyCustomersOnPolicyPublished { get; set; } = true;
+
+    public bool NotifyInternalStaffOnPricingChange { get; set; } = true;
+    public bool ScopeInternalPricingNotificationsToFacilityOnly { get; set; } = false;
+    public bool NotifyInternalStaffOnPolicyChange { get; set; } = true;
+    public bool NotifyInternalStaffOnPromotionChange { get; set; } = true;
 
     public bool NotifyDestinationFacilityOnCrossTransfer { get; set; } = true;
     public bool NotifySourceFacilityOnTransfer { get; set; } = true;
@@ -50,6 +56,9 @@ public class NotificationSettings
     public string[] FacilityOperationsRoles { get; set; } =
         NotificationDefaults.DefaultFacilityOperationsRoles.ToArray();
 
+    public string[] InternalPricingNotificationRoles { get; set; } =
+        NotificationDefaults.DefaultFacilityOperationsRoles.ToArray();
+
     public string DefaultTransferRejectionReason { get; set; } = "Không đạt điều kiện phê duyệt.";
     public string PaymentSettledInstructionTemplate { get; set; } = "Chuyển kho hoàn tất sang ô {TargetUnitCode}, sẵn sàng nhận kho ngày {MoveInDate}.";
     public string PaymentPendingInstructionTemplate { get; set; } = "Vui lòng thanh toán {TotalAmount} trước khi hoàn tất chuyển sang ô {TargetUnitCode}.";
@@ -65,7 +74,21 @@ public class NotificationSettings
 
     public Dictionary<string, string> FeeTypeLabels { get; set; } = CreateDefaultFeeTypeLabels();
 
+    public Dictionary<string, string> PolicyTypeLabels { get; set; } = CreateDefaultPolicyTypeLabels();
+
     public Dictionary<string, NotificationTemplateConfig> Templates { get; set; } = CreateDefaultTemplates();
+
+    public static Dictionary<string, string> CreateDefaultPolicyTypeLabels() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        [OperationsConstants.PolicyTypeRentalTerms] = "Điều khoản thuê kho chung",
+        [OperationsConstants.PolicyTypeDeposit] = "Chính sách đặt cọc",
+        [OperationsConstants.PolicyTypeRenewal] = "Chính sách gia hạn hợp đồng",
+        [OperationsConstants.PolicyTypeCancellation] = "Chính sách hủy đặt chỗ / hợp đồng",
+        [OperationsConstants.PolicyTypeUnitReturn] = "Chính sách trả kho & vệ sinh",
+        [OperationsConstants.PolicyTypeOverdue] = "Chính sách xử lý quá hạn",
+        [OperationsConstants.PolicyTypeFeeWaiver] = "Chính sách miễn giảm phí",
+        [OperationsConstants.PolicyTypeTransfer] = "Chính sách chuyển kho / chuyển cơ sở"
+    };
 
     public static Dictionary<string, string> CreateDefaultFeeTypeLabels() => new(StringComparer.OrdinalIgnoreCase)
     {
@@ -84,10 +107,35 @@ public class NotificationSettings
             SubjectTemplate = "[Biểu giá mới] {FacilityName} - {UnitTypeName} áp dụng từ {EffectiveFrom}",
             BodyTemplate = "Giá thuê {UnitTypeName} tại {FacilityName} được cập nhật thành {MonthlyRate}/tháng (Cọc: {DepositAmount}, Phí giữ chỗ: {BookingFee}), áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}."
         },
+        [NotificationTemplateCodes.PriceRateUpdatedInternal] = new()
+        {
+            SubjectTemplate = "[Nội bộ - Đổi biểu giá] {FacilityName} - {UnitTypeName} hiệu lực {EffectiveFrom}",
+            BodyTemplate = "Quản lý vận hành đã cập nhật giá thuê {UnitTypeName} tại {FacilityName} thành {MonthlyRate}/tháng (Cọc: {DepositAmount}, Phí giữ chỗ: {BookingFee}), áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}. Nhân sự lưu ý cập nhật tư vấn khách hàng."
+        },
         [NotificationTemplateCodes.FeeRuleUpdated] = new()
         {
             SubjectTemplate = "[Cập nhật biểu phí] {FeeLabel} áp dụng từ {EffectiveFrom}",
             BodyTemplate = "{FeeLabel} ({ScopeName}) được cập nhật thành {FeeValue}, áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}. Lý do: {Reason}."
+        },
+        [NotificationTemplateCodes.FeeRuleUpdatedInternal] = new()
+        {
+            SubjectTemplate = "[Nội bộ - Đổi biểu phí] {FeeLabel} áp dụng từ {EffectiveFrom}",
+            BodyTemplate = "Quản lý vận hành đã cập nhật {FeeLabel} ({ScopeName}) thành {FeeValue}, áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}. Lý do: {Reason}. Quản lý và nhân viên lưu ý khi báo giá/đối soát."
+        },
+        [NotificationTemplateCodes.PriceRangeUpdatedInternal] = new()
+        {
+            SubjectTemplate = "[Nội bộ - Khung giá mới] {UnitTypeName} áp dụng từ {EffectiveFrom}",
+            BodyTemplate = "Khung giá thuê loại kho {UnitTypeName} được cập nhật trong khoảng {MinMonthlyRate} - {MaxMonthlyRate}/tháng, hiệu lực từ {EffectiveFrom}{EffectiveToClause}."
+        },
+        [NotificationTemplateCodes.PolicyVersionPublishedCustomer] = new()
+        {
+            SubjectTemplate = "[Cập nhật chính sách] {PolicyLabel} ({Version}) áp dụng từ {EffectiveFrom}",
+            BodyTemplate = "Hệ thống ban hành phiên bản {Version} cho {PolicyLabel}, hiệu lực từ ngày {EffectiveFrom}{EffectiveToClause}."
+        },
+        [NotificationTemplateCodes.PolicyVersionPublishedInternal] = new()
+        {
+            SubjectTemplate = "[Nội bộ - Chính sách mới] {PolicyLabel} ({Version}) hiệu lực {EffectiveFrom}",
+            BodyTemplate = "Quản lý vận hành đã ban hành {PolicyLabel} phiên bản {Version}, áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}. Toàn thể Quản lý & Nhân viên cơ sở cần nắm rõ khi vận hành."
         },
         [NotificationTemplateCodes.IncomingCrossFacilityTransferRequested] = new()
         {
@@ -213,6 +261,11 @@ public class NotificationSettings
         {
             SubjectTemplate = "[Ưu đãi mới {PromoCode}] {PromoName}",
             BodyTemplate = "Chương trình {PromoName} (Mã: {PromoCode}, ưu đãi {DiscountDisplay}) đang áp dụng từ ngày {ValidFrom} đến {ValidTo}."
+        },
+        [NotificationTemplateCodes.PromotionLaunchedInternal] = new()
+        {
+            SubjectTemplate = "[Nội bộ - Ưu đãi mới {PromoCode}] {PromoName}",
+            BodyTemplate = "Chương trình khuyến mãi/miễn giảm {PromoName} (Mã: {PromoCode}, mức {DiscountDisplay}) có hiệu lực từ {ValidFrom} đến {ValidTo}. Nhân sự lưu ý hỗ trợ tư vấn khách."
         },
         [NotificationTemplateCodes.SupportTicketCreatedFacility] = new()
         {
