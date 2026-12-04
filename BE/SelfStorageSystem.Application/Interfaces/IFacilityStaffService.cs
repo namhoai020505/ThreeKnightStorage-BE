@@ -203,6 +203,31 @@ public interface IFacilityStaffService
         CancellationToken cancellationToken = default);
 
     // ==========================================
+    // SHIFT SWAP (1-1 PEER SWAP)
+    // ==========================================
+    Task<IReadOnlyList<ShiftSwapRequestDto>> GetShiftSwapRequestsAsync(
+        long employeeUserId,
+        long? facilityId = null,
+        string? status = null,
+        CancellationToken cancellationToken = default);
+
+    Task<ShiftSwapRequestDto> CreateShiftSwapRequestAsync(
+        long employeeUserId,
+        CreateShiftSwapRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ShiftSwapRequestDto> RespondShiftSwapRequestAsync(
+        long employeeUserId,
+        long swapRequestId,
+        RespondShiftSwapRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ShiftSwapRequestDto> CancelShiftSwapRequestAsync(
+        long employeeUserId,
+        long swapRequestId,
+        CancellationToken cancellationToken = default);
+
+    // ==========================================
     // LEGACY METHODS (Kept for compatibility)
     // ==========================================
     Task<IReadOnlyList<StaffTaskDto>> GetStaffTasksAsync(long employeeUserId, long? facilityId = null, CancellationToken cancellationToken = default);

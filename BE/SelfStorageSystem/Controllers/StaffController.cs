@@ -328,6 +328,80 @@ public class StaffController : ControllerBase
         return Ok(ApiResponse<StaffShiftScheduleDto>.Ok(result, "Shift checked out successfully."));
     }
 
+    /// <summary>
+    /// Danh sách yêu cầu đổi ca 1-1 liên quan tới nhân viên hiện tại (gửi đi hoặc nhận được).
+    /// </summary>
+    [HttpGet("shift-swaps")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ShiftSwapRequestDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetShiftSwapRequests(
+        [FromQuery] long? facilityId,
+        [FromQuery] string? status,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.GetShiftSwapRequestsAsync(userId, facilityId, status, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<ShiftSwapRequestDto>>.Ok(result, "Retrieved shift swap requests successfully."));
+    }
+
+    /// <summary>
+    /// Tạo yêu cầu đổi ca ngang 1-1 với đồng nghiệp cùng cơ sở (trước giờ vào cả 2 ca tối thiểu 12 giờ).
+    /// </summary>
+    [HttpPost("shift-swaps")]
+    [ProducesResponseType(typeof(ApiResponse<ShiftSwapRequestDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> CreateShiftSwapRequest(
+        [FromBody] CreateShiftSwapRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.CreateShiftSwapRequestAsync(userId, request, cancellationToken);
+        return StatusCode(StatusCodes.Status201Created,
+            ApiResponse<ShiftSwapRequestDto>.Ok(result, "Shift swap request created successfully."));
+    }
+
+    /// <summary>
+    /// Đồng nghiệp được nhờ đổi ca chấp thuận hoặc từ chối yêu cầu đổi ca ngang 1-1.
+    /// </summary>
+    [HttpPost("shift-swaps/{swapRequestId:long}/respond")]
+    [ProducesResponseType(typeof(ApiResponse<ShiftSwapRequestDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RespondShiftSwapRequest(
+        [FromRoute] long swapRequestId,
+        [FromBody] RespondShiftSwapRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.RespondShiftSwapRequestAsync(userId, swapRequestId, request, cancellationToken);
+        return Ok(ApiResponse<ShiftSwapRequestDto>.Ok(result, "Shift swap response recorded successfully."));
+    }
+
+    /// <summary>
+    /// Nhân viên gửi yêu cầu hủy yêu cầu đổi ca khi chưa được Manager duyệt/từ chối.
+    /// </summary>
+    [HttpPost("shift-swaps/{swapRequestId:long}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<ShiftSwapRequestDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> CancelShiftSwapRequest(
+        [FromRoute] long swapRequestId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.CancelShiftSwapRequestAsync(userId, swapRequestId, cancellationToken);
+        return Ok(ApiResponse<ShiftSwapRequestDto>.Ok(result, "Shift swap request cancelled successfully."));
+    }
+
     // ==========================================
     // 📦 NHÓM 6: MOVE-OUTS, TASKS, RESERVATIONS & OPERATIONS
     // ==========================================

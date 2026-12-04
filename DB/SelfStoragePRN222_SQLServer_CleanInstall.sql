@@ -826,6 +826,34 @@ CREATE TABLE [core].shift_assignments (
 
 CREATE INDEX shift_assignments_employee_id_idx ON [core].shift_assignments (employee_id, shift_id);
 
+CREATE TABLE [core].shift_swap_requests (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    facility_id bigint NOT NULL REFERENCES [core].facilities(id) ON DELETE NO ACTION,
+    requester_employee_id bigint NOT NULL REFERENCES [core].employee_profiles(user_id) ON DELETE NO ACTION,
+    requester_shift_id bigint NOT NULL REFERENCES [core].staff_shifts(id) ON DELETE NO ACTION,
+    target_employee_id bigint NOT NULL REFERENCES [core].employee_profiles(user_id) ON DELETE NO ACTION,
+    target_shift_id bigint NOT NULL REFERENCES [core].staff_shifts(id) ON DELETE NO ACTION,
+    status nvarchar(50) NOT NULL DEFAULT 'pending_peer'
+        CHECK (status IN ('pending_peer', 'peer_accepted', 'peer_rejected', 'manager_approved', 'manager_rejected', 'cancelled')),
+    reason nvarchar(500),
+    peer_responded_at datetimeoffset(7),
+    peer_response_note nvarchar(500),
+    manager_reviewed_by bigint REFERENCES [core].users(id) ON DELETE NO ACTION,
+    manager_reviewed_at datetimeoffset(7),
+    manager_decision_note nvarchar(500),
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_shift_swap_requests_distinct_employees CHECK (requester_employee_id <> target_employee_id),
+    CONSTRAINT CK_shift_swap_requests_distinct_shifts CHECK (requester_shift_id <> target_shift_id)
+);
+
+CREATE INDEX shift_swap_requests_facility_status_idx
+    ON [core].shift_swap_requests (facility_id, status, created_at DESC);
+CREATE INDEX shift_swap_requests_requester_status_idx
+    ON [core].shift_swap_requests (requester_employee_id, status);
+CREATE INDEX shift_swap_requests_target_status_idx
+    ON [core].shift_swap_requests (target_employee_id, status);
+
 CREATE TABLE [core].support_tickets (
     id bigint IDENTITY(1,1) PRIMARY KEY,
     ticket_no nvarchar(255) NOT NULL UNIQUE,

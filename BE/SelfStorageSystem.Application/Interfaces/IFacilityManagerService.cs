@@ -90,6 +90,20 @@ public interface IFacilityManagerService
         bool isSystemAdmin,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<ShiftSwapRequestDto>> GetShiftSwapRequestsAsync(
+        long facilityId,
+        string? status,
+        long currentUserId,
+        bool isSystemAdmin,
+        CancellationToken cancellationToken = default);
+
+    Task<ShiftSwapRequestDto> DecideShiftSwapRequestAsync(
+        long swapRequestId,
+        ManagerDecideShiftSwapRequest request,
+        long currentUserId,
+        bool isSystemAdmin,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<ManagerShiftRosterItemDto>> GetShiftRosterAsync(
         long facilityId,
         DateTimeOffset? fromDate,

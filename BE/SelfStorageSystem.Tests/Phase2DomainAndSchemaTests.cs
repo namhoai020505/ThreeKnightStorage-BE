@@ -226,9 +226,10 @@ public class Phase2DomainAndSchemaTests
         Assert.Equal("core", model.GetDefaultSchema());
 
         var entityTypes = model.GetEntityTypes().ToList();
-        Assert.Equal(60, entityTypes.Count);
+        Assert.Equal(61, entityTypes.Count);
         Assert.Contains(entityTypes, et => et.ClrType == typeof(PricingConfig));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(StorageCategory));
+        Assert.Contains(entityTypes, et => et.ClrType == typeof(ShiftSwapRequest));
         Assert.DoesNotContain(entityTypes, et =>
             string.Equals(et.GetTableName(), "UnitTypeHaTDT", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(et.GetTableName(), "StorageUnitHaTDT", StringComparison.OrdinalIgnoreCase));

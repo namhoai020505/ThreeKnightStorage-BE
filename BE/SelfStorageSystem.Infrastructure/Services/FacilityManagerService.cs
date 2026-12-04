@@ -25,19 +25,22 @@ public partial class FacilityManagerService : IFacilityManagerService
     private readonly IRealtimeNotifier? _realtimeNotifier;
     private readonly INotificationService? _notificationService;
     private readonly NotificationSettings _notificationSettings;
+    private readonly ShiftSwapSettings _shiftSwapSettings;
 
     public FacilityManagerService(
         SelfStorageDbContext dbContext,
         ILogger<FacilityManagerService> logger,
         IRealtimeNotifier? realtimeNotifier = null,
         INotificationService? notificationService = null,
-        IOptions<NotificationSettings>? notificationOptions = null)
+        IOptions<NotificationSettings>? notificationOptions = null,
+        IOptions<ShiftSwapSettings>? shiftSwapOptions = null)
     {
         _dbContext = dbContext;
         _logger = logger;
         _realtimeNotifier = realtimeNotifier;
         _notificationService = notificationService;
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+        _shiftSwapSettings = shiftSwapOptions?.Value ?? new ShiftSwapSettings();
     }
 
     private async Task DispatchManagerUserNotificationOrFallbackAsync(

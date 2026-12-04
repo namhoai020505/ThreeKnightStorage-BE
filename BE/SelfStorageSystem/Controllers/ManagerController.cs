@@ -225,6 +225,46 @@ public class ManagerController : ControllerBase
     }
 
     /// <summary>
+    /// Danh sách yêu cầu đổi ca 1-1 tại cơ sở của Manager.
+    /// </summary>
+    [HttpGet("facilities/{facilityId:long}/shift-swaps")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ShiftSwapRequestDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetShiftSwapRequests(
+        [FromRoute] long facilityId,
+        [FromQuery] string? status,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _managerService.GetShiftSwapRequestsAsync(
+            facilityId, status, userId, isSystemAdmin, cancellationToken);
+
+        return Ok(ApiResponse<IReadOnlyList<ShiftSwapRequestDto>>.Ok(result, "Retrieved shift swap requests successfully."));
+    }
+
+    /// <summary>
+    /// Manager duyệt hoặc từ chối yêu cầu đổi ca 1-1 sau khi cả hai Staff đều đồng ý.
+    /// </summary>
+    [HttpPost("shift-swaps/{swapRequestId:long}/decide")]
+    [ProducesResponseType(typeof(ApiResponse<ShiftSwapRequestDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DecideShiftSwapRequest(
+        [FromRoute] long swapRequestId,
+        [FromBody] ManagerDecideShiftSwapRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _managerService.DecideShiftSwapRequestAsync(
+            swapRequestId, request, userId, isSystemAdmin, cancellationToken);
+
+        return Ok(ApiResponse<ShiftSwapRequestDto>.Ok(result, "Shift swap request decided successfully."));
+    }
+
+    /// <summary>
     /// Xem lịch làm việc ma trận của nhân viên trong tuần/tháng.
     /// </summary>
     [HttpGet("facilities/{facilityId:long}/shift-roster")]
