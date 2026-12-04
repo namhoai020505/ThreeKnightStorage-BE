@@ -19,7 +19,7 @@ using SelfStorageSystem.Infrastructure.Persistence;
 
 namespace SelfStorageSystem.Infrastructure.Services;
 
-public sealed class BusinessOperationsService(
+public sealed partial class BusinessOperationsService(
     SelfStorageDbContext db,
     INotificationService? notificationService = null,
     IOptions<NotificationSettings>? notificationOptions = null) : IBusinessOperationsService
@@ -795,7 +795,12 @@ public sealed class BusinessOperationsService(
 
     private async Task NotifyRateChangedAsync(FacilityRate rate, CancellationToken ct)
     {
-        if (notificationService is null || !_notificationSettings.NotifyCustomersOnRateChange)
+        if (notificationService is null)
+            return;
+
+        var notifyCustomers = _notificationSettings.NotifyCustomersOnRateChange;
+        var notifyInternal = _notificationSettings.NotifyInternalStaffOnPricingChange;
+        if (!notifyCustomers && !notifyInternal)
             return;
 
         var culture = ResolveNotificationCulture();
@@ -815,35 +820,62 @@ public sealed class BusinessOperationsService(
             ["EffectiveToClause"] = effectiveToClause
         };
 
-        var scopeFacilityId = _notificationSettings.ScopeRateNotificationsToFacilityCustomersOnly
-            ? rate.FacilityId
-            : (long?)null;
+        var payloadData = new
+        {
+            rateId = rate.Id,
+            facilityId = rate.FacilityId,
+            facilityName = rate.Facility?.Name,
+            unitTypeId = rate.UnitTypeId,
+            unitTypeName = rate.UnitType?.Name,
+            monthlyRate = rate.MonthlyRate,
+            depositAmount = rate.DepositAmount,
+            bookingFee = rate.BookingFee,
+            validFrom = rate.ValidFrom,
+            validTo = rate.ValidTo
+        };
 
-        await notificationService.DispatchToActiveCustomersAsync(
-            new NotificationDispatchRequest(
-                TemplateCode: NotificationTemplateCodes.PriceRateUpdated,
-                Tokens: tokens,
-                Data: new
-                {
-                    rateId = rate.Id,
-                    facilityId = rate.FacilityId,
-                    facilityName = rate.Facility?.Name,
-                    unitTypeId = rate.UnitTypeId,
-                    unitTypeName = rate.UnitType?.Name,
-                    monthlyRate = rate.MonthlyRate,
-                    depositAmount = rate.DepositAmount,
-                    bookingFee = rate.BookingFee,
-                    validFrom = rate.ValidFrom,
-                    validTo = rate.ValidTo
-                },
-                DeduplicationKeyPrefix: $"rate-upd-{rate.Id}-{rate.ValidFrom:yyyyMMdd}-{rate.MonthlyRate:0}"),
-            scopeFacilityId,
-            ct);
+        if (notifyCustomers)
+        {
+            var customerScope = _notificationSettings.ScopeRateNotificationsToFacilityCustomersOnly
+                ? rate.FacilityId
+                : (long?)null;
+
+            await notificationService.DispatchToActiveCustomersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.PriceRateUpdated,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"rate-upd-{rate.Id}-{rate.ValidFrom:yyyyMMdd}-{rate.MonthlyRate:0}"),
+                customerScope,
+                ct);
+        }
+
+        if (notifyInternal)
+        {
+            var internalScope = _notificationSettings.ScopeInternalPricingNotificationsToFacilityOnly
+                ? rate.FacilityId
+                : (long?)null;
+
+            await notificationService.DispatchToRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.PriceRateUpdatedInternal,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"rate-upd-int-{rate.Id}-{rate.ValidFrom:yyyyMMdd}-{rate.MonthlyRate:0}"),
+                _notificationSettings.InternalPricingNotificationRoles,
+                internalScope,
+                ct);
+        }
     }
 
     private async Task NotifyFeeRuleChangedAsync(FeeRule fee, string? requestReason, CancellationToken ct)
     {
-        if (notificationService is null || !_notificationSettings.NotifyCustomersOnFeeRuleChange)
+        if (notificationService is null)
+            return;
+
+        var notifyCustomers = _notificationSettings.NotifyCustomersOnFeeRuleChange;
+        var notifyInternal = _notificationSettings.NotifyInternalStaffOnPricingChange;
+        if (!notifyCustomers && !notifyInternal)
             return;
 
         var culture = ResolveNotificationCulture();
@@ -870,31 +902,53 @@ public sealed class BusinessOperationsService(
             ["Reason"] = reason
         };
 
-        var scopeFacilityId = _notificationSettings.ScopeFeeNotificationsToFacilityCustomersOnly
-            ? fee.FacilityId
-            : null;
+        var payloadData = new
+        {
+            feeRuleId = fee.Id,
+            code = fee.Code,
+            feeType = fee.FeeType,
+            calculationMethod = fee.CalculationMethod,
+            amount = fee.Amount,
+            ratePercent = fee.RatePercent,
+            facilityId = fee.FacilityId,
+            unitTypeId = ResolveUnitTypeId(null, fee.Conditions),
+            validFrom = fee.ValidFrom,
+            validTo = fee.ValidTo,
+            reason
+        };
 
-        await notificationService.DispatchToActiveCustomersAsync(
-            new NotificationDispatchRequest(
-                TemplateCode: NotificationTemplateCodes.FeeRuleUpdated,
-                Tokens: tokens,
-                Data: new
-                {
-                    feeRuleId = fee.Id,
-                    code = fee.Code,
-                    feeType = fee.FeeType,
-                    calculationMethod = fee.CalculationMethod,
-                    amount = fee.Amount,
-                    ratePercent = fee.RatePercent,
-                    facilityId = fee.FacilityId,
-                    unitTypeId = ResolveUnitTypeId(null, fee.Conditions),
-                    validFrom = fee.ValidFrom,
-                    validTo = fee.ValidTo,
-                    reason
-                },
-                DeduplicationKeyPrefix: $"fee-upd-{fee.Id}-{fee.ValidFrom:yyyyMMdd}-{fee.Amount ?? fee.RatePercent ?? 0m:0.##}"),
-            scopeFacilityId,
-            ct);
+        if (notifyCustomers)
+        {
+            var customerScope = _notificationSettings.ScopeFeeNotificationsToFacilityCustomersOnly
+                ? fee.FacilityId
+                : null;
+
+            await notificationService.DispatchToActiveCustomersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.FeeRuleUpdated,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"fee-upd-{fee.Id}-{fee.ValidFrom:yyyyMMdd}-{fee.Amount ?? fee.RatePercent ?? 0m:0.##}"),
+                customerScope,
+                ct);
+        }
+
+        if (notifyInternal)
+        {
+            var internalScope = _notificationSettings.ScopeInternalPricingNotificationsToFacilityOnly
+                ? fee.FacilityId
+                : null;
+
+            await notificationService.DispatchToRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.FeeRuleUpdatedInternal,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"fee-upd-int-{fee.Id}-{fee.ValidFrom:yyyyMMdd}-{fee.Amount ?? fee.RatePercent ?? 0m:0.##}"),
+                _notificationSettings.InternalPricingNotificationRoles,
+                internalScope,
+                ct);
+        }
     }
 
     private async Task<string> ResolveFeeDisplayLabelAsync(FeeRule fee, CancellationToken ct)
@@ -937,7 +991,10 @@ public sealed class BusinessOperationsService(
 
     private async Task NotifyPromotionLaunchedAsync(Promotion promo, CancellationToken ct)
     {
-        if (notificationService == null || !_notificationSettings.NotifyCustomersOnPromotionLaunched) return;
+        if (notificationService == null) return;
+        var notifyCustomers = _notificationSettings.NotifyCustomersOnPromotionLaunched;
+        var notifyInternal = _notificationSettings.NotifyInternalStaffOnPromotionChange;
+        if (!notifyCustomers && !notifyInternal) return;
 
         var culture = ResolveNotificationCulture();
         var discountDisplay = string.Equals(promo.DiscountType, PromotionDiscountTypeConstants.Percentage, StringComparison.OrdinalIgnoreCase)
@@ -951,29 +1008,52 @@ public sealed class BusinessOperationsService(
             ? parsedFacId
             : null;
 
-        await notificationService.DispatchToActiveCustomersAsync(
-            new NotificationDispatchRequest(
-                TemplateCode: NotificationTemplateCodes.PromotionLaunched,
-                Tokens: new Dictionary<string, string?>
-                {
-                    ["PromoCode"] = promo.Code,
-                    ["PromoName"] = promo.Name,
-                    ["DiscountDisplay"] = discountDisplay,
-                    ["ValidFrom"] = _notificationSettings.FormatDate(promo.ValidFrom),
-                    ["ValidTo"] = _notificationSettings.FormatDate(promo.ValidTo)
-                },
-                Data: new
-                {
-                    promotionId = promo.Id,
-                    promoCode = promo.Code,
-                    discountType = promo.DiscountType,
-                    discountValue = promo.DiscountValue,
-                    validFrom = promo.ValidFrom,
-                    validTo = promo.ValidTo
-                },
-                DeduplicationKeyPrefix: $"promo-launch-{promo.Id}-{promo.ValidFrom:yyyyMMdd}"),
-            scopeFacilityId,
-            ct);
+        var tokens = new Dictionary<string, string?>
+        {
+            ["PromoCode"] = promo.Code,
+            ["PromoName"] = promo.Name,
+            ["DiscountDisplay"] = discountDisplay,
+            ["ValidFrom"] = _notificationSettings.FormatDate(promo.ValidFrom),
+            ["ValidTo"] = _notificationSettings.FormatDate(promo.ValidTo)
+        };
+
+        var payloadData = new
+        {
+            promotionId = promo.Id,
+            promoCode = promo.Code,
+            discountType = promo.DiscountType,
+            discountValue = promo.DiscountValue,
+            validFrom = promo.ValidFrom,
+            validTo = promo.ValidTo
+        };
+
+        if (notifyCustomers)
+        {
+            await notificationService.DispatchToActiveCustomersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.PromotionLaunched,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"promo-launch-{promo.Id}-{promo.ValidFrom:yyyyMMdd}"),
+                scopeFacilityId,
+                ct);
+        }
+
+        if (notifyInternal)
+        {
+            var internalScope = _notificationSettings.ScopeInternalPricingNotificationsToFacilityOnly
+                ? scopeFacilityId
+                : null;
+            await notificationService.DispatchToRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.PromotionLaunchedInternal,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"promo-launch-int-{promo.Id}-{promo.ValidFrom:yyyyMMdd}"),
+                _notificationSettings.InternalPricingNotificationRoles,
+                internalScope,
+                ct);
+        }
     }
 
     private static OperationsFacilityDto MapFacility(Facility f) => new()

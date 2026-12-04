@@ -10,7 +10,7 @@ namespace SelfStorageSystem.Controllers;
 
 [ApiController]
 [Route("api/staff")]
-[Authorize(Roles = RoleConstants.StaffOrManagerOrAdmin)]
+[Authorize(Roles = RoleConstants.StaffOrManager)]
 public class StaffController : ControllerBase
 {
     private readonly IFacilityStaffService _staffService;

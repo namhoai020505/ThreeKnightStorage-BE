@@ -34,4 +34,11 @@ public static class OperationsErrors
     public static readonly Error FeeChangeReasonRequired = Error.Validation("Operations.FeeChangeReasonRequired", "Vui lòng nhập lý do thay đổi biểu phí để lưu lịch sử kiểm toán.");
     public static readonly Error CleaningFeeUnitTypeRequired = Error.Validation("Operations.CleaningFeeUnitTypeRequired", "Phí vệ sinh kho cũ phải gắn với một loại kho (UnitTypeId) hợp lệ.");
     public static readonly Error FeeRuleInUse = Error.Conflict("Operations.FeeRuleInUse", "Biểu phí đã được áp dụng cho yêu cầu chuyển kho hoặc đã có hiệu lực; vui lòng tạo phiên bản hiệu lực mới thay vì sửa hồi tố.");
+    public static readonly Error InvalidPolicyType = Error.Validation("Operations.InvalidPolicyType", "Loại chính sách không hợp lệ.");
+    public static readonly Error InvalidPolicyContent = Error.Validation("Operations.InvalidPolicyContent", "Nội dung chính sách phải là JSON object hợp lệ.");
+    public static readonly Error DuplicatePolicyVersion = Error.Conflict("Operations.DuplicatePolicyVersion", "Phiên bản chính sách này đã tồn tại cho loại chính sách tương ứng.");
+    public static readonly Error PolicyPeriodOverlaps = Error.Conflict("Operations.PolicyPeriodOverlaps", "Thời gian hiệu lực của phiên bản chính sách bị trùng lặp với phiên bản khác.");
+    public static readonly Error PriceRangeNotFound = Error.NotFound("Operations.PriceRangeNotFound", "Không tìm thấy khung giá cho loại kho tương ứng.");
+    public static readonly Error InvalidPriceRange = Error.Validation("Operations.InvalidPriceRange", "Giá trần (MaxMonthlyRate) phải lớn hơn hoặc bằng giá sàn (MinMonthlyRate).");
+    public static readonly Error PriceRangeOverlap = Error.Conflict("Operations.PriceRangeOverlap", "Khung giá bị trùng thời gian hiệu lực với khung giá hiện có của loại kho này.");
 }

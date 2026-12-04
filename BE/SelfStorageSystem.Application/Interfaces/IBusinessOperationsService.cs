@@ -19,4 +19,16 @@ public interface IBusinessOperationsService
     Task<OperationsFacilityDto> CreateFacilityAsync(OperationsCreateFacilityRequest request, long actorUserId, CancellationToken cancellationToken = default);
     Task<OperationsFacilityDto> UpdateFacilityAsync(OperationsUpdateFacilityRequest request, long actorUserId, CancellationToken cancellationToken = default);
     Task<PagedResult<OperationsFacilityDto>> GetFacilitiesAsync(OperationsFacilityQueryParameters query, CancellationToken cancellationToken = default);
+
+    // General Rental Policies (PolicyVersion)
+    Task<PagedResult<OperationsPolicyDto>> GetPoliciesAsync(OperationsPolicyQueryParameters query, CancellationToken cancellationToken = default);
+    Task<OperationsPolicyDto> CreatePolicyAsync(OperationsCreatePolicyRequest request, long actorUserId, CancellationToken cancellationToken = default);
+
+    // Rental Price Ranges (PriceRange)
+    Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(OperationsPriceRangeQueryParameters query, CancellationToken cancellationToken = default);
+    Task<OperationsPriceRangeDto> UpsertPriceRangeAsync(OperationsUpsertPriceRangeRequest request, long actorUserId, CancellationToken cancellationToken = default);
+
+    // System-wide Reports & CSV Export
+    Task<OperationsSystemReportDto> GetSystemReportAsync(OperationsSystemReportQueryParameters query, CancellationToken cancellationToken = default);
+    Task<OperationsReportExportResult> ExportSystemReportCsvAsync(OperationsSystemReportQueryParameters query, CancellationToken cancellationToken = default);
 }

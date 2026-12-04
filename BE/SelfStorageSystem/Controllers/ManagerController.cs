@@ -13,7 +13,7 @@ namespace SelfStorageSystem.Controllers;
 
 [ApiController]
 [Route("api/manager")]
-[Authorize(Roles = ManagerConstants.ManagerOrAdmin)]
+[Authorize(Roles = RoleConstants.FacilityManagerOnly)]
 public class ManagerController : ControllerBase
 {
     private readonly IFacilityManagerService _managerService;
@@ -592,215 +592,15 @@ public class ManagerController : ControllerBase
     /// <summary>
     /// Biểu giá thuê ô kho tại cơ sở (áp dụng theo loại kho và thời điểm hiệu lực).
     /// </summary>
-    [HttpGet("facilities/{facilityId:long}/pricing/rates")]
-    [HttpGet("pricing/rates")]
-    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsRateDto>>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> GetFacilityRates(
-        [FromRoute] long? facilityId,
-        [FromQuery] OperationsRateQueryParameters query,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        var targetFacilityId = facilityId ?? query.FacilityId;
-        if (targetFacilityId.HasValue)
-        {
-            await _managerService.ValidateFacilityAccessAsync(targetFacilityId.Value, userId, isSystemAdmin, cancellationToken);
-            query.FacilityId = targetFacilityId.Value;
-        }
-
-        var result = await _operationsService.GetRatesAsync(query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<OperationsRateDto>>.Ok(result, "Retrieved facility rates successfully."));
-    }
-
-    /// <summary>
-    /// Cap nhat / thiet lap bieu gia thue moi cho loai kho tai co so.
-    /// Chi danh rieng cho system_administrator (Manager chi co quyen xem GET).
-    /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
-    [HttpPut("facilities/{facilityId:long}/pricing/rates")]
-    [HttpPut("pricing/rates")]
-    [ProducesResponseType(typeof(ApiResponse<OperationsRateDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> UpsertFacilityRate(
-        [FromRoute] long? facilityId,
-        [FromBody] OperationsUpsertRateRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        if (!isSystemAdmin)
-            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Fail("Chỉ Quản trị viên hệ thống (System Administrator) mới có quyền chỉnh sửa biểu giá."));
-
-        if (facilityId.HasValue)
-        {
-            request.FacilityId = facilityId.Value;
-        }
-
-        await _managerService.ValidateFacilityAccessAsync(request.FacilityId, userId, isSystemAdmin, cancellationToken);
-
-        var result = await _operationsService.UpsertRateAsync(request, userId, cancellationToken);
-        return Ok(ApiResponse<OperationsRateDto>.Ok(result, "Facility rate saved successfully."));
-    }
-
-    /// <summary>
-    /// Đồng bộ biểu giá hàng loạt cho cơ sở theo diện tích / loại kho.
-    /// </summary>
-    [HttpPost("facilities/{facilityId:long}/pricing/rates/bulk-sync")]
-    [HttpPost("pricing/rates/bulk-sync")]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<OperationsRateDto>>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
-    public async Task<IActionResult> BulkUpsertFacilityRates(
-        [FromRoute] long? facilityId,
-        [FromBody] BulkUpsertRatesRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        if (!isSystemAdmin)
-            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Fail("Chỉ Quản trị viên hệ thống (System Administrator) mới có quyền chỉnh sửa biểu giá hàng loạt."));
-
-        if (facilityId.HasValue && facilityId.Value > 0)
-        {
-            request.FacilityId = facilityId.Value;
-        }
-
-        await _managerService.ValidateFacilityAccessAsync(request.FacilityId, userId, isSystemAdmin, cancellationToken);
-
-        var result = await _operationsService.BulkUpsertRatesAsync(request, userId, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<OperationsRateDto>>.Ok(result, "Bulk facility rates synchronized successfully."));
-    }
-
-    /// <summary>
-    /// Tra cứu danh mục quy tắc phí chuẩn hệ thống (phí vệ sinh, quá hạn, hư hỏng).
-    /// </summary>
-    [HttpGet("pricing/fees")]
-    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsFeeDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetFees(
-        [FromQuery] OperationsFeeQueryParameters query,
-        CancellationToken cancellationToken)
-    {
-        var result = await _operationsService.GetFeesAsync(query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<OperationsFeeDto>>.Ok(result, "Retrieved fee rules successfully."));
-    }
-
-    /// <summary>
-    /// Thiet lap / cap nhat quy tac tinh phi toan he thong hoac theo co so.
-    /// Chi danh rieng cho system_administrator (Manager chi co quyen xem GET).
-    /// </summary>
-    [Authorize(Roles = RoleConstants.SystemAdministrator)]
-    [HttpPut("pricing/fees")]
-    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> UpsertFee(
-        [FromBody] OperationsUpsertFeeRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        if (!isSystemAdmin)
-            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Fail("Chỉ Quản trị viên hệ thống (System Administrator) mới có quyền thiết lập quy tắc tính phí."));
-
-        if (request.FacilityId.HasValue)
-        {
-            await _managerService.ValidateFacilityAccessAsync(request.FacilityId.Value, userId, isSystemAdmin, cancellationToken);
-        }
-
-        var result = await _operationsService.UpsertFeeAsync(request, userId, cancellationToken);
-        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Fee rule saved successfully."));
-    }
-
-    /// <summary>
-    /// Danh sách chương trình khuyến mãi / voucher.
-    /// </summary>
-    [HttpGet("promotions")]
-    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsPromotionDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetPromotions(
-        [FromQuery] OperationsPromotionQueryParameters query,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        var result = await _operationsService.GetPromotionsAsync(query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<OperationsPromotionDto>>.Ok(result, "Retrieved promotions successfully."));
-    }
-
-    /// <summary>
-    /// Tạo mới chiến dịch khuyến mãi / voucher cho cơ sở.
-    /// </summary>
-    [HttpPost("promotions")]
-    [ProducesResponseType(typeof(ApiResponse<OperationsPromotionDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> CreatePromotion(
-        [FromBody] OperationsCreatePromotionRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        if (!isSystemAdmin)
-        {
-            var facilityRules = request.Rules.Where(r => r.RuleType.Equals(PromotionRuleTypeConstants.Facility, StringComparison.OrdinalIgnoreCase)).ToList();
-            foreach (var rule in facilityRules)
-            {
-                if (long.TryParse(rule.RuleValue, out var targetFacilityId))
-                {
-                    await _managerService.ValidateFacilityAccessAsync(targetFacilityId, userId, isSystemAdmin, cancellationToken);
-                }
-            }
-        }
-
-        var result = await _operationsService.CreatePromotionAsync(request, userId, cancellationToken);
-        return Ok(ApiResponse<OperationsPromotionDto>.Ok(result, "Promotion created successfully."));
-    }
-
-    /// <summary>
-    /// Kích hoạt hoặc tạm ngưng chương trình khuyến mãi.
-    /// </summary>
-    [HttpPut("promotions/{id:long}/status")]
-    [ProducesResponseType(typeof(ApiResponse<OperationsPromotionDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> UpdatePromotionStatus(
-        [FromRoute] long id,
-        [FromBody] OperationsUpdatePromotionStatusRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        var result = await _operationsService.UpdatePromotionStatusAsync(id, request, userId, cancellationToken);
-        return Ok(ApiResponse<OperationsPromotionDto>.Ok(result, "Promotion status updated successfully."));
-    }
-
     // ==========================================
     // HELPER
     // ==========================================
 
-    private bool TryGetCurrentUser(out long userId, out bool isSystemAdmin)
+    private bool TryGetCurrentUser(out long userId, out bool isGlobalOperations)
     {
-        isSystemAdmin = User.IsInRole(RoleConstants.SystemAdministrator) ||
-                        User.IsInRole("system_administrator") ||
-                        User.IsInRole("admin") ||
-#pragma warning disable CS0618 // Type or member is obsolete - retained for backward compatibility with legacy tokens
-                        User.IsInRole(RoleConstants.BusinessOperationsManager) ||
-#pragma warning restore CS0618
-                        User.IsInRole("business_operations_manager");
+        isGlobalOperations = User.IsInRole(RoleConstants.BusinessOperationsManager) ||
+                             User.IsInRole("BusinessOperationsManager") ||
+                             User.IsInRole("business_operations_manager");
         userId = 0;
         var claim = User.FindFirstValue(ClaimTypes.NameIdentifier);
         return !string.IsNullOrEmpty(claim) && long.TryParse(claim, out userId);

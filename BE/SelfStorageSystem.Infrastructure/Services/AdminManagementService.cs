@@ -544,8 +544,9 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
             }
         }
 
-        var hasEmployeeRole = requestedRoleCodes.Any(r => AdminConstants.ValidStaffAssignmentRoles.Contains(r));
-        if (hasEmployeeRole && user.EmployeeProfile == null)
+        var hasInternalProfileRole = requestedRoleCodes.Any(r => AdminConstants.ValidInternalRoles.Contains(r));
+        var hasFacilityScopedRole = requestedRoleCodes.Any(r => AdminConstants.ValidStaffAssignmentRoles.Contains(r));
+        if (hasInternalProfileRole && user.EmployeeProfile == null)
         {
             var employeeCode = await GenerateUniqueEmployeeCodeAsync(cancellationToken);
             user.EmployeeProfile = new EmployeeProfile
@@ -572,9 +573,9 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
             };
         }
 
-        if (!hasEmployeeRole && user.EmployeeProfile != null)
+        if (!hasFacilityScopedRole && user.EmployeeProfile != null)
         {
-            // Remove staff assignments if demoted to customer / non-employee
+            // Remove branch staff assignments if user no longer holds a facility-scoped role (Staff / Manager)
             var assignments = await _dbContext.StaffFacilityAssignments
                 .Where(sfa => sfa.EmployeeId == user.EmployeeProfile.UserId)
                 .ToListAsync(cancellationToken);
@@ -584,7 +585,7 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
                 _dbContext.StaffFacilityAssignments.RemoveRange(assignments);
             }
         }
-        else if (hasEmployeeRole && user.EmployeeProfile != null)
+        else if (hasFacilityScopedRole && user.EmployeeProfile != null)
         {
             var isManagerNow = requestedRoleCodes.Contains(RoleConstants.FacilityManager);
             var expectedAssignmentRole = isManagerNow ? StaffAssignmentRoles.FacilityManager : StaffAssignmentRoles.FacilityStaff;
@@ -1357,9 +1358,10 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
         _dbContext.Facilities.Add(facility);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        var facilityActorRole = await ResolveActorRoleAsync(adminUserId, RoleConstants.BusinessOperationsManager, cancellationToken);
         await RecordAuditLogAsync(
             actorUserId: adminUserId,
-            actorRole: RoleConstants.SystemAdministrator,
+            actorRole: facilityActorRole,
             entityType: AuditEntityTypeConstants.Facility,
             entityId: facility.Id.ToString(),
             action: AuditActionConstants.Create,
@@ -1407,9 +1409,10 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        var facilityActorRole = await ResolveActorRoleAsync(adminUserId, RoleConstants.BusinessOperationsManager, cancellationToken);
         await RecordAuditLogAsync(
             actorUserId: adminUserId,
-            actorRole: RoleConstants.SystemAdministrator,
+            actorRole: facilityActorRole,
             entityType: AuditEntityTypeConstants.Facility,
             entityId: facility.Id.ToString(),
             action: AuditActionConstants.Update,
@@ -1452,9 +1455,10 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
             facility.UpdatedAt = DateTimeOffset.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            var facilityActorRole = await ResolveActorRoleAsync(adminUserId, RoleConstants.BusinessOperationsManager, cancellationToken);
             await RecordAuditLogAsync(
                 actorUserId: adminUserId,
-                actorRole: RoleConstants.SystemAdministrator,
+                actorRole: facilityActorRole,
                 entityType: AuditEntityTypeConstants.Facility,
                 entityId: facility.Id.ToString(),
                 action: AuditActionConstants.UpdateStatus,
@@ -1462,11 +1466,23 @@ public async Task<AdminUserDetailDto> CreateInternalUserAsync(
                 newValues: $"{status} (Reason: {request.Reason ?? AdminConstants.DefaultNotApplicable})",
                 cancellationToken: cancellationToken);
 
-            _logger.LogInformation("Admin {AdminId} changed facility {FacilityId} status from {Old} to {New}.",
+            _logger.LogInformation("Operator {ActorId} changed facility {FacilityId} status from {Old} to {New}.",
                 adminUserId, facility.Id, oldStatus, status);
         }
 
         return await GetFacilityDetailAsync(facility.Id, cancellationToken);
+    }
+
+    private async Task<string> ResolveActorRoleAsync(long userId, string fallbackRole, CancellationToken ct)
+    {
+        var roleCode = await (
+            from ur in _dbContext.UserRoles.AsNoTracking()
+            join r in _dbContext.Roles.AsNoTracking() on ur.RoleId equals r.Id
+            where ur.UserId == userId
+            select r.Code
+        ).FirstOrDefaultAsync(ct);
+
+        return string.IsNullOrWhiteSpace(roleCode) ? fallbackRole : roleCode;
     }
 
     private async Task EnsureFacilityCanBeDeactivatedAsync(long facilityId, CancellationToken cancellationToken)
