@@ -649,28 +649,25 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-
+        await DispatchManagerUserNotificationOrFallbackAsync(
+            request.EmployeeId,
+            NotificationTemplateCodes.SupportTicketAssignedStaff,
+            _notificationSettings.NotifyOnSupportTicketEvents,
+            new Dictionary<string, string?>
+            {
+                ["TicketNo"] = ticket.TicketNo,
+                ["Subject"] = ticket.Subject
+            },
+            new { ticketId = ticket.Id, ticketNo = ticket.TicketNo, facilityId = ticket.FacilityId },
+            $"ticket-assign-{ticket.Id}-{request.EmployeeId}",
+            "Phân công sự cố mới",
+            $"Bạn vừa được Quản lý phân công xử lý Ticket #{ticket.TicketNo}: {ticket.Subject}",
+            cancellationToken);
 
         if (_realtimeNotifier != null)
-
         {
-
             try
-
             {
-
-                await _realtimeNotifier.SendNotificationToUserAsync(
-
-                    request.EmployeeId,
-
-                    "Phân công sự cố mới",
-
-                    $"Bạn vừa được Quản lý phân công xử lý Ticket #{ticket.TicketNo}: {ticket.Subject}",
-
-                    new { ticketId = ticket.Id, ticketNo = ticket.TicketNo, facilityId = ticket.FacilityId }
-
-                );
-
                 await _realtimeNotifier.SendTicketUpdateAsync(ticket.FacilityId, new
 
                 {
@@ -1005,7 +1002,24 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-
+        if (ticket.CustomerId > 0)
+        {
+            await DispatchManagerUserNotificationOrFallbackAsync(
+                ticket.CustomerId,
+                NotificationTemplateCodes.SupportTicketResolvedCustomer,
+                _notificationSettings.NotifyOnSupportTicketEvents,
+                new Dictionary<string, string?>
+                {
+                    ["TicketNo"] = ticket.TicketNo,
+                    ["Subject"] = ticket.Subject,
+                    ["Resolution"] = ticket.Resolution ?? _notificationSettings.DefaultTicketResolvedNote
+                },
+                new { ticketId = ticket.Id, ticketNo = ticket.TicketNo, status = ticket.Status },
+                $"ticket-closed-{ticket.Id}",
+                $"Ticket #{ticket.TicketNo} đã đóng",
+                ticket.Resolution ?? _notificationSettings.DefaultTicketResolvedNote,
+                cancellationToken);
+        }
 
         // Retrieve latest assigned employee if available
 
@@ -1417,7 +1431,25 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-
+        var assignedEmpUserId = request.EmployeeId;
+        if (assignedEmpUserId > 0)
+        {
+            await DispatchManagerUserNotificationOrFallbackAsync(
+                assignedEmpUserId,
+                NotificationTemplateCodes.MoveOutInspectionAssignedStaff,
+                _notificationSettings.NotifyOnInspectionAndAccessEvents,
+                new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["UnitCode"] = activeUnit?.UnitCode ?? string.Empty,
+                    ["FacilityName"] = agreement.Facility.Name
+                },
+                new { inspectionId = inspection.Id, agreementId = agreement.Id, agreementNo = agreement.AgreementNo, storageUnitId = activeUnit?.Id },
+                $"moveout-assign-{inspection.Id}-{assignedEmpUserId}",
+                $"Phân công nghiệm thu trả kho HĐ #{agreement.AgreementNo}",
+                $"Bạn được phân công nghiệm thu trả kho hợp đồng #{agreement.AgreementNo}.",
+                cancellationToken);
+        }
 
         var employee = await _dbContext.EmployeeProfiles.FindAsync(new object[] { request.EmployeeId }, cancellationToken);
 
@@ -1943,31 +1975,21 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-        // Notify Customer
+        var customerUserId = refund.Agreement.Customer?.UserId ?? refund.Agreement.CustomerId;
+        var (bankName, accNumber, _, _) = ExtractBankInfo(refund.Reason);
+        var bankTarget = !string.IsNullOrEmpty(accNumber)
+            ? $"{bankName} ({accNumber})"
+            : _notificationSettings.DefaultBankTargetLabel;
 
-        var customerUserId = refund.Agreement.Customer?.UserId;
-
-        if (customerUserId.HasValue)
-
+        if (_notificationService == null && customerUserId > 0)
         {
-
-            var (bankName, accNumber, _, _) = ExtractBankInfo(refund.Reason);
-
-            var bankTarget = !string.IsNullOrEmpty(accNumber) ? $"{bankName} ({accNumber})" : "tài khoản ngân hàng của bạn";
-
             _dbContext.Notifications.Add(new Notification
-
             {
-
-                UserId = customerUserId.Value,
-
+                UserId = customerUserId,
                 Channel = "in_app",
-
-                TemplateCode = "REFUND_PAYOUT_COMPLETED",
-
+                TemplateCode = NotificationTemplateCodes.RefundPayoutCompleted,
                 Subject = $"[Hoàn cọc thành công #{refund.Id}] HĐ #{refund.Agreement.AgreementNo}",
                 DeduplicationKey = $"refund-payout-{refund.Id}-{now.ToUnixTimeSeconds()}",
-
                 Payload = System.Text.Json.JsonSerializer.Serialize(new
                 {
                     refundId = refund.Id,
@@ -1985,6 +2007,34 @@ public partial class FacilityManagerService : IFacilityManagerService
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (_notificationService != null && customerUserId > 0 && _notificationSettings.NotifyOnRefundEvents)
+        {
+            await _notificationService.DispatchToUsersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.RefundPayoutCompleted,
+                    Tokens: new Dictionary<string, string?>
+                    {
+                        ["RefundId"] = refund.Id.ToString(),
+                        ["AgreementNo"] = refund.Agreement.AgreementNo,
+                        ["FacilityName"] = refund.Agreement.Facility?.Name ?? string.Empty,
+                        ["Amount"] = _notificationSettings.FormatCurrency(refund.Amount),
+                        ["BankTarget"] = bankTarget,
+                        ["TransactionReference"] = txRef ?? string.Empty
+                    },
+                    Data: new
+                    {
+                        refundId = refund.Id,
+                        agreementId = refund.AgreementId,
+                        agreementNo = refund.Agreement.AgreementNo,
+                        amount = refund.Amount,
+                        transactionReference = txRef,
+                        payoutMethod = "bank_transfer"
+                    },
+                    DeduplicationKeyPrefix: $"refund-payout-{refund.Id}"),
+                [customerUserId],
+                cancellationToken);
+        }
 
         return new ManagerProcessRefundPayoutResultDto
         {

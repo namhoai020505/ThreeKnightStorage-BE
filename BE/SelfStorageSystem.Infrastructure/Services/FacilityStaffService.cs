@@ -22,19 +22,54 @@ public partial class FacilityStaffService : IFacilityStaffService
     private readonly IRealtimeNotifier? _realtimeNotifier;
     private readonly IQrTokenService? _qrTokenService;
     private readonly IEmailService? _emailService;
+    private readonly INotificationService? _notificationService;
+    private readonly NotificationSettings _notificationSettings;
 
     public FacilityStaffService(
         SelfStorageDbContext dbContext,
         IOptions<PaymentSettings>? paymentOptions = null,
         IRealtimeNotifier? realtimeNotifier = null,
         IQrTokenService? qrTokenService = null,
-        IEmailService? emailService = null)
+        IEmailService? emailService = null,
+        INotificationService? notificationService = null,
+        IOptions<NotificationSettings>? notificationOptions = null)
     {
         _dbContext = dbContext;
         _paymentSettings = paymentOptions?.Value ?? new PaymentSettings();
         _realtimeNotifier = realtimeNotifier;
         _qrTokenService = qrTokenService;
         _emailService = emailService;
+        _notificationService = notificationService;
+        _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+    }
+
+    private async Task DispatchStaffUserNotificationOrFallbackAsync(
+        long userId,
+        string templateCode,
+        bool settingEnabled,
+        IReadOnlyDictionary<string, string?> tokens,
+        object? data,
+        string deduplicationKeyPrefix,
+        string fallbackSubject,
+        string fallbackBody,
+        CancellationToken ct)
+    {
+        if (userId <= 0) return;
+
+        if (_notificationService != null)
+        {
+            if (!settingEnabled) return;
+            await _notificationService.DispatchToUsersAsync(
+                new NotificationDispatchRequest(templateCode, tokens, data, deduplicationKeyPrefix),
+                [userId],
+                ct);
+            return;
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendNotificationToUserAsync(userId, fallbackSubject, fallbackBody, data);
+        }
     }
 
     // ==========================================

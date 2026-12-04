@@ -616,6 +616,23 @@ public partial class FacilityManagerService : IFacilityManagerService
             await _dbContext.SaveChangesAsync(cancellationToken);
             if (transaction != null) await transaction.CommitAsync(cancellationToken);
 
+            await DispatchManagerUserNotificationOrFallbackAsync(
+                agreement.CustomerId,
+                NotificationTemplateCodes.UnitReassignedCustomer,
+                _notificationSettings.NotifyOnUnitReassignment,
+                new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["OldUnitCode"] = oldUnit.UnitCode,
+                    ["NewUnitCode"] = newUnit.UnitCode,
+                    ["Reason"] = string.IsNullOrWhiteSpace(request.Reason) ? string.Empty : request.Reason.Trim()
+                },
+                new { agreementId = agreement.Id, agreementNo = agreement.AgreementNo, oldUnitId = oldUnit.Id, newUnitId = newUnit.Id, newUnitCode = newUnit.UnitCode },
+                $"unit-reassign-{agreement.Id}-{newUnit.Id}",
+                $"Đổi ô kho mới HĐ #{agreement.AgreementNo}",
+                $"Hợp đồng #{agreement.AgreementNo} đã được chuyển từ ô {oldUnit.UnitCode} sang ô {newUnit.UnitCode}.",
+                cancellationToken);
+
             _logger.LogInformation("Manager {UserId} reassigned agreement #{AgreementNo} from unit {OldUnit} to unit {NewUnit}. Reason: {Reason}",
                 currentUserId, agreement.AgreementNo, oldUnit.UnitCode, newUnit.UnitCode, request.Reason);
 

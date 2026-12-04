@@ -29,6 +29,8 @@ public partial class Notification
 
     public string? DeduplicationKey { get; set; }
 
+    public DateTimeOffset? ReadAt { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public virtual User User { get; set; } = null!;

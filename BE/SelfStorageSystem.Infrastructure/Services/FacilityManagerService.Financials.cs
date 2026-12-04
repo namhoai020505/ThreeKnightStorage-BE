@@ -282,12 +282,18 @@ public partial class FacilityManagerService : IFacilityManagerService
 
             generatedInvoiceId = invoice.Id;
 
-            if (_realtimeNotifier != null && proposal.Ticket.CustomerId > 0)
+            if (proposal.Ticket.CustomerId > 0)
             {
-                await _realtimeNotifier.SendNotificationToUserAsync(
+                await DispatchManagerUserNotificationOrFallbackAsync(
                     proposal.Ticket.CustomerId,
-                    $"Hóa đơn phụ phí mới #{generatedInvoiceNo} ({proposal.Amount:N0} đ)",
-                    $"Quản lý cơ sở đã duyệt đề xuất phụ phí cho sự cố #{proposal.Ticket.TicketNo}. Vui lòng kiểm tra và thanh toán.",
+                    NotificationTemplateCodes.TicketChargeInvoiceCreated,
+                    _notificationSettings.NotifyOnSupportTicketEvents,
+                    new Dictionary<string, string?>
+                    {
+                        ["InvoiceNo"] = generatedInvoiceNo,
+                        ["TicketNo"] = proposal.Ticket.TicketNo,
+                        ["Amount"] = _notificationSettings.FormatCurrency(proposal.Amount)
+                    },
                     new
                     {
                         type = "ticket_charge_invoice",
@@ -295,7 +301,11 @@ public partial class FacilityManagerService : IFacilityManagerService
                         invoiceId = invoice.Id,
                         invoiceNo = generatedInvoiceNo,
                         amount = proposal.Amount
-                    });
+                    },
+                    $"ticket-charge-inv-{invoice.Id}",
+                    $"Hóa đơn phụ phí mới #{generatedInvoiceNo} ({proposal.Amount:N0} đ)",
+                    $"Quản lý cơ sở đã duyệt đề xuất phụ phí cho sự cố #{proposal.Ticket.TicketNo}. Vui lòng kiểm tra và thanh toán.",
+                    cancellationToken);
             }
 
         }
@@ -642,7 +652,33 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        var refundCustomerId = refund.Agreement?.CustomerId ?? refund.Payment?.CustomerId ?? 0;
+        if (refundCustomerId > 0)
+        {
+            var refundAgreementNo = refund.Agreement?.AgreementNo
+                ?? refund.Payment?.TargetInvoice?.Agreement?.AgreementNo
+                ?? $"#{refund.Id}";
+            var decisionLabel = decision == ApprovalDecisionConstants.Approved
+                ? _notificationSettings.RefundApprovedDecisionLabel
+                : _notificationSettings.RefundRejectedDecisionLabel;
 
+            await DispatchManagerUserNotificationOrFallbackAsync(
+                refundCustomerId,
+                NotificationTemplateCodes.RefundDecidedCustomer,
+                _notificationSettings.NotifyOnRefundEvents,
+                new Dictionary<string, string?>
+                {
+                    ["RefundId"] = refund.Id.ToString(),
+                    ["AgreementNo"] = refundAgreementNo,
+                    ["DecisionLabel"] = decisionLabel,
+                    ["ApprovedAmount"] = _notificationSettings.FormatCurrency(approvedAmount)
+                },
+                new { refundId = refund.Id, decision, approvedAmount, agreementId = refund.AgreementId },
+                $"refund-decided-{refund.Id}",
+                $"Kết quả duyệt hoàn tiền #{refund.Id}",
+                $"Yêu cầu hoàn tiền #{refund.Id} cho HĐ #{refundAgreementNo} {decisionLabel} ({approvedAmount:N0} đ).",
+                cancellationToken);
+        }
 
         return new ManagerRefundDecisionDto
 

@@ -23,6 +23,9 @@ public sealed class NotificationConfiguration : IEntityTypeConfiguration<Notific
             .HasFilter("([deduplication_key] IS NOT NULL)");
         entity.HasIndex(e => new { e.ScheduledAt, e.Id }, "notifications_delivery_queue_idx").HasFilter("([status] IN ('pending', 'failed'))");
         entity.HasIndex(e => new { e.UserId, e.CreatedAt }, "notifications_user_created_idx").IsDescending(false, true);
+        entity.HasIndex(e => new { e.UserId, e.CreatedAt }, "notifications_user_unread_idx")
+            .IsDescending(false, true)
+            .HasFilter("([read_at] IS NULL)");
 
         entity.Property(e => e.Id).HasColumnName("id");
         entity.Property(e => e.Attempts).HasColumnName("attempts");
@@ -31,6 +34,7 @@ public sealed class NotificationConfiguration : IEntityTypeConfiguration<Notific
         entity.Property(e => e.DeduplicationKey).HasMaxLength(255).HasColumnName("deduplication_key");
         entity.Property(e => e.LastError).HasMaxLength(255).HasColumnName("last_error");
         entity.Property(e => e.Payload).HasDefaultValue("{}").HasColumnName("payload");
+        entity.Property(e => e.ReadAt).HasColumnName("read_at");
         entity.Property(e => e.ScheduledAt).HasDefaultValueSql("(sysutcdatetime())").HasColumnName("scheduled_at");
         entity.Property(e => e.SentAt).HasColumnName("sent_at");
         entity.Property(e => e.Status).HasMaxLength(255).HasDefaultValue("pending").HasColumnName("status");

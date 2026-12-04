@@ -43,6 +43,7 @@ public static class DependencyInjection
         services.Configure<PaymentSettings>(configuration.GetSection(PaymentSettings.SectionName));
         services.Configure<RentalSettings>(configuration.GetSection(RentalSettings.SectionName));
         services.Configure<MediaSettings>(configuration.GetSection(MediaSettings.SectionName));
+        services.Configure<NotificationSettings>(configuration.GetSection(NotificationSettings.SectionName));
 
         var pinProtectionKey = configuration["PIN_PROTECTION_KEY"] ?? configuration["SecuritySettings:PinProtectionKey"];
         PinProtectionHelper.Initialize(pinProtectionKey);
@@ -71,6 +72,7 @@ public static class DependencyInjection
         services.AddScoped<IAdminManagementService, AdminManagementService>();
         services.AddScoped<IFacilityManagerService, FacilityManagerService>();
         services.AddScoped<IBusinessOperationsService, BusinessOperationsService>();
+        services.AddScoped<INotificationService, NotificationService>();
         services.AddScoped<ICapabilitiesService, CapabilitiesService>();
 
         // 4.1. Background Hosted Workers

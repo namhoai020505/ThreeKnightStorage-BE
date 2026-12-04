@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SelfStorageSystem.Application.Interfaces;
+using SelfStorageSystem.Application.Settings;
 using SelfStorageSystem.Contracts.Customer.SupportTickets;
 using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Domain.Entities;
@@ -12,10 +14,17 @@ namespace SelfStorageSystem.Infrastructure.Services;
 public class CustomerSupportTicketService : ICustomerSupportTicketService
 {
     private readonly SelfStorageDbContext _dbContext;
+    private readonly INotificationService? _notificationService;
+    private readonly NotificationSettings _notificationSettings;
 
-    public CustomerSupportTicketService(SelfStorageDbContext dbContext)
+    public CustomerSupportTicketService(
+        SelfStorageDbContext dbContext,
+        INotificationService? notificationService = null,
+        IOptions<NotificationSettings>? notificationOptions = null)
     {
         _dbContext = dbContext;
+        _notificationService = notificationService;
+        _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
     }
 
     public async Task<SupportTicketSummaryDto> CreateTicketAsync(long customerId, CreateSupportTicketRequest request, CancellationToken cancellationToken = default)
@@ -109,13 +118,46 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
         _dbContext.SupportTickets.Add(ticket);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var facilityName = await _dbContext.Facilities.Where(f => f.Id == ticket.FacilityId).Select(f => f.Code).FirstOrDefaultAsync(cancellationToken);
+        var facility = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == ticket.FacilityId)
+            .Select(f => new { f.Code, f.Name })
+            .FirstOrDefaultAsync(cancellationToken);
+        var facilityCode = facility?.Code;
+        var facilityName = facility?.Name ?? facilityCode ?? TicketConstants.DefaultFacilityName;
+
+        if (_notificationService != null && _notificationSettings.NotifyOnSupportTicketEvents)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.SupportTicketCreatedFacility,
+                    Tokens: new Dictionary<string, string?>
+                    {
+                        ["TicketNo"] = ticket.TicketNo,
+                        ["Category"] = ticket.Category,
+                        ["Priority"] = ticket.Priority,
+                        ["Subject"] = ticket.Subject,
+                        ["FacilityName"] = facilityName
+                    },
+                    Data: new
+                    {
+                        ticketId = ticket.Id,
+                        ticketNo = ticket.TicketNo,
+                        facilityId = ticket.FacilityId,
+                        category = ticket.Category,
+                        priority = ticket.Priority
+                    },
+                    DeduplicationKeyPrefix: $"ticket-created-{ticket.Id}"),
+                ticket.FacilityId,
+                _notificationSettings.FacilityOperationsRoles,
+                cancellationToken);
+        }
 
         return new SupportTicketSummaryDto(
             Id: ticket.Id,
             TicketNo: ticket.TicketNo,
             FacilityId: ticket.FacilityId,
-            FacilityName: facilityName ?? TicketConstants.DefaultFacilityName,
+            FacilityName: facilityCode ?? TicketConstants.DefaultFacilityName,
             Category: ticket.Category,
             Priority: ticket.Priority,
             Subject: ticket.Subject,

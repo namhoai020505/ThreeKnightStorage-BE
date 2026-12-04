@@ -74,6 +74,10 @@ public partial class CustomerRentalService : ICustomerRentalService
 
     private readonly IRealtimeNotifier? _realtimeNotifier;
 
+    private readonly INotificationService? _notificationService;
+
+    private readonly NotificationSettings _notificationSettings;
+
 
 
     public CustomerRentalService(
@@ -94,7 +98,11 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         IPricingEngine? pricingEngine = null,
 
-        IRealtimeNotifier? realtimeNotifier = null)
+        IRealtimeNotifier? realtimeNotifier = null,
+
+        INotificationService? notificationService = null,
+
+        IOptions<NotificationSettings>? notificationOptions = null)
 
     {
 
@@ -115,6 +123,10 @@ public partial class CustomerRentalService : ICustomerRentalService
         _pricingEngine = pricingEngine;
 
         _realtimeNotifier = realtimeNotifier;
+
+        _notificationService = notificationService;
+
+        _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
 
     }
 
@@ -1328,6 +1340,8 @@ public partial class CustomerRentalService : ICustomerRentalService
                 agreement.FacilityId,
                 TimeSpan.FromDays(14));
 
+            await NotifyMoveOutRequestedAsync(agreement, moveOut, cancellationToken);
+
             return new MoveOutResponseDto(
                 Id: moveOut.Id,
                 AgreementId: moveOut.AgreementId,
@@ -1997,6 +2011,15 @@ public partial class CustomerRentalService : ICustomerRentalService
                 await transaction.CommitAsync(cancellationToken);
             }
 
+            await NotifyTransferRequestedAsync(
+                agreement,
+                fromUnit,
+                targetFacility,
+                targetType,
+                transfer,
+                isCrossFacility,
+                cancellationToken);
+
             return new UnitTransferRequestDto(
                 Id: transfer.Id,
                 AgreementId: transfer.AgreementId,
@@ -2228,10 +2251,13 @@ public partial class CustomerRentalService : ICustomerRentalService
             throw AppException.FromError(RentalErrors.TransferRequestNotFound);
         }
 
-        if (!transfer.CustomerAcceptedAt.HasValue)
+        var wasAccepted = transfer.CustomerAcceptedAt.HasValue;
+        if (!wasAccepted)
         {
             transfer.CustomerAcceptedAt = DateTimeOffset.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await NotifyTransferFeesAcceptedAsync(transfer, cancellationToken);
         }
 
         var period = $"{TransferConstants.BillingPeriodPrefix}{transfer.Id}";
@@ -2495,6 +2521,7 @@ public partial class CustomerRentalService : ICustomerRentalService
     {
         var transfer = await _dbContext.UnitTransferRequests
             .Include(t => t.Agreement)
+            .Include(t => t.FromUnit)
             .Include(t => t.ToUnit)
             .FirstOrDefaultAsync(t => t.Id == transferRequestId, cancellationToken);
 
@@ -2550,7 +2577,229 @@ public partial class CustomerRentalService : ICustomerRentalService
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await NotifyTransferCancelledAsync(transfer, cancellationToken);
         return true;
+    }
+
+    private async Task NotifyTransferRequestedAsync(
+        RentalAgreement agreement,
+        StorageUnit fromUnit,
+        Facility targetFacility,
+        UnitType targetType,
+        UnitTransferRequest transfer,
+        bool isCrossFacility,
+        CancellationToken ct)
+    {
+        var sourceFacilityId = fromUnit.FacilityId > 0 ? fromUnit.FacilityId : agreement.FacilityId;
+        var fromFacilityName = await _dbContext.Facilities.AsNoTracking()
+            .Where(f => f.Id == sourceFacilityId)
+            .Select(f => f.Name)
+            .FirstOrDefaultAsync(ct) ?? sourceFacilityId.ToString();
+
+        var customerName = await _dbContext.CustomerProfiles.AsNoTracking()
+            .Where(c => c.UserId == agreement.CustomerId)
+            .Select(c => c.FullName)
+            .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+        var dateFmt = _notificationSettings.DateFormat;
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transfer.Id.ToString(),
+            ["AgreementNo"] = agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["FromUnitCode"] = fromUnit.UnitCode,
+            ["FromFacilityName"] = fromFacilityName,
+            ["TargetFacilityName"] = targetFacility.Name,
+            ["TargetUnitTypeName"] = targetType.Name,
+            ["MoveOutDate"] = transfer.MoveOutDate.ToString(dateFmt),
+            ["MoveInDate"] = transfer.MoveInDate.ToString(dateFmt)
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transfer.Id,
+            agreementId = agreement.Id,
+            agreementNo = agreement.AgreementNo,
+            fromFacilityId = sourceFacilityId,
+            fromFacilityName,
+            requestedFacilityId = transfer.RequestedFacilityId,
+            targetFacilityName = targetFacility.Name,
+            targetUnitTypeName = targetType.Name,
+            moveOutDate = transfer.MoveOutDate,
+            moveInDate = transfer.MoveInDate,
+            status = transfer.Status,
+            isCrossFacility
+        };
+
+        if (_notificationService != null && _notificationSettings.NotifySourceFacilityOnTransfer)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.OutgoingTransferApprovalNeeded,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-out-req-{transfer.Id}"),
+                sourceFacilityId,
+                _notificationSettings.SourceFacilityTransferApprovalRoles,
+                ct);
+        }
+
+        if (isCrossFacility)
+        {
+            if (_notificationService != null && _notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+            {
+                await _notificationService.DispatchToFacilityRolesAsync(
+                    new NotificationDispatchRequest(
+                        TemplateCode: NotificationTemplateCodes.IncomingCrossFacilityTransferRequested,
+                        Tokens: tokens,
+                        Data: payloadData,
+                        DeduplicationKeyPrefix: $"xfer-in-req-{transfer.Id}"),
+                    transfer.RequestedFacilityId,
+                    _notificationSettings.DestinationFacilityTransferRoles,
+                    ct);
+            }
+
+            if (_realtimeNotifier != null)
+            {
+                await _realtimeNotifier.SendTransferRequestUpdateAsync(transfer.RequestedFacilityId, payloadData);
+            }
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(sourceFacilityId, payloadData);
+        }
+    }
+
+    private async Task NotifyTransferFeesAcceptedAsync(UnitTransferRequest transfer, CancellationToken ct)
+    {
+        if (transfer.Agreement == null || transfer.FromUnit == null) return;
+        var sourceFacilityId = transfer.FromUnit.FacilityId;
+        var customerName = await _dbContext.CustomerProfiles.AsNoTracking()
+            .Where(c => c.UserId == transfer.Agreement.CustomerId)
+            .Select(c => c.FullName)
+            .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transfer.Id.ToString(),
+            ["AgreementNo"] = transfer.Agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["TotalAmount"] = $"{transfer.TotalPaidAmount:N0}{_notificationSettings.CurrencySuffix}"
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transfer.Id,
+            agreementId = transfer.AgreementId,
+            agreementNo = transfer.Agreement.AgreementNo,
+            totalAmount = transfer.TotalPaidAmount,
+            customerAcceptedAt = transfer.CustomerAcceptedAt,
+            status = transfer.Status
+        };
+
+        if (_notificationService != null && _notificationSettings.NotifySourceFacilityOnTransfer)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.TransferFeesAcceptedSource,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-acc-src-{transfer.Id}"),
+                sourceFacilityId,
+                _notificationSettings.SourceFacilityTransferApprovalRoles,
+                ct);
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(sourceFacilityId, payloadData);
+        }
+    }
+
+    private async Task NotifyTransferCancelledAsync(UnitTransferRequest transfer, CancellationToken ct)
+    {
+        if (transfer.Agreement == null) return;
+        var sourceFacilityId = transfer.FromUnit?.FacilityId ?? transfer.Agreement.FacilityId;
+        var isCrossFacility = transfer.RequestedFacilityId > 0 && transfer.RequestedFacilityId != sourceFacilityId;
+        if (!isCrossFacility) return;
+
+        var targetFacilityName = await _dbContext.Facilities.AsNoTracking()
+            .Where(f => f.Id == transfer.RequestedFacilityId)
+            .Select(f => f.Name)
+            .FirstOrDefaultAsync(ct) ?? transfer.RequestedFacilityId.ToString();
+
+        var customerName = await _dbContext.CustomerProfiles.AsNoTracking()
+            .Where(c => c.UserId == transfer.Agreement.CustomerId)
+            .Select(c => c.FullName)
+            .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transfer.Id.ToString(),
+            ["AgreementNo"] = transfer.Agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["TargetFacilityName"] = targetFacilityName
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transfer.Id,
+            agreementId = transfer.AgreementId,
+            agreementNo = transfer.Agreement.AgreementNo,
+            requestedFacilityId = transfer.RequestedFacilityId,
+            status = transfer.Status
+        };
+
+        if (_notificationService != null && _notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.IncomingCrossFacilityTransferCancelled,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-in-cancel-{transfer.Id}"),
+                transfer.RequestedFacilityId,
+                _notificationSettings.DestinationFacilityTransferRoles,
+                ct);
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(transfer.RequestedFacilityId, payloadData);
+        }
+    }
+
+    private async Task NotifyMoveOutRequestedAsync(RentalAgreement agreement, MoveOutRequest moveOut, CancellationToken ct)
+    {
+        if (_notificationService == null || !_notificationSettings.NotifyFacilityOnMoveOutRequest) return;
+
+        var customerName = await _dbContext.CustomerProfiles.AsNoTracking()
+            .Where(c => c.UserId == agreement.CustomerId)
+            .Select(c => c.FullName)
+            .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+        await _notificationService.DispatchToFacilityRolesAsync(
+            new NotificationDispatchRequest(
+                TemplateCode: NotificationTemplateCodes.MoveOutRequestedFacility,
+                Tokens: new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["CustomerName"] = customerName,
+                    ["RequestedMoveOutDate"] = _notificationSettings.FormatDate(moveOut.RequestedMoveOutDate)
+                },
+                Data: new
+                {
+                    moveOutRequestId = moveOut.Id,
+                    agreementId = agreement.Id,
+                    agreementNo = agreement.AgreementNo,
+                    facilityId = agreement.FacilityId,
+                    requestedMoveOutDate = moveOut.RequestedMoveOutDate
+                },
+                DeduplicationKeyPrefix: $"moveout-req-{moveOut.Id}"),
+            agreement.FacilityId,
+            _notificationSettings.FacilityOperationsRoles,
+            ct);
     }
 
     public async Task<bool> CancelRenewalAsync(

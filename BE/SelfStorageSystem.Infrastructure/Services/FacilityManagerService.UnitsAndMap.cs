@@ -1242,6 +1242,8 @@ public partial class FacilityManagerService : IFacilityManagerService
                 await _dbContext.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
 
+                await NotifyTransferApprovedAsync(transferReq, targetUnit, isPaymentSettled: false, cancellationToken);
+
                 return new ManagerTransferRequestDto
                 {
                     Id = transferReq.Id,
@@ -1524,6 +1526,8 @@ public partial class FacilityManagerService : IFacilityManagerService
             await transaction.CommitAsync(cancellationToken);
 
             transferReq.ToUnit = targetUnit;
+
+            await NotifyTransferApprovedAsync(transferReq, targetUnit, isPaymentSettled: true, cancellationToken);
         }
         else
         {
@@ -1601,6 +1605,8 @@ public partial class FacilityManagerService : IFacilityManagerService
             transferReq.Reason = rejectedReason.Length <= 255 ? rejectedReason : rejectedReason[..255];
 
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await NotifyTransferRejectedAsync(transferReq, expectedFacilityId, request.ReviewNotes, cancellationToken);
         }
 
         return new ManagerTransferRequestDto
@@ -1640,6 +1646,168 @@ public partial class FacilityManagerService : IFacilityManagerService
             ReviewedAt = transferReq.ReviewedAt,
             CreatedAt = transferReq.CreatedAt
         };
+    }
+
+    private async Task NotifyTransferApprovedAsync(
+        UnitTransferRequest transferReq,
+        StorageUnit targetUnit,
+        bool isPaymentSettled,
+        CancellationToken ct)
+    {
+        var sourceFacilityId = transferReq.FromUnit.FacilityId;
+        var targetFacilityId = targetUnit.FacilityId;
+        var isCrossFacility = targetFacilityId != sourceFacilityId;
+        var facilityNames = await _dbContext.Facilities.AsNoTracking()
+            .Where(f => f.Id == sourceFacilityId || f.Id == targetFacilityId)
+            .ToDictionaryAsync(f => f.Id, f => f.Name, ct);
+
+        var fromFacilityName = facilityNames.GetValueOrDefault(sourceFacilityId, sourceFacilityId.ToString());
+        var targetFacilityName = facilityNames.GetValueOrDefault(targetFacilityId, targetFacilityId.ToString());
+        var customerName = transferReq.Agreement.Customer?.FullName ?? StaffConstants.DefaultCustomerName;
+        var moveInStr = transferReq.MoveInDate.ToString(_notificationSettings.DateFormat);
+
+        var paymentInstructionTemplate = isPaymentSettled
+            ? _notificationSettings.PaymentSettledInstructionTemplate
+            : _notificationSettings.PaymentPendingInstructionTemplate;
+        var paymentInstruction = paymentInstructionTemplate
+            .Replace("{TargetUnitCode}", targetUnit.UnitCode, StringComparison.OrdinalIgnoreCase)
+            .Replace("{MoveInDate}", moveInStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{TotalAmount}", $"{transferReq.TotalPaidAmount:N0}{_notificationSettings.CurrencySuffix}", StringComparison.OrdinalIgnoreCase);
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transferReq.Id.ToString(),
+            ["AgreementNo"] = transferReq.Agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["FromFacilityName"] = fromFacilityName,
+            ["TargetFacilityName"] = targetFacilityName,
+            ["TargetUnitCode"] = targetUnit.UnitCode,
+            ["MoveInDate"] = moveInStr,
+            ["PaymentInstruction"] = paymentInstruction
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transferReq.Id,
+            agreementId = transferReq.AgreementId,
+            agreementNo = transferReq.Agreement.AgreementNo,
+            fromFacilityId = sourceFacilityId,
+            targetFacilityId,
+            targetUnitId = targetUnit.Id,
+            targetUnitCode = targetUnit.UnitCode,
+            moveInDate = transferReq.MoveInDate,
+            status = transferReq.Status,
+            isPaymentSettled,
+            isCrossFacility
+        };
+
+        if (_notificationService != null)
+        {
+            await _notificationService.DispatchToUsersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.TransferApprovedCustomer,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-app-cust-{transferReq.Id}"),
+                [transferReq.Agreement.CustomerId],
+                ct);
+
+            if (isCrossFacility && _notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+            {
+                var destTemplate = isPaymentSettled
+                    ? NotificationTemplateCodes.IncomingCrossFacilityTransferCompleted
+                    : NotificationTemplateCodes.IncomingCrossFacilityTransferApproved;
+
+                await _notificationService.DispatchToFacilityRolesAsync(
+                    new NotificationDispatchRequest(
+                        TemplateCode: destTemplate,
+                        Tokens: tokens,
+                        Data: payloadData,
+                        DeduplicationKeyPrefix: $"xfer-in-app-{transferReq.Id}-{(isPaymentSettled ? "done" : "hold")}"),
+                    targetFacilityId,
+                    _notificationSettings.DestinationFacilityTransferRoles,
+                    ct);
+            }
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(sourceFacilityId, payloadData);
+            if (isCrossFacility)
+                await _realtimeNotifier.SendTransferRequestUpdateAsync(targetFacilityId, payloadData);
+        }
+    }
+
+    private async Task NotifyTransferRejectedAsync(
+        UnitTransferRequest transferReq,
+        long targetFacilityId,
+        string? reviewNotes,
+        CancellationToken ct)
+    {
+        var sourceFacilityId = transferReq.FromUnit.FacilityId;
+        var isCrossFacility = targetFacilityId != sourceFacilityId;
+        var targetFacilityName = await _dbContext.Facilities.AsNoTracking()
+            .Where(f => f.Id == targetFacilityId)
+            .Select(f => f.Name)
+            .FirstOrDefaultAsync(ct) ?? targetFacilityId.ToString();
+
+        var reason = string.IsNullOrWhiteSpace(reviewNotes)
+            ? _notificationSettings.DefaultTransferRejectionReason
+            : reviewNotes.Trim();
+        var customerName = transferReq.Agreement.Customer?.FullName ?? StaffConstants.DefaultCustomerName;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transferReq.Id.ToString(),
+            ["AgreementNo"] = transferReq.Agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["TargetFacilityName"] = targetFacilityName,
+            ["Reason"] = reason
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transferReq.Id,
+            agreementId = transferReq.AgreementId,
+            agreementNo = transferReq.Agreement.AgreementNo,
+            fromFacilityId = sourceFacilityId,
+            targetFacilityId,
+            status = transferReq.Status,
+            reason,
+            isCrossFacility
+        };
+
+        if (_notificationService != null)
+        {
+            await _notificationService.DispatchToUsersAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.TransferRejectedCustomer,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-rej-cust-{transferReq.Id}"),
+                [transferReq.Agreement.CustomerId],
+                ct);
+
+            if (isCrossFacility && _notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+            {
+                await _notificationService.DispatchToFacilityRolesAsync(
+                    new NotificationDispatchRequest(
+                        TemplateCode: NotificationTemplateCodes.IncomingCrossFacilityTransferRejected,
+                        Tokens: tokens,
+                        Data: payloadData,
+                        DeduplicationKeyPrefix: $"xfer-in-rej-{transferReq.Id}"),
+                    targetFacilityId,
+                    _notificationSettings.DestinationFacilityTransferRoles,
+                    ct);
+            }
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(sourceFacilityId, payloadData);
+            if (isCrossFacility)
+                await _realtimeNotifier.SendTransferRequestUpdateAsync(targetFacilityId, payloadData);
+        }
     }
 
 
