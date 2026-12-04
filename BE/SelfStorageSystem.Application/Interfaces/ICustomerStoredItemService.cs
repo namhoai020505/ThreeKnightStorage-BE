@@ -29,4 +29,10 @@ public interface ICustomerStoredItemService
         long agreementId,
         long itemId,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StoredItemHistoryEntryDto>> GetStoredItemHistoryAsync(
+        long customerId,
+        long agreementId,
+        long? itemId = null,
+        CancellationToken cancellationToken = default);
 }

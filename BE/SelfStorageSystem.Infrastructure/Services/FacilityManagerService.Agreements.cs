@@ -214,6 +214,8 @@ public partial class FacilityManagerService : IFacilityManagerService
                     .ThenInclude(u => u.UnitType)
             .Include(a => a.Invoices)
             .Include(a => a.StoredItems)
+                .ThenInclude(s => s.VerifiedByNavigation!)
+                    .ThenInclude(u => u.EmployeeProfile)
             .FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
 
 
@@ -275,37 +277,8 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
         var storedItems = agreement.StoredItems
-
             .OrderBy(s => s.ItemName)
-
-            .Select(s => new StoredItemDto(
-
-                s.Id,
-
-                s.AgreementId,
-
-                s.ItemName,
-
-                s.Category ?? StoredItemCategoryConstants.Other,
-
-                s.Description,
-
-                s.Quantity,
-
-                s.EstimatedValue,
-
-                s.RiskClassification,
-
-                s.PhotoUrl,
-
-                s.DeclaredAt,
-
-                s.UpdatedAt,
-
-                s.LocationNote
-
-            ))
-
+            .Select(CustomerStoredItemService.MapToDto)
             .ToList();
 
 

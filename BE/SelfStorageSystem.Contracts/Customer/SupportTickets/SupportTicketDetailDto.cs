@@ -1,3 +1,5 @@
+using SelfStorageSystem.Contracts.Customer.Rentals;
+
 namespace SelfStorageSystem.Contracts.Customer.SupportTickets;
 
 public record SupportTicketDetailDto(
@@ -20,5 +22,6 @@ public record SupportTicketDetailDto(
     DateTimeOffset UpdatedAt,
     List<TicketAttachmentDto> InitialAttachments,
     List<TicketMessageDto> Messages,
-    ServiceRatingDto? Rating
+    ServiceRatingDto? Rating,
+    TicketStoredItemsSnapshotDto? StoredItemsSnapshot = null
 );

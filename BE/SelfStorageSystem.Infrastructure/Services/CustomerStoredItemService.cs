@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Contracts.Customer.Rentals;
@@ -11,6 +13,11 @@ namespace SelfStorageSystem.Infrastructure.Services;
 
 public class CustomerStoredItemService : ICustomerStoredItemService
 {
+    private static readonly JsonSerializerOptions AuditJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private readonly SelfStorageDbContext _dbContext;
 
     public CustomerStoredItemService(SelfStorageDbContext dbContext)
@@ -30,8 +37,7 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         if (agreement == null)
             throw AppException.FromError(StoredItemErrors.AgreementNotFound);
 
-        if (!string.Equals(agreement.Status, RentalAgreementStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
-            throw AppException.FromError(StoredItemErrors.AgreementNotActive);
+        EnsureAgreementAllowsDeclaration(agreement.Status);
 
         if (request.Items == null || !request.Items.Any())
             throw AppException.FromError(StoredItemErrors.EmptyItemsList);
@@ -41,28 +47,14 @@ public class CustomerStoredItemService : ICustomerStoredItemService
 
         foreach (var itemDto in request.Items)
         {
-            if (string.IsNullOrWhiteSpace(itemDto.ItemName))
-                throw AppException.FromError(StoredItemErrors.EmptyItemName);
-
-            if (itemDto.Quantity <= 0)
-                throw AppException.FromError(StoredItemErrors.InvalidQuantity);
-
-            if (itemDto.EstimatedValue.HasValue && itemDto.EstimatedValue < 0)
-                throw AppException.FromError(StoredItemErrors.InvalidEstimatedValue);
-
-            CheckProhibitedContent(itemDto.ItemName, $"{itemDto.Description} {itemDto.LocationNote}");
-
-            var category = NormalizeCategory(itemDto.Category);
-
-            if (!StoredItemCategoryConstants.All.Contains(category))
-                throw AppException.FromError(StoredItemErrors.InvalidCategory);
-
-            var riskClassification = string.IsNullOrWhiteSpace(itemDto.RiskClassification)
-                ? ItemRiskClassificationConstants.Standard
-                : itemDto.RiskClassification.ToLowerInvariant();
-
-            if (!ItemRiskClassificationConstants.All.Contains(riskClassification))
-                throw AppException.FromError(StoredItemErrors.InvalidRiskClassification);
+            var (category, riskClassification) = ValidateAndNormalizeItemFields(
+                itemDto.ItemName,
+                itemDto.Category,
+                itemDto.Description,
+                itemDto.LocationNote,
+                itemDto.Quantity,
+                itemDto.EstimatedValue,
+                itemDto.RiskClassification);
 
             itemsToAdd.Add(new StoredItem
             {
@@ -75,12 +67,38 @@ public class CustomerStoredItemService : ICustomerStoredItemService
                 EstimatedValue = itemDto.EstimatedValue,
                 RiskClassification = riskClassification,
                 PhotoUrl = itemDto.PhotoUrl?.Trim(),
+                DeclarationSource = StoredItemDeclarationSourceConstants.CustomerDeclared,
+                VerificationStatus = StoredItemVerificationStatusConstants.Unverified,
+                VerifiedBy = null,
+                VerifiedAt = null,
+                VerificationNote = null,
+                VerifiedInspectionId = null,
                 DeclaredAt = now,
                 UpdatedAt = now
             });
         }
 
         _dbContext.StoredItems.AddRange(itemsToAdd);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        // Append immutable audit trail entries for each declared item (reusing core.audit_logs).
+        var agreementScopeKey = StoredItemAuditConstants.BuildAgreementScopeKey(agreementId);
+        foreach (var added in itemsToAdd)
+        {
+            _dbContext.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = customerId,
+                ActorRole = RoleConstants.Customer,
+                EntitySchema = AdminConstants.DefaultAuditSchema,
+                EntityType = AuditEntityTypeConstants.StoredItem,
+                EntityId = added.Id.ToString(),
+                Action = AuditActionConstants.Create,
+                OldValues = null,
+                NewValues = SerializeItemAuditState(added),
+                RequestId = agreementScopeKey,
+                OccurredAt = now
+            });
+        }
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         return await GetDeclaredStoredItemsAsync(customerId, agreementId, cancellationToken: cancellationToken);
@@ -101,6 +119,8 @@ public class CustomerStoredItemService : ICustomerStoredItemService
 
         var query = _dbContext.StoredItems
             .AsNoTracking()
+            .Include(i => i.VerifiedByNavigation!)
+                .ThenInclude(u => u.EmployeeProfile)
             .Where(i => i.AgreementId == agreementId);
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -122,20 +142,7 @@ public class CustomerStoredItemService : ICustomerStoredItemService
             .OrderByDescending(i => i.DeclaredAt)
             .ToListAsync(cancellationToken);
 
-        var itemDtos = items.Select(i => new StoredItemDto(
-            Id: i.Id,
-            AgreementId: i.AgreementId,
-            ItemName: i.ItemName,
-            Category: i.Category ?? StoredItemCategoryConstants.Other,
-            Description: i.Description,
-            Quantity: i.Quantity,
-            EstimatedValue: i.EstimatedValue,
-            RiskClassification: i.RiskClassification,
-            PhotoUrl: i.PhotoUrl,
-            DeclaredAt: i.DeclaredAt,
-            UpdatedAt: i.UpdatedAt,
-            LocationNote: i.LocationNote
-        )).ToList();
+        var itemDtos = items.Select(MapToDto).ToList();
 
         var totalCount = itemDtos.Sum(i => i.Quantity);
         var totalValue = itemDtos.Sum(i => (i.EstimatedValue ?? 0m) * i.Quantity);
@@ -161,8 +168,7 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         if (agreement == null)
             throw AppException.FromError(StoredItemErrors.AgreementNotFound);
 
-        if (!string.Equals(agreement.Status, RentalAgreementStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
-            throw AppException.FromError(StoredItemErrors.AgreementNotActive);
+        EnsureAgreementAllowsDeclaration(agreement.Status);
 
         var item = await _dbContext.StoredItems
             .FirstOrDefaultAsync(i => i.Id == itemId && i.AgreementId == agreementId, cancellationToken);
@@ -170,28 +176,17 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         if (item == null)
             throw AppException.FromError(StoredItemErrors.ItemNotFound);
 
-        if (string.IsNullOrWhiteSpace(request.ItemName))
-            throw AppException.FromError(StoredItemErrors.EmptyItemName);
+        var (category, riskClassification) = ValidateAndNormalizeItemFields(
+            request.ItemName,
+            request.Category,
+            request.Description,
+            request.LocationNote,
+            request.Quantity,
+            request.EstimatedValue,
+            request.RiskClassification);
 
-        if (request.Quantity <= 0)
-            throw AppException.FromError(StoredItemErrors.InvalidQuantity);
-
-        if (request.EstimatedValue.HasValue && request.EstimatedValue < 0)
-            throw AppException.FromError(StoredItemErrors.InvalidEstimatedValue);
-
-        CheckProhibitedContent(request.ItemName, $"{request.Description} {request.LocationNote}");
-
-        var category = NormalizeCategory(request.Category);
-
-        if (!StoredItemCategoryConstants.All.Contains(category))
-            throw AppException.FromError(StoredItemErrors.InvalidCategory);
-
-        var riskClassification = string.IsNullOrWhiteSpace(request.RiskClassification)
-            ? ItemRiskClassificationConstants.Standard
-            : request.RiskClassification.ToLowerInvariant();
-
-        if (!ItemRiskClassificationConstants.All.Contains(riskClassification))
-            throw AppException.FromError(StoredItemErrors.InvalidRiskClassification);
+        var oldValuesJson = SerializeItemAuditState(item);
+        var now = DateTimeOffset.UtcNow;
 
         item.ItemName = request.ItemName.Trim();
         item.Category = category;
@@ -201,24 +196,33 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         item.EstimatedValue = request.EstimatedValue;
         item.RiskClassification = riskClassification;
         item.PhotoUrl = request.PhotoUrl?.Trim();
-        item.UpdatedAt = DateTimeOffset.UtcNow;
+
+        // Any customer edit is explicitly customer-declared and unverified until a staff physical inspection verifies it.
+        item.DeclarationSource = StoredItemDeclarationSourceConstants.CustomerDeclared;
+        item.VerificationStatus = StoredItemVerificationStatusConstants.Unverified;
+        item.VerifiedBy = null;
+        item.VerifiedAt = null;
+        item.VerificationNote = null;
+        item.VerifiedInspectionId = null;
+        item.UpdatedAt = now;
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = customerId,
+            ActorRole = RoleConstants.Customer,
+            EntitySchema = AdminConstants.DefaultAuditSchema,
+            EntityType = AuditEntityTypeConstants.StoredItem,
+            EntityId = item.Id.ToString(),
+            Action = AuditActionConstants.Update,
+            OldValues = oldValuesJson,
+            NewValues = SerializeItemAuditState(item),
+            RequestId = StoredItemAuditConstants.BuildAgreementScopeKey(agreementId),
+            OccurredAt = now
+        });
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        return new StoredItemDto(
-            Id: item.Id,
-            AgreementId: item.AgreementId,
-            ItemName: item.ItemName,
-            Category: item.Category ?? StoredItemCategoryConstants.Other,
-            Description: item.Description,
-            Quantity: item.Quantity,
-            EstimatedValue: item.EstimatedValue,
-            RiskClassification: item.RiskClassification,
-            PhotoUrl: item.PhotoUrl,
-            DeclaredAt: item.DeclaredAt,
-            UpdatedAt: item.UpdatedAt,
-            LocationNote: item.LocationNote
-        );
+        return MapToDto(item);
     }
 
     public async Task DeleteStoredItemAsync(
@@ -233,8 +237,7 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         if (agreement == null)
             throw AppException.FromError(StoredItemErrors.AgreementNotFound);
 
-        if (!string.Equals(agreement.Status, RentalAgreementStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
-            throw AppException.FromError(StoredItemErrors.AgreementNotActive);
+        EnsureAgreementAllowsDeclaration(agreement.Status);
 
         var item = await _dbContext.StoredItems
             .FirstOrDefaultAsync(i => i.Id == itemId && i.AgreementId == agreementId, cancellationToken);
@@ -242,8 +245,180 @@ public class CustomerStoredItemService : ICustomerStoredItemService
         if (item == null)
             throw AppException.FromError(StoredItemErrors.ItemNotFound);
 
+        var oldValuesJson = SerializeItemAuditState(item);
+        var now = DateTimeOffset.UtcNow;
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = customerId,
+            ActorRole = RoleConstants.Customer,
+            EntitySchema = AdminConstants.DefaultAuditSchema,
+            EntityType = AuditEntityTypeConstants.StoredItem,
+            EntityId = item.Id.ToString(),
+            Action = AuditActionConstants.Delete,
+            OldValues = oldValuesJson,
+            NewValues = null,
+            RequestId = StoredItemAuditConstants.BuildAgreementScopeKey(agreementId),
+            OccurredAt = now
+        });
+
         _dbContext.StoredItems.Remove(item);
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<StoredItemHistoryEntryDto>> GetStoredItemHistoryAsync(
+        long customerId,
+        long agreementId,
+        long? itemId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var agreementExists = await _dbContext.RentalAgreements
+            .AnyAsync(a => a.Id == agreementId && a.CustomerId == customerId, cancellationToken);
+
+        if (!agreementExists)
+            throw AppException.FromError(StoredItemErrors.AgreementNotFound);
+
+        return await QueryAgreementStoredItemHistoryAsync(_dbContext, agreementId, itemId, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<StoredItemHistoryEntryDto>> QueryAgreementStoredItemHistoryAsync(
+        SelfStorageDbContext dbContext,
+        long agreementId,
+        long? itemId,
+        CancellationToken cancellationToken)
+    {
+        var scopeKey = StoredItemAuditConstants.BuildAgreementScopeKey(agreementId);
+
+        var query = dbContext.AuditLogs
+            .AsNoTracking()
+            .Include(l => l.ActorUser!)
+                .ThenInclude(u => u.CustomerProfile)
+            .Include(l => l.ActorUser!)
+                .ThenInclude(u => u.EmployeeProfile)
+            .Where(l => l.EntityType == AuditEntityTypeConstants.StoredItem
+                     && l.RequestId == scopeKey);
+
+        if (itemId.HasValue)
+        {
+            var targetId = itemId.Value.ToString();
+            query = query.Where(l => l.EntityId == targetId);
+        }
+
+        var logs = await query
+            .OrderByDescending(l => l.OccurredAt)
+            .ThenByDescending(l => l.Id)
+            .ToListAsync(cancellationToken);
+
+        return logs.Select(l => new StoredItemHistoryEntryDto(
+            AuditLogId: l.Id,
+            StoredItemId: long.TryParse(l.EntityId, out var parsedId) ? parsedId : 0L,
+            AgreementId: agreementId,
+            Action: l.Action,
+            ActorUserId: l.ActorUserId,
+            ActorRole: l.ActorRole,
+            ActorName: l.ActorUser?.EmployeeProfile?.FullName
+                       ?? l.ActorUser?.CustomerProfile?.FullName
+                       ?? l.ActorUser?.Email,
+            OldValuesJson: l.OldValues,
+            NewValuesJson: l.NewValues,
+            OccurredAt: l.OccurredAt
+        )).ToList();
+    }
+
+    internal static StoredItemDto MapToDto(StoredItem item) => MapToDto(item, verifiedByNameOverride: null);
+
+    internal static StoredItemDto MapToDto(StoredItem item, string? verifiedByNameOverride) => new(
+        Id: item.Id,
+        AgreementId: item.AgreementId,
+        ItemName: item.ItemName,
+        Category: item.Category ?? StoredItemCategoryConstants.Other,
+        Description: item.Description,
+        Quantity: item.Quantity,
+        EstimatedValue: item.EstimatedValue,
+        RiskClassification: item.RiskClassification,
+        PhotoUrl: item.PhotoUrl,
+        DeclaredAt: item.DeclaredAt,
+        UpdatedAt: item.UpdatedAt,
+        LocationNote: item.LocationNote,
+        DeclarationSource: string.IsNullOrWhiteSpace(item.DeclarationSource)
+            ? StoredItemDeclarationSourceConstants.CustomerDeclared
+            : item.DeclarationSource,
+        VerificationStatus: string.IsNullOrWhiteSpace(item.VerificationStatus)
+            ? StoredItemVerificationStatusConstants.Unverified
+            : item.VerificationStatus,
+        VerifiedBy: item.VerifiedBy,
+        VerifiedByName: verifiedByNameOverride
+                        ?? item.VerifiedByNavigation?.EmployeeProfile?.FullName
+                        ?? item.VerifiedByNavigation?.Email,
+        VerifiedAt: item.VerifiedAt,
+        VerificationNote: item.VerificationNote,
+        VerifiedInspectionId: item.VerifiedInspectionId
+    );
+
+    internal static string SerializeItemAuditState(StoredItem item) =>
+        JsonSerializer.Serialize(new
+        {
+            id = item.Id,
+            agreementId = item.AgreementId,
+            itemName = item.ItemName,
+            category = item.Category ?? StoredItemCategoryConstants.Other,
+            description = item.Description,
+            quantity = item.Quantity,
+            estimatedValue = item.EstimatedValue,
+            riskClassification = item.RiskClassification,
+            photoUrl = item.PhotoUrl,
+            locationNote = item.LocationNote,
+            declarationSource = item.DeclarationSource,
+            verificationStatus = item.VerificationStatus,
+            verifiedBy = item.VerifiedBy,
+            verifiedAt = item.VerifiedAt,
+            verificationNote = item.VerificationNote,
+            verifiedInspectionId = item.VerifiedInspectionId,
+            declaredAt = item.DeclaredAt,
+            updatedAt = item.UpdatedAt
+        }, AuditJsonOptions);
+
+    private static void EnsureAgreementAllowsDeclaration(string status)
+    {
+        if (!string.Equals(status, RentalAgreementStatusConstants.Active, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(status, RentalAgreementStatusConstants.ExpiringSoon, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.FromError(StoredItemErrors.AgreementNotActive);
+        }
+    }
+
+    private static (string Category, string RiskClassification) ValidateAndNormalizeItemFields(
+        string itemName,
+        string? rawCategory,
+        string? description,
+        string? locationNote,
+        int quantity,
+        decimal? estimatedValue,
+        string? rawRiskClassification)
+    {
+        if (string.IsNullOrWhiteSpace(itemName))
+            throw AppException.FromError(StoredItemErrors.EmptyItemName);
+
+        if (quantity <= 0)
+            throw AppException.FromError(StoredItemErrors.InvalidQuantity);
+
+        if (estimatedValue.HasValue && estimatedValue < 0)
+            throw AppException.FromError(StoredItemErrors.InvalidEstimatedValue);
+
+        CheckProhibitedContent(itemName, $"{description} {locationNote}");
+
+        var category = NormalizeCategory(rawCategory);
+        if (!StoredItemCategoryConstants.All.Contains(category))
+            throw AppException.FromError(StoredItemErrors.InvalidCategory);
+
+        var riskClassification = string.IsNullOrWhiteSpace(rawRiskClassification)
+            ? ItemRiskClassificationConstants.Standard
+            : rawRiskClassification.ToLowerInvariant();
+
+        if (!ItemRiskClassificationConstants.All.Contains(riskClassification))
+            throw AppException.FromError(StoredItemErrors.InvalidRiskClassification);
+
+        return (category, riskClassification);
     }
 
     private static void CheckProhibitedContent(string name, string? description)
@@ -257,6 +432,7 @@ public class CustomerStoredItemService : ICustomerStoredItemService
             }
         }
     }
+
     private static string NormalizeCategory(string? rawCategory)
     {
         if (string.IsNullOrWhiteSpace(rawCategory))
