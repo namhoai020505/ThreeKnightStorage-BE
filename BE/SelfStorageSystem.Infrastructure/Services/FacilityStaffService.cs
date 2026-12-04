@@ -24,6 +24,7 @@ public partial class FacilityStaffService : IFacilityStaffService
     private readonly IEmailService? _emailService;
     private readonly INotificationService? _notificationService;
     private readonly NotificationSettings _notificationSettings;
+    private readonly ShiftSwapSettings _shiftSwapSettings;
 
     public FacilityStaffService(
         SelfStorageDbContext dbContext,
@@ -32,7 +33,8 @@ public partial class FacilityStaffService : IFacilityStaffService
         IQrTokenService? qrTokenService = null,
         IEmailService? emailService = null,
         INotificationService? notificationService = null,
-        IOptions<NotificationSettings>? notificationOptions = null)
+        IOptions<NotificationSettings>? notificationOptions = null,
+        IOptions<ShiftSwapSettings>? shiftSwapOptions = null)
     {
         _dbContext = dbContext;
         _paymentSettings = paymentOptions?.Value ?? new PaymentSettings();
@@ -41,6 +43,7 @@ public partial class FacilityStaffService : IFacilityStaffService
         _emailService = emailService;
         _notificationService = notificationService;
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+        _shiftSwapSettings = shiftSwapOptions?.Value ?? new ShiftSwapSettings();
     }
 
     private async Task DispatchStaffUserNotificationOrFallbackAsync(
