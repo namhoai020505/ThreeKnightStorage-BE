@@ -21,6 +21,8 @@ public class RentalSettings
     public decimal TransferOverduePenaltyRate { get; set; } = RentalPolicyConstants.DefaultTransferOverduePenaltyRate;
     public int TransferRescheduleCutoffHours { get; set; } = RentalPolicyConstants.DefaultTransferRescheduleCutoffHours;
     public int MaxTransfersPerAgreement { get; set; } = RentalPolicyConstants.MaxTransfersPerAgreement;
+    public int MaxTransferReschedules { get; set; } = RentalPolicyConstants.MaxTransferReschedules;
+    public int MaxTransferTransitDays { get; set; } = RentalPolicyConstants.MaxTransferTransitDays;
     [Obsolete("Legacy 50,000 VND flat default is disabled; transfer fees are loaded strictly from core.fee_rules and agreement policy.")]
     public decimal CrossFacilityCleaningFee { get; set; } = 0m;
     public decimal DowngradeVoucherDiscountPercent { get; set; } = RentalPolicyConstants.DefaultDowngradeVoucherDiscountPercent;

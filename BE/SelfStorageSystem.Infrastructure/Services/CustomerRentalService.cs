@@ -1515,12 +1515,7 @@ public partial class CustomerRentalService : ICustomerRentalService
             (i.InvoiceNo == null || !i.InvoiceNo.StartsWith(TransferConstants.InvoicePrefix)),
             cancellationToken);
 
-        var transferCount = await _dbContext.UnitTransferRequests
-            .CountAsync(t => t.AgreementId == agreementId 
-                          && t.Status != TransferRequestStatusConstants.Cancelled 
-                          && t.Status != TransferRequestStatusConstants.Rejected 
-                          && t.Status != TransferRequestStatusConstants.CancelledOverdueMoveOut, 
-                        cancellationToken);
+        var transferCount = await CountConsumedTransfersInCurrentPeriodAsync(agreementId, cancellationToken);
 
         var pendingTransfer = await _dbContext.UnitTransferRequests
             .AnyAsync(t => t.AgreementId == agreementId 
@@ -1772,12 +1767,7 @@ public partial class CustomerRentalService : ICustomerRentalService
             throw AppException.FromError(RentalErrors.TransferBlockedByOverdueDebt);
         }
 
-        var transferCount = await _dbContext.UnitTransferRequests
-            .CountAsync(t => t.AgreementId == agreementId 
-                          && t.Status != TransferRequestStatusConstants.Cancelled 
-                          && t.Status != TransferRequestStatusConstants.Rejected 
-                          && t.Status != TransferRequestStatusConstants.CancelledOverdueMoveOut, 
-                        cancellationToken);
+        var transferCount = await CountConsumedTransfersInCurrentPeriodAsync(agreementId, cancellationToken);
 
         if (transferCount >= _rentalSettings.MaxTransfersPerAgreement)
             throw AppException.FromError(RentalErrors.TransferLimitReached);
@@ -1832,7 +1822,7 @@ public partial class CustomerRentalService : ICustomerRentalService
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate || request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > RentalPolicyConstants.MaxTransferTransitDays)
+        if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate || request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > _rentalSettings.MaxTransferTransitDays)
             throw AppException.FromError(RentalErrors.InvalidTransferSchedule);
 
         if (string.IsNullOrWhiteSpace(request.Reason))
@@ -2149,7 +2139,7 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
-        if (transfer.RescheduleCount >= RentalPolicyConstants.MaxTransferReschedules)
+        if (transfer.RescheduleCount >= _rentalSettings.MaxTransferReschedules)
 
             throw AppException.FromError(RentalErrors.TransferRescheduleLimitReached);
 
@@ -2171,7 +2161,7 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate ||
 
-            request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > RentalPolicyConstants.MaxTransferTransitDays)
+            request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > _rentalSettings.MaxTransferTransitDays)
 
             throw AppException.FromError(RentalErrors.InvalidTransferSchedule);
 
@@ -3171,6 +3161,34 @@ public partial class CustomerRentalService : ICustomerRentalService
             Status = r.Status,
             CreatedAt = r.CreatedAt
         }).ToList();
+    }
+
+    private async Task<int> CountConsumedTransfersInCurrentPeriodAsync(
+        long agreementId,
+        CancellationToken cancellationToken)
+    {
+        var latestCompletedRenewalAt = await _dbContext.RentalRenewals
+            .AsNoTracking()
+            .Where(r => r.AgreementId == agreementId
+                     && r.Status == RenewalStatusConstants.Approved
+                     && r.ReviewedAt.HasValue)
+            .OrderByDescending(r => r.ReviewedAt)
+            .Select(r => r.ReviewedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var query = _dbContext.UnitTransferRequests
+            .AsNoTracking()
+            .Where(t => t.AgreementId == agreementId
+                     && t.Status != TransferRequestStatusConstants.Cancelled
+                     && t.Status != TransferRequestStatusConstants.Rejected
+                     && t.Status != TransferRequestStatusConstants.CancelledOverdueMoveOut);
+
+        if (latestCompletedRenewalAt.HasValue)
+        {
+            query = query.Where(t => t.CreatedAt >= latestCompletedRenewalAt.Value);
+        }
+
+        return await query.CountAsync(cancellationToken);
     }
 
 }
