@@ -294,6 +294,25 @@ public partial class FacilityStaffService : IFacilityStaffService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        if (ticket.CustomerId > 0)
+        {
+            await DispatchStaffUserNotificationOrFallbackAsync(
+                ticket.CustomerId,
+                NotificationTemplateCodes.SupportTicketResolvedCustomer,
+                _notificationSettings.NotifyOnSupportTicketEvents,
+                new Dictionary<string, string?>
+                {
+                    ["TicketNo"] = ticket.TicketNo,
+                    ["Subject"] = ticket.Subject,
+                    ["Resolution"] = ticket.Resolution ?? _notificationSettings.DefaultTicketResolvedNote
+                },
+                new { ticketId = ticket.Id, ticketNo = ticket.TicketNo, status = ticket.Status, resolvedAt = ticket.ResolvedAt },
+                $"ticket-resolved-{ticket.Id}",
+                $"Ticket #{ticket.TicketNo} đã được xử lý",
+                ticket.Resolution ?? _notificationSettings.DefaultTicketResolvedNote,
+                cancellationToken);
+        }
+
         return new StaffCompleteTicketResultDto(
             TicketId: ticket.Id,
             TicketNo: ticket.TicketNo,
@@ -1254,15 +1273,21 @@ public partial class FacilityStaffService : IFacilityStaffService
         await _dbContext.SaveChangesAsync(cancellationToken);
         await tx.CommitAsync(cancellationToken);
 
-        if (extraPenalty > 0 && penaltyInvoiceId.HasValue && _realtimeNotifier != null)
+        if (extraPenalty > 0 && penaltyInvoiceId.HasValue)
         {
             var notifyUserId = agreement.Customer?.UserId ?? agreement.CustomerId;
             if (notifyUserId > 0)
             {
-                await _realtimeNotifier.SendNotificationToUserAsync(
+                await DispatchStaffUserNotificationOrFallbackAsync(
                     notifyUserId,
-                    $"[CẢNH BÁO CÔNG NỢ] Hóa đơn phạt nghiệm thu trả kho ({extraPenalty:N0} đ)",
-                    settlementSummary,
+                    NotificationTemplateCodes.PenaltyInvoiceCreated,
+                    _notificationSettings.NotifyOnInspectionAndAccessEvents,
+                    new Dictionary<string, string?>
+                    {
+                        ["AgreementNo"] = agreement.AgreementNo,
+                        ["PenaltyAmount"] = _notificationSettings.FormatCurrency(extraPenalty),
+                        ["Summary"] = settlementSummary
+                    },
                     new
                     {
                         type = "penalty_invoice",
@@ -1270,7 +1295,11 @@ public partial class FacilityStaffService : IFacilityStaffService
                         agreementNo = agreement.AgreementNo,
                         invoiceId = penaltyInvoiceId.Value,
                         extraPenalty
-                    });
+                    },
+                    $"penalty-inv-{penaltyInvoiceId.Value}",
+                    $"[CẢNH BÁO CÔNG NỢ] Hóa đơn phạt nghiệm thu trả kho ({extraPenalty:N0} đ)",
+                    settlementSummary,
+                    cancellationToken);
             }
         }
 

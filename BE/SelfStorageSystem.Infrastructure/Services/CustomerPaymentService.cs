@@ -32,6 +32,8 @@ public partial class CustomerPaymentService : ICustomerPaymentService
     private readonly IQrTokenService? _qrTokenService;
     private readonly IRealtimeNotifier? _realtimeNotifier;
     private readonly IPayOsGateway? _payOsGateway;
+    private readonly INotificationService? _notificationService;
+    private readonly NotificationSettings _notificationSettings;
 
     public CustomerPaymentService(
         SelfStorageDbContext dbContext,
@@ -41,7 +43,9 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         IOptions<RentalSettings>? rentalOptions = null,
         IQrTokenService? qrTokenService = null,
         IRealtimeNotifier? realtimeNotifier = null,
-        IPayOsGateway? payOsGateway = null)
+        IPayOsGateway? payOsGateway = null,
+        INotificationService? notificationService = null,
+        IOptions<NotificationSettings>? notificationOptions = null)
     {
         _dbContext = dbContext;
         _emailService = emailService;
@@ -54,6 +58,8 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         _qrTokenService = qrTokenService;
         _realtimeNotifier = realtimeNotifier;
         _payOsGateway = payOsGateway;
+        _notificationService = notificationService;
+        _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
     }
 
     public async Task<CheckoutResponse> CreateCheckoutAsync(
@@ -905,13 +911,22 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             cred.RevokedAt = null;
         }
 
-        if (_realtimeNotifier != null && agreement != null)
+        if (agreement != null)
         {
-            await _realtimeNotifier.SendNotificationToUserAsync(
+            await DispatchUserNotificationOrFallbackAsync(
                 agreement.CustomerId,
+                NotificationTemplateCodes.RentalRenewalCompleted,
+                _notificationSettings.NotifyOnPaymentEvents,
+                new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["NewEndDate"] = _notificationSettings.FormatDate(renewal.RequestedEndDate)
+                },
+                new { agreementId = agreement.Id, renewalId = renewal.Id, newEndDate = renewal.RequestedEndDate },
+                $"renewal-paid-{renewal.Id}",
                 $"Gia hạn hợp đồng #{agreement.AgreementNo} thành công",
                 $"Hợp đồng #{agreement.AgreementNo} đã được gia hạn đến {renewal.RequestedEndDate:dd/MM/yyyy} và quyền truy cập đã được khôi phục.",
-                new { agreementId = agreement.Id, renewalId = renewal.Id, newEndDate = renewal.RequestedEndDate });
+                ct);
         }
     }
 
@@ -1042,6 +1057,8 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         }
 
         if (agreement == null) return;
+
+        var sourceFacilityId = transfer.FromUnit?.FacilityId ?? agreement.FacilityId;
 
         var targetUnit = transfer.ToUnit;
         if (targetUnit == null && transfer.ToUnitId.HasValue)
@@ -1214,6 +1231,73 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         transfer.Status = TransferRequestStatusConstants.Completed;
         transfer.CompletedAt = now;
         await _dbContext.SaveChangesAsync(ct);
+
+        await NotifyPaidTransferCompletedAsync(transfer, agreement, targetUnit, sourceFacilityId, ct);
+    }
+
+    private async Task NotifyPaidTransferCompletedAsync(
+        UnitTransferRequest transfer,
+        RentalAgreement agreement,
+        StorageUnit targetUnit,
+        long sourceFacilityId,
+        CancellationToken ct)
+    {
+        var isCrossFacility = targetUnit.FacilityId != sourceFacilityId;
+        var facilityNames = await _dbContext.Facilities.AsNoTracking()
+            .Where(f => f.Id == sourceFacilityId || f.Id == targetUnit.FacilityId)
+            .ToDictionaryAsync(f => f.Id, f => f.Name, ct);
+
+        var fromFacilityName = facilityNames.GetValueOrDefault(sourceFacilityId, sourceFacilityId.ToString());
+        var targetFacilityName = facilityNames.GetValueOrDefault(targetUnit.FacilityId, targetUnit.FacilityId.ToString());
+        var customerName = await _dbContext.CustomerProfiles.AsNoTracking()
+            .Where(c => c.UserId == agreement.CustomerId)
+            .Select(c => c.FullName)
+            .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["TransferId"] = transfer.Id.ToString(),
+            ["AgreementNo"] = agreement.AgreementNo,
+            ["CustomerName"] = customerName,
+            ["FromFacilityName"] = fromFacilityName,
+            ["TargetFacilityName"] = targetFacilityName,
+            ["TargetUnitCode"] = targetUnit.UnitCode,
+            ["MoveInDate"] = transfer.MoveInDate.ToString(_notificationSettings.DateFormat)
+        };
+
+        var payloadData = new
+        {
+            transferRequestId = transfer.Id,
+            agreementId = agreement.Id,
+            agreementNo = agreement.AgreementNo,
+            fromFacilityId = sourceFacilityId,
+            targetFacilityId = targetUnit.FacilityId,
+            targetUnitId = targetUnit.Id,
+            targetUnitCode = targetUnit.UnitCode,
+            moveInDate = transfer.MoveInDate,
+            status = transfer.Status,
+            isCrossFacility
+        };
+
+        if (isCrossFacility && _notificationService != null && _notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.IncomingCrossFacilityTransferCompleted,
+                    Tokens: tokens,
+                    Data: payloadData,
+                    DeduplicationKeyPrefix: $"xfer-in-paid-{transfer.Id}"),
+                targetUnit.FacilityId,
+                _notificationSettings.DestinationFacilityTransferRoles,
+                ct);
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendTransferRequestUpdateAsync(targetUnit.FacilityId, payloadData);
+            if (isCrossFacility)
+                await _realtimeNotifier.SendTransferRequestUpdateAsync(sourceFacilityId, payloadData);
+        }
     }
 
     private async Task<SePayWebhookResultDto> CompletePaymentWithResultAsync(
@@ -1725,12 +1809,54 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                     status = reservation.Status,
                     checkInQrToken = qrToken
                 });
+            }
+        }
 
-                await _realtimeNotifier.SendNotificationToUserAsync(
-                    reservation.CustomerId,
-                    "Payment confirmed",
-                    $"Reservation {reservation.ReservationCode} has been confirmed.",
-                    new { reservationId = reservation.Id, paymentId = payment.Id });
+        if (reservation != null)
+        {
+            var facilityName = reservation.Facility?.Name ?? string.Empty;
+            var unitTypeName = reservation.UnitType?.Name ?? string.Empty;
+            var amountDisplay = _notificationSettings.FormatCurrency(payment.Amount);
+            var startDateDisplay = _notificationSettings.FormatDate(reservation.StartDate);
+
+            await DispatchUserNotificationOrFallbackAsync(
+                reservation.CustomerId,
+                NotificationTemplateCodes.PaymentConfirmed,
+                _notificationSettings.NotifyOnPaymentEvents,
+                new Dictionary<string, string?>
+                {
+                    ["ReservationCode"] = reservation.ReservationCode,
+                    ["FacilityName"] = facilityName,
+                    ["UnitTypeName"] = unitTypeName,
+                    ["Amount"] = amountDisplay,
+                    ["StartDate"] = startDateDisplay
+                },
+                new { reservationId = reservation.Id, paymentId = payment.Id, facilityId = reservation.FacilityId },
+                $"pay-confirmed-{payment.Id}",
+                "Payment confirmed",
+                $"Reservation {reservation.ReservationCode} has been confirmed.",
+                cancellationToken);
+
+            if (_notificationService != null && _notificationSettings.NotifyFacilityOnPaidReservation)
+            {
+                var customerName = customer?.FullName ?? StaffConstants.DefaultCustomerName;
+                await _notificationService.DispatchToFacilityRolesAsync(
+                    new NotificationDispatchRequest(
+                        TemplateCode: NotificationTemplateCodes.FacilityReservationPaid,
+                        Tokens: new Dictionary<string, string?>
+                        {
+                            ["ReservationCode"] = reservation.ReservationCode,
+                            ["CustomerName"] = customerName,
+                            ["FacilityName"] = facilityName,
+                            ["UnitTypeName"] = unitTypeName,
+                            ["Amount"] = amountDisplay,
+                            ["StartDate"] = startDateDisplay
+                        },
+                        Data: new { reservationId = reservation.Id, paymentId = payment.Id, facilityId = reservation.FacilityId },
+                        DeduplicationKeyPrefix: $"fac-rsv-paid-{reservation.Id}"),
+                    reservation.FacilityId,
+                    _notificationSettings.FacilityOperationsRoles,
+                    cancellationToken);
             }
         }
 
@@ -1766,33 +1892,53 @@ public partial class CustomerPaymentService : ICustomerPaymentService
 
     private async Task NotifyPartialPaymentAsync(Invoice invoice, Payment payment, CancellationToken ct)
     {
-        if (_realtimeNotifier == null) return;
-        await _realtimeNotifier.SendPaymentPartialReceivedAsync(invoice.CustomerId, new
+        var remaining = Math.Max(0m, invoice.TotalAmount - invoice.PaidAmount);
+        if (_realtimeNotifier != null)
         {
-            paymentId = payment.Id,
-            invoiceId = invoice.Id,
-            reservationId = invoice.ReservationId,
-            paidAmount = invoice.PaidAmount,
-            totalAmount = invoice.TotalAmount,
-            remainingAmount = Math.Max(0m, invoice.TotalAmount - invoice.PaidAmount)
-        });
-        await _realtimeNotifier.SendNotificationToUserAsync(
+            await _realtimeNotifier.SendPaymentPartialReceivedAsync(invoice.CustomerId, new
+            {
+                paymentId = payment.Id,
+                invoiceId = invoice.Id,
+                reservationId = invoice.ReservationId,
+                paidAmount = invoice.PaidAmount,
+                totalAmount = invoice.TotalAmount,
+                remainingAmount = remaining
+            });
+        }
+
+        await DispatchUserNotificationOrFallbackAsync(
             invoice.CustomerId,
+            NotificationTemplateCodes.PaymentPartialReceived,
+            _notificationSettings.NotifyOnPaymentEvents,
+            new Dictionary<string, string?>
+            {
+                ["InvoiceNo"] = invoice.InvoiceNo,
+                ["PaidAmount"] = _notificationSettings.FormatCurrency(payment.Amount),
+                ["RemainingAmount"] = _notificationSettings.FormatCurrency(remaining)
+            },
+            new { paymentId = payment.Id, invoiceId = invoice.Id },
+            $"pay-partial-{payment.Id}",
             "Partial payment received",
-            $"Received {payment.Amount:N0} VND. Remaining balance: {Math.Max(0m, invoice.TotalAmount - invoice.PaidAmount):N0} VND.",
-            new { paymentId = payment.Id, invoiceId = invoice.Id });
+            $"Received {payment.Amount:N0} VND. Remaining balance: {remaining:N0} VND.",
+            ct);
     }
 
     private async Task NotifyLatePaymentAsync(Payment payment, CustomerProfile? customer, Reservation? reservation, CancellationToken ct)
     {
-        if (_realtimeNotifier != null)
-        {
-            await _realtimeNotifier.SendNotificationToUserAsync(
-                payment.CustomerId,
-                "Late payment queued for reconciliation",
-                $"Payment of {payment.Amount:N0} VND was received after reservation hold expiry and queued for staff/manager reconciliation.",
-                new { paymentId = payment.Id, reservationId = reservation?.Id, requiresReconciliation = true });
-        }
+        await DispatchUserNotificationOrFallbackAsync(
+            payment.CustomerId,
+            NotificationTemplateCodes.PaymentLateReconciliation,
+            _notificationSettings.NotifyOnPaymentEvents,
+            new Dictionary<string, string?>
+            {
+                ["Amount"] = _notificationSettings.FormatCurrency(payment.Amount),
+                ["ReservationCode"] = reservation?.ReservationCode ?? payment.TargetInvoice?.InvoiceNo ?? payment.Id.ToString()
+            },
+            new { paymentId = payment.Id, reservationId = reservation?.Id, requiresReconciliation = true },
+            $"pay-late-{payment.Id}",
+            "Late payment queued for reconciliation",
+            $"Payment of {payment.Amount:N0} VND was received after reservation hold expiry and queued for staff/manager reconciliation.",
+            ct);
 
         var userEmail = customer?.User?.Email;
         if (reservation != null && !string.IsNullOrWhiteSpace(userEmail))
@@ -1814,6 +1960,35 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             {
                 _logger.LogWarning(ex, PaymentLogMessages.LatePaymentEmailFailed, userEmail);
             }
+        }
+    }
+
+    private async Task DispatchUserNotificationOrFallbackAsync(
+        long userId,
+        string templateCode,
+        bool settingEnabled,
+        IReadOnlyDictionary<string, string?> tokens,
+        object? data,
+        string deduplicationKeyPrefix,
+        string fallbackSubject,
+        string fallbackBody,
+        CancellationToken ct)
+    {
+        if (userId <= 0) return;
+
+        if (_notificationService != null)
+        {
+            if (!settingEnabled) return;
+            await _notificationService.DispatchToUsersAsync(
+                new NotificationDispatchRequest(templateCode, tokens, data, deduplicationKeyPrefix),
+                [userId],
+                ct);
+            return;
+        }
+
+        if (_realtimeNotifier != null)
+        {
+            await _realtimeNotifier.SendNotificationToUserAsync(userId, fallbackSubject, fallbackBody, data);
         }
     }
 

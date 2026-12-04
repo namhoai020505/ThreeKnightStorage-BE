@@ -614,12 +614,23 @@ public partial class FacilityStaffService
                     physicalStatus = unit.PhysicalStatus,
                     agreementId = agreement.Id
                 });
-                await _realtimeNotifier.SendNotificationToUserAsync(
-                    reservation.CustomerId,
-                    "Check-in completed",
-                    $"Unit {unit.UnitCode} is now active under agreement {agreement.AgreementNo}.",
-                    new { agreementId = agreement.Id, unitId = unit.Id, unitCode = unit.UnitCode });
             }
+
+            await DispatchStaffUserNotificationOrFallbackAsync(
+                reservation.CustomerId,
+                NotificationTemplateCodes.CheckInCompleted,
+                _notificationSettings.NotifyOnCheckInCompleted,
+                new Dictionary<string, string?>
+                {
+                    ["UnitCode"] = unit.UnitCode,
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["FacilityName"] = reservation.Facility?.Name ?? string.Empty
+                },
+                new { agreementId = agreement.Id, unitId = unit.Id, unitCode = unit.UnitCode },
+                $"checkin-ok-{agreement.Id}",
+                "Check-in completed",
+                $"Unit {unit.UnitCode} is now active under agreement {agreement.AgreementNo}.",
+                cancellationToken);
 
             return new ConfirmCheckInResponse(
                 handover.Id,

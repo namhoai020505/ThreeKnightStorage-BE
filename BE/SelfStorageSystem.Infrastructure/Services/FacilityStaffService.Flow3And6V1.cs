@@ -246,14 +246,22 @@ public partial class FacilityStaffService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        if (_realtimeNotifier != null)
-        {
-            await _realtimeNotifier.SendNotificationToUserAsync(
-                agreement.CustomerId,
-                $"Khóa quyền truy cập HĐ #{agreement.AgreementNo}",
-                request.Reason?.Trim() ?? "Quyền truy cập mã PIN đã bị nhân viên tạm khóa do quá hạn.",
-                new { agreementId = agreement.Id, lockedAt = now });
-        }
+        await DispatchStaffUserNotificationOrFallbackAsync(
+            agreement.CustomerId,
+            NotificationTemplateCodes.AccessLockedOverdue,
+            _notificationSettings.NotifyOnInspectionAndAccessEvents,
+            new Dictionary<string, string?>
+            {
+                ["AgreementNo"] = agreement.AgreementNo,
+                ["Reason"] = !string.IsNullOrWhiteSpace(request.Reason)
+                    ? request.Reason.Trim()
+                    : _notificationSettings.DefaultAccessLockedReason
+            },
+            new { agreementId = agreement.Id, lockedAt = now },
+            $"access-lock-{agreement.Id}-{now.ToUnixTimeSeconds()}",
+            $"Khóa quyền truy cập HĐ #{agreement.AgreementNo}",
+            request.Reason?.Trim() ?? "Quyền truy cập mã PIN đã bị nhân viên tạm khóa do quá hạn.",
+            cancellationToken);
 
         return new StaffLockAccessResponseDto(agreement.Id, creds.Count, now);
     }
@@ -654,16 +662,32 @@ public partial class FacilityStaffService
                     unitCode = unit.UnitCode,
                     physicalStatus = unit.PhysicalStatus
                 });
-                await _realtimeNotifier.SendNotificationToUserAsync(
-                    agreement.CustomerId,
-                    $"Hoàn tất kiểm tra trả kho #{agreement.AgreementNo}",
-                    refundAmount > 0
-                        ? $"Kho đã được nghiệm thu. Số tiền hoàn cọc dự kiến: {refundAmount:N0} đ."
-                        : (extraPenalty > 0
-                            ? $"[CẢNH BÁO CÔNG NỢ] Phí hư hại vượt tiền cọc {extraPenalty:N0} đ. Vui lòng thanh toán ngay trên hệ thống."
-                            : "Kho đã được nghiệm thu trả kho hoàn tất."),
-                    new { moveOutId = moveOut.Id, agreementId = agreement.Id, refundId, refundAmount, penaltyInvoiceId, negativeDepositBalance = agreement.DepositBalance });
             }
+
+            var outcomeDisplay = refundAmount > 0
+                ? _notificationSettings.MoveOutInspectionRefundClauseTemplate.Replace("{RefundAmount}", _notificationSettings.FormatCurrency(refundAmount), StringComparison.Ordinal)
+                : (extraPenalty > 0
+                    ? _notificationSettings.MoveOutInspectionPenaltyClauseTemplate.Replace("{PenaltyAmount}", _notificationSettings.FormatCurrency(extraPenalty), StringComparison.Ordinal)
+                    : _notificationSettings.MoveOutInspectionCleanClause);
+
+            await DispatchStaffUserNotificationOrFallbackAsync(
+                agreement.CustomerId,
+                NotificationTemplateCodes.MoveOutInspectionCompleted,
+                _notificationSettings.NotifyOnInspectionAndAccessEvents,
+                new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = agreement.AgreementNo,
+                    ["InspectionOutcome"] = outcomeDisplay
+                },
+                new { moveOutId = moveOut.Id, agreementId = agreement.Id, refundId, refundAmount, penaltyInvoiceId, negativeDepositBalance = agreement.DepositBalance },
+                $"moveout-insp-{moveOut.Id}",
+                $"Hoàn tất kiểm tra trả kho #{agreement.AgreementNo}",
+                refundAmount > 0
+                    ? $"Kho đã được nghiệm thu. Số tiền hoàn cọc dự kiến: {refundAmount:N0} đ."
+                    : (extraPenalty > 0
+                        ? $"[CẢNH BÁO CÔNG NỢ] Phí hư hại vượt tiền cọc {extraPenalty:N0} đ. Vui lòng thanh toán ngay trên hệ thống."
+                        : "Kho đã được nghiệm thu trả kho hoàn tất."),
+                cancellationToken);
 
             if (extraPenalty > 0 && _emailService != null && !string.IsNullOrWhiteSpace(agreement.Customer?.User?.Email))
             {

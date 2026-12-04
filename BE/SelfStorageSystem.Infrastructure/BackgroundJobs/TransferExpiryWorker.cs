@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Application.Settings;
 using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Infrastructure.Persistence;
@@ -73,15 +74,23 @@ public sealed class TransferExpiryWorker : BackgroundService
         }
     }
 
+    public Task RunSweepAsync(CancellationToken cancellationToken = default) =>
+        SweepAsync(cancellationToken);
+
     private async Task SweepAsync(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+        var notificationService = scope.ServiceProvider.GetService<INotificationService>();
+        var notificationSettings = scope.ServiceProvider.GetService<IOptions<NotificationSettings>>()?.Value ?? new NotificationSettings();
+        var realtimeNotifier = scope.ServiceProvider.GetService<IRealtimeNotifier>();
         var now = DateTimeOffset.UtcNow;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneHelper.ResolveTimeZone(_rentalSettings.DefaultTimezone)).DateTime);
         var holdCutoff = now.AddMinutes(-Math.Max(1, _rentalSettings.TransferUnpaidHoldMinutes));
 
         var unpaid = await db.UnitTransferRequests
+            .Include(t => t.Agreement)
+            .Include(t => t.FromUnit)
             .Include(t => t.ToUnit)
             .Where(t => t.Status == TransferRequestStatusConstants.PendingPayment && (t.ReviewedAt ?? t.CreatedAt) <= holdCutoff)
             .ToListAsync(cancellationToken);
@@ -99,6 +108,8 @@ public sealed class TransferExpiryWorker : BackgroundService
         }
 
         var overdue = await db.UnitTransferRequests
+            .Include(t => t.Agreement)
+            .Include(t => t.FromUnit)
             .Include(t => t.ToUnit)
             .Where(t => t.Status == TransferRequestStatusConstants.Paid && t.MoveOutDate < today)
             .ToListAsync(cancellationToken);
@@ -157,7 +168,91 @@ public sealed class TransferExpiryWorker : BackgroundService
         if (unpaid.Count + overdue.Count + alertedCount > 0)
         {
             await db.SaveChangesAsync(cancellationToken);
+            await NotifyExpiredTransfersAsync(
+                db,
+                notificationService,
+                notificationSettings,
+                realtimeNotifier,
+                unpaid.Concat(overdue).ToList(),
+                cancellationToken);
             _logger.LogInformation("Expired {UnpaidCount} unpaid, {OverdueCount} overdue, and alerted {AlertedCount} stalled in-transit transfer requests.", unpaid.Count, overdue.Count, alertedCount);
+        }
+    }
+
+    private static async Task NotifyExpiredTransfersAsync(
+        SelfStorageDbContext db,
+        INotificationService? notificationService,
+        NotificationSettings notificationSettings,
+        IRealtimeNotifier? realtimeNotifier,
+        IReadOnlyList<Domain.Entities.UnitTransferRequest> expiredTransfers,
+        CancellationToken ct)
+    {
+        if (expiredTransfers.Count == 0 || (notificationService == null && realtimeNotifier == null))
+            return;
+
+        foreach (var transfer in expiredTransfers)
+        {
+            if (transfer.Agreement == null) continue;
+            var sourceFacilityId = transfer.FromUnit?.FacilityId ?? transfer.Agreement.FacilityId;
+            var targetFacilityId = transfer.RequestedFacilityId > 0 ? transfer.RequestedFacilityId : sourceFacilityId;
+            var isCrossFacility = targetFacilityId != sourceFacilityId;
+
+            var targetFacilityName = await db.Facilities.AsNoTracking()
+                .Where(f => f.Id == targetFacilityId)
+                .Select(f => f.Name)
+                .FirstOrDefaultAsync(ct) ?? targetFacilityId.ToString();
+
+            var customerName = await db.CustomerProfiles.AsNoTracking()
+                .Where(c => c.UserId == transfer.Agreement.CustomerId)
+                .Select(c => c.FullName)
+                .FirstOrDefaultAsync(ct) ?? StaffConstants.DefaultCustomerName;
+
+            var tokens = new Dictionary<string, string?>
+            {
+                ["TransferId"] = transfer.Id.ToString(),
+                ["AgreementNo"] = transfer.Agreement.AgreementNo,
+                ["CustomerName"] = customerName,
+                ["TargetFacilityName"] = targetFacilityName
+            };
+
+            var payloadData = new
+            {
+                transferRequestId = transfer.Id,
+                agreementId = transfer.AgreementId,
+                agreementNo = transfer.Agreement.AgreementNo,
+                requestedFacilityId = targetFacilityId,
+                status = transfer.Status
+            };
+
+            if (notificationService != null)
+            {
+                await notificationService.DispatchToUsersAsync(
+                    new NotificationDispatchRequest(
+                        TemplateCode: NotificationTemplateCodes.TransferExpiredCustomer,
+                        Tokens: tokens,
+                        Data: payloadData,
+                        DeduplicationKeyPrefix: $"xfer-exp-cust-{transfer.Id}"),
+                    [transfer.Agreement.CustomerId],
+                    ct);
+
+                if (isCrossFacility && notificationSettings.NotifyDestinationFacilityOnCrossTransfer)
+                {
+                    await notificationService.DispatchToFacilityRolesAsync(
+                        new NotificationDispatchRequest(
+                            TemplateCode: NotificationTemplateCodes.IncomingCrossFacilityTransferCancelled,
+                            Tokens: tokens,
+                            Data: payloadData,
+                            DeduplicationKeyPrefix: $"xfer-in-exp-{transfer.Id}"),
+                        targetFacilityId,
+                        notificationSettings.DestinationFacilityTransferRoles,
+                        ct);
+                }
+            }
+
+            if (realtimeNotifier != null && isCrossFacility)
+            {
+                await realtimeNotifier.SendTransferRequestUpdateAsync(targetFacilityId, payloadData);
+            }
         }
     }
 }

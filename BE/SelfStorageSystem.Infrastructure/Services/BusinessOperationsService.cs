@@ -6,7 +6,9 @@ using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
 using SelfStorageSystem.Application.Interfaces;
+using SelfStorageSystem.Application.Settings;
 using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Contracts.Operations;
 using SelfStorageSystem.Domain.Constants;
@@ -17,8 +19,12 @@ using SelfStorageSystem.Infrastructure.Persistence;
 
 namespace SelfStorageSystem.Infrastructure.Services;
 
-public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusinessOperationsService
+public sealed class BusinessOperationsService(
+    SelfStorageDbContext db,
+    INotificationService? notificationService = null,
+    IOptions<NotificationSettings>? notificationOptions = null) : IBusinessOperationsService
 {
+    private readonly NotificationSettings _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
     public async Task<PagedResult<OperationsRateDto>> GetRatesAsync(
         OperationsRateQueryParameters query, CancellationToken ct = default)
     {
@@ -81,6 +87,12 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
             (request.ValidTo == null || r.ValidFrom < request.ValidTo), ct))
             throw AppException.FromError(OperationsErrors.RateOverlap);
 
+        var isNewOrPricingChanged = existing is null
+            || existing.MonthlyRate != request.MonthlyRate
+            || existing.DepositAmount != deposit
+            || existing.BookingFee != request.BookingFee
+            || existing.ValidFrom != request.ValidFrom;
+
         var old = existing is null ? null : JsonSerializer.Serialize(MapRate(existing));
         var rate = existing ?? new FacilityRate { CreatedAt = DateTimeOffset.UtcNow, CreatedBy = actorUserId };
         rate.FacilityId = facility.Id;
@@ -95,6 +107,10 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         if (existing is null) db.FacilityRates.Add(rate);
         await SaveWithAuditAsync(actorUserId, nameof(FacilityRate), existing?.Id.ToString() ??
             $"{rate.FacilityId}:{rate.UnitTypeId}:{rate.ValidFrom:yyyy-MM-dd}", old, MapRate(rate), ct);
+
+        if (isNewOrPricingChanged)
+            await NotifyRateChangedAsync(rate, ct);
+
         return MapRate(rate);
     }
 
@@ -282,6 +298,12 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
             f.Code.ToUpper() == code && (f.ValidTo == null || request.ValidFrom < f.ValidTo) &&
             (request.ValidTo == null || f.ValidFrom < request.ValidTo), ct))
             throw AppException.FromError(OperationsErrors.FeeOverlap);
+        var isNewOrPricingChanged = existing is null
+            || existing.Amount != request.Amount
+            || existing.RatePercent != request.RatePercent
+            || existing.ValidFrom != request.ValidFrom
+            || existing.IsActive != request.IsActive;
+
         var old = existing is null ? null : JsonSerializer.Serialize(MapFee(existing));
         var fee = existing ?? new FeeRule { CreatedAt = DateTimeOffset.UtcNow, CreatedBy = actorUserId };
         fee.FacilityId = request.FacilityId;
@@ -299,6 +321,10 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         if (existing is null) db.FeeRules.Add(fee);
         await SaveWithAuditAsync(actorUserId, nameof(FeeRule), existing?.Id.ToString() ??
             $"{request.FacilityId}:{code}:{request.ValidFrom:yyyy-MM-dd}", old, MapFee(fee), ct);
+
+        if (isNewOrPricingChanged && fee.IsActive)
+            await NotifyFeeRuleChangedAsync(fee, request.Reason, ct);
+
         return await EnrichFeeDtoAsync(fee, ct);
     }
 
@@ -476,6 +502,10 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         };
         db.Promotions.Add(promotion);
         await SaveWithAuditAsync(actorUserId, nameof(Promotion), code, null, MapPromotion(promotion), ct);
+        if (promotion.IsActive)
+        {
+            await NotifyPromotionLaunchedAsync(promotion, ct);
+        }
         return MapPromotion(promotion);
     }
 
@@ -486,9 +516,14 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         await EnsureActorAsync(actorUserId, ct);
         var promotion = await db.Promotions.Include(p => p.PromotionRules).FirstOrDefaultAsync(p => p.Id == id, ct)
             ?? throw AppException.FromError(OperationsErrors.PromotionNotFound);
+        var wasActive = promotion.IsActive;
         var old = JsonSerializer.Serialize(MapPromotion(promotion));
         promotion.IsActive = request.IsActive!.Value;
         await SaveWithAuditAsync(actorUserId, nameof(Promotion), id.ToString(), old, MapPromotion(promotion), ct);
+        if (!wasActive && promotion.IsActive)
+        {
+            await NotifyPromotionLaunchedAsync(promotion, ct);
+        }
         return MapPromotion(promotion);
     }
 
@@ -757,6 +792,189 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         Rules = p.PromotionRules.OrderBy(r => r.RuleType).Select(r => new OperationsPromotionRuleDto
         { Id = r.Id, RuleType = r.RuleType, Operator = r.Operator, RuleValue = r.RuleValue }).ToList()
     };
+
+    private async Task NotifyRateChangedAsync(FacilityRate rate, CancellationToken ct)
+    {
+        if (notificationService is null || !_notificationSettings.NotifyCustomersOnRateChange)
+            return;
+
+        var culture = ResolveNotificationCulture();
+        var effectiveFrom = rate.ValidFrom.ToString(_notificationSettings.DateFormat, culture);
+        var effectiveToClause = rate.ValidTo.HasValue
+            ? $" đến {rate.ValidTo.Value.ToString(_notificationSettings.DateFormat, culture)}"
+            : string.Empty;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["FacilityName"] = rate.Facility?.Name ?? NotificationDefaults.SystemWideLabel,
+            ["UnitTypeName"] = rate.UnitType?.Name ?? rate.UnitTypeId.ToString(CultureInfo.InvariantCulture),
+            ["MonthlyRate"] = FormatMoney(rate.MonthlyRate, culture),
+            ["DepositAmount"] = FormatMoney(rate.DepositAmount, culture),
+            ["BookingFee"] = FormatMoney(rate.BookingFee, culture),
+            ["EffectiveFrom"] = effectiveFrom,
+            ["EffectiveToClause"] = effectiveToClause
+        };
+
+        var scopeFacilityId = _notificationSettings.ScopeRateNotificationsToFacilityCustomersOnly
+            ? rate.FacilityId
+            : (long?)null;
+
+        await notificationService.DispatchToActiveCustomersAsync(
+            new NotificationDispatchRequest(
+                TemplateCode: NotificationTemplateCodes.PriceRateUpdated,
+                Tokens: tokens,
+                Data: new
+                {
+                    rateId = rate.Id,
+                    facilityId = rate.FacilityId,
+                    facilityName = rate.Facility?.Name,
+                    unitTypeId = rate.UnitTypeId,
+                    unitTypeName = rate.UnitType?.Name,
+                    monthlyRate = rate.MonthlyRate,
+                    depositAmount = rate.DepositAmount,
+                    bookingFee = rate.BookingFee,
+                    validFrom = rate.ValidFrom,
+                    validTo = rate.ValidTo
+                },
+                DeduplicationKeyPrefix: $"rate-upd-{rate.Id}-{rate.ValidFrom:yyyyMMdd}-{rate.MonthlyRate:0}"),
+            scopeFacilityId,
+            ct);
+    }
+
+    private async Task NotifyFeeRuleChangedAsync(FeeRule fee, string? requestReason, CancellationToken ct)
+    {
+        if (notificationService is null || !_notificationSettings.NotifyCustomersOnFeeRuleChange)
+            return;
+
+        var culture = ResolveNotificationCulture();
+        var effectiveFrom = fee.ValidFrom.ToString(_notificationSettings.DateFormat, culture);
+        var effectiveToClause = fee.ValidTo.HasValue
+            ? $" đến {fee.ValidTo.Value.ToString(_notificationSettings.DateFormat, culture)}"
+            : string.Empty;
+        var feeValue = fee.CalculationMethod == OperationsConstants.PercentageCalculationMethod
+            ? $"{fee.RatePercent ?? 0m:0.##}%"
+            : FormatMoney(fee.Amount ?? 0m, culture);
+        var feeLabel = await ResolveFeeDisplayLabelAsync(fee, ct);
+        var scopeName = fee.Facility?.Name ?? NotificationDefaults.SystemWideLabel;
+        var reason = !string.IsNullOrWhiteSpace(requestReason)
+            ? requestReason.Trim()
+            : ExtractJsonStringProperty(fee.Conditions, "reason") ?? fee.Code;
+
+        var tokens = new Dictionary<string, string?>
+        {
+            ["FeeLabel"] = feeLabel,
+            ["ScopeName"] = scopeName,
+            ["FeeValue"] = feeValue,
+            ["EffectiveFrom"] = effectiveFrom,
+            ["EffectiveToClause"] = effectiveToClause,
+            ["Reason"] = reason
+        };
+
+        var scopeFacilityId = _notificationSettings.ScopeFeeNotificationsToFacilityCustomersOnly
+            ? fee.FacilityId
+            : null;
+
+        await notificationService.DispatchToActiveCustomersAsync(
+            new NotificationDispatchRequest(
+                TemplateCode: NotificationTemplateCodes.FeeRuleUpdated,
+                Tokens: tokens,
+                Data: new
+                {
+                    feeRuleId = fee.Id,
+                    code = fee.Code,
+                    feeType = fee.FeeType,
+                    calculationMethod = fee.CalculationMethod,
+                    amount = fee.Amount,
+                    ratePercent = fee.RatePercent,
+                    facilityId = fee.FacilityId,
+                    unitTypeId = ResolveUnitTypeId(null, fee.Conditions),
+                    validFrom = fee.ValidFrom,
+                    validTo = fee.ValidTo,
+                    reason
+                },
+                DeduplicationKeyPrefix: $"fee-upd-{fee.Id}-{fee.ValidFrom:yyyyMMdd}-{fee.Amount ?? fee.RatePercent ?? 0m:0.##}"),
+            scopeFacilityId,
+            ct);
+    }
+
+    private async Task<string> ResolveFeeDisplayLabelAsync(FeeRule fee, CancellationToken ct)
+    {
+        var baseLabel = _notificationSettings.FeeTypeLabels.TryGetValue(fee.FeeType, out var configuredLabel)
+            ? configuredLabel
+            : (NotificationSettings.CreateDefaultFeeTypeLabels().TryGetValue(fee.FeeType, out var defaultLabel)
+                ? defaultLabel
+                : fee.Code);
+
+        if (fee.FeeType == OperationsConstants.CleaningFeeType)
+        {
+            var unitTypeId = ResolveUnitTypeId(null, fee.Conditions);
+            var unitTypeName = unitTypeId.HasValue
+                ? await db.UnitTypes.AsNoTracking()
+                    .Where(u => u.Id == unitTypeId.Value)
+                    .Select(u => u.Name)
+                    .FirstOrDefaultAsync(ct)
+                : null;
+            return string.IsNullOrWhiteSpace(unitTypeName) ? baseLabel : $"{baseLabel} ({unitTypeName})";
+        }
+
+        return baseLabel;
+    }
+
+    private CultureInfo ResolveNotificationCulture()
+    {
+        try
+        {
+            return CultureInfo.GetCultureInfo(_notificationSettings.CultureName);
+        }
+        catch (CultureNotFoundException)
+        {
+            return CultureInfo.InvariantCulture;
+        }
+    }
+
+    private string FormatMoney(decimal value, CultureInfo culture) =>
+        $"{value.ToString("N0", culture)}{_notificationSettings.CurrencySuffix}";
+
+    private async Task NotifyPromotionLaunchedAsync(Promotion promo, CancellationToken ct)
+    {
+        if (notificationService == null || !_notificationSettings.NotifyCustomersOnPromotionLaunched) return;
+
+        var culture = ResolveNotificationCulture();
+        var discountDisplay = string.Equals(promo.DiscountType, PromotionDiscountTypeConstants.Percentage, StringComparison.OrdinalIgnoreCase)
+            ? $"{promo.DiscountValue.ToString("0.##", culture)}%"
+            : FormatMoney(promo.DiscountValue, culture);
+
+        var facilityRule = promo.PromotionRules
+            .FirstOrDefault(r => string.Equals(r.RuleType, PromotionRuleTypeConstants.Facility, StringComparison.OrdinalIgnoreCase)
+                              && string.Equals(r.Operator, OperationsConstants.EqualOperator, StringComparison.OrdinalIgnoreCase));
+        long? scopeFacilityId = long.TryParse(facilityRule?.RuleValue, out var parsedFacId) && parsedFacId > 0
+            ? parsedFacId
+            : null;
+
+        await notificationService.DispatchToActiveCustomersAsync(
+            new NotificationDispatchRequest(
+                TemplateCode: NotificationTemplateCodes.PromotionLaunched,
+                Tokens: new Dictionary<string, string?>
+                {
+                    ["PromoCode"] = promo.Code,
+                    ["PromoName"] = promo.Name,
+                    ["DiscountDisplay"] = discountDisplay,
+                    ["ValidFrom"] = _notificationSettings.FormatDate(promo.ValidFrom),
+                    ["ValidTo"] = _notificationSettings.FormatDate(promo.ValidTo)
+                },
+                Data: new
+                {
+                    promotionId = promo.Id,
+                    promoCode = promo.Code,
+                    discountType = promo.DiscountType,
+                    discountValue = promo.DiscountValue,
+                    validFrom = promo.ValidFrom,
+                    validTo = promo.ValidTo
+                },
+                DeduplicationKeyPrefix: $"promo-launch-{promo.Id}-{promo.ValidFrom:yyyyMMdd}"),
+            scopeFacilityId,
+            ct);
+    }
 
     private static OperationsFacilityDto MapFacility(Facility f) => new()
     {
