@@ -210,7 +210,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-            // Generate automatic invoice for damage charge
+            // Generate automatic invoice for approved ticket charge (Flow 7 damage / issue compensation)
 
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
 

@@ -334,6 +334,59 @@ public class AdminController : ControllerBase
         return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Fee rule saved successfully."));
     }
 
+    /// <summary>
+    /// Tổng quan biểu phí chuyển cơ sở và biểu phí vệ sinh kho cũ theo UnitType cùng lịch sử thay đổi.
+    /// </summary>
+    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [HttpGet("pricing/transfer-fees")]
+    [ProducesResponseType(typeof(ApiResponse<AdminTransferFeeOverviewDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTransferFeeOverview(
+        [FromQuery] DateOnly? effectiveOn,
+        CancellationToken cancellationToken)
+    {
+        var result = await _operationsService.GetTransferFeeOverviewAsync(effectiveOn, cancellationToken);
+        return Ok(ApiResponse<AdminTransferFeeOverviewDto>.Ok(result, "Retrieved transfer fee configuration successfully."));
+    }
+
+    /// <summary>
+    /// Cập nhật phí xử lý chuyển cơ sở (chỉ SystemAdministrator, không âm, bắt buộc lý do & audit, không hồi tố).
+    /// </summary>
+    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [HttpPut("pricing/transfer-processing-fee")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> UpsertTransferProcessingFee(
+        [FromBody] AdminUpsertTransferProcessingFeeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var adminUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+
+        var result = await _operationsService.UpsertTransferProcessingFeeAsync(request, adminUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Transfer processing fee saved successfully."));
+    }
+
+    /// <summary>
+    /// Thiết lập / cập nhật phí vệ sinh kho cũ theo từng UnitType (chỉ SystemAdministrator, có ngày hiệu lực & audit).
+    /// </summary>
+    [Authorize(Roles = RoleConstants.SystemAdministrator)]
+    [HttpPut("pricing/cleaning-fees")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsFeeDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> UpsertOldUnitCleaningFee(
+        [FromBody] AdminUpsertOldUnitCleaningFeeRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var adminUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify administrator identity from token."));
+
+        var result = await _operationsService.UpsertOldUnitCleaningFeeAsync(request, adminUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsFeeDto>.Ok(result, "Old-unit cleaning fee saved successfully."));
+    }
+
     // ==========================================
     // HELPER
     // ==========================================

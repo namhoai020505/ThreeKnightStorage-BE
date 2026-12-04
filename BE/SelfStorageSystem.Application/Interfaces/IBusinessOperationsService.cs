@@ -10,6 +10,9 @@ public interface IBusinessOperationsService
     Task<IReadOnlyList<OperationsRateDto>> BulkUpsertRatesAsync(BulkUpsertRatesRequest request, long actorUserId, CancellationToken cancellationToken = default);
     Task<PagedResult<OperationsFeeDto>> GetFeesAsync(OperationsFeeQueryParameters query, CancellationToken cancellationToken = default);
     Task<OperationsFeeDto> UpsertFeeAsync(OperationsUpsertFeeRequest request, long actorUserId, CancellationToken cancellationToken = default);
+    Task<AdminTransferFeeOverviewDto> GetTransferFeeOverviewAsync(DateOnly? effectiveOn = null, CancellationToken cancellationToken = default);
+    Task<OperationsFeeDto> UpsertTransferProcessingFeeAsync(AdminUpsertTransferProcessingFeeRequest request, long actorUserId, CancellationToken cancellationToken = default);
+    Task<OperationsFeeDto> UpsertOldUnitCleaningFeeAsync(AdminUpsertOldUnitCleaningFeeRequest request, long actorUserId, CancellationToken cancellationToken = default);
     Task<PagedResult<OperationsPromotionDto>> GetPromotionsAsync(OperationsPromotionQueryParameters query, CancellationToken cancellationToken = default);
     Task<OperationsPromotionDto> CreatePromotionAsync(OperationsCreatePromotionRequest request, long actorUserId, CancellationToken cancellationToken = default);
     Task<OperationsPromotionDto> UpdatePromotionStatusAsync(long id, OperationsUpdatePromotionStatusRequest request, long actorUserId, CancellationToken cancellationToken = default);

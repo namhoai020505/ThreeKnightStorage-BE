@@ -76,6 +76,9 @@ public class OperationsFeeDto
     public bool IsActive { get; set; }
     public long? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public long? UnitTypeId { get; set; }
+    public string? UnitTypeName { get; set; }
+    public string? Reason { get; set; }
 }
 
 public class OperationsUpsertFeeRequest : IValidatableObject
@@ -86,6 +89,12 @@ public class OperationsUpsertFeeRequest : IValidatableObject
     /// <summary>Null applies the rule globally.</summary>
     [Range(OperationsConstants.MinEntityId, long.MaxValue)]
     public long? FacilityId { get; set; }
+
+    [Range(OperationsConstants.MinEntityId, long.MaxValue)]
+    public long? UnitTypeId { get; set; }
+
+    [MaxLength(OperationsConstants.MaxTextLength)]
+    public string? Reason { get; set; }
 
     [Required, MaxLength(OperationsConstants.MaxTextLength)]
     public string Code { get; set; } = string.Empty;
@@ -167,4 +176,89 @@ public class BulkRateItemRequest
     public decimal? DepositAmount { get; set; }
 
     public decimal BookingFee { get; set; }
+}
+
+public class AdminUpsertTransferProcessingFeeRequest : IValidatableObject
+{
+    public long? Id { get; set; }
+
+    [Range(typeof(decimal), OperationsConstants.MinMoneyText, OperationsConstants.MaxMoneyText, ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)]
+    public decimal Amount { get; set; }
+
+    public DateOnly ValidFrom { get; set; }
+
+    public DateOnly? ValidTo { get; set; }
+
+    [Required, MaxLength(OperationsConstants.MaxTextLength)]
+    public string Reason { get; set; } = string.Empty;
+
+    public bool IsActive { get; set; } = true;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (ValidFrom == default)
+            yield return new ValidationResult("ValidFrom is required.", new[] { nameof(ValidFrom) });
+        if (ValidTo.HasValue && ValidTo.Value <= ValidFrom)
+            yield return new ValidationResult("ValidTo must be later than ValidFrom.", new[] { nameof(ValidTo) });
+        if (string.IsNullOrWhiteSpace(Reason))
+            yield return new ValidationResult("Reason is required.", new[] { nameof(Reason) });
+        if (decimal.Round(Amount, OperationsConstants.MoneyDecimalPlaces) != Amount)
+            yield return new ValidationResult("Amount supports at most two decimal places.", new[] { nameof(Amount) });
+    }
+}
+
+public class AdminUpsertOldUnitCleaningFeeRequest : IValidatableObject
+{
+    public long? Id { get; set; }
+
+    public long? FacilityId { get; set; }
+
+    [Range(OperationsConstants.MinEntityId, long.MaxValue)]
+    public long UnitTypeId { get; set; }
+
+    [Range(typeof(decimal), OperationsConstants.MinMoneyText, OperationsConstants.MaxMoneyText, ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)]
+    public decimal Amount { get; set; }
+
+    public DateOnly ValidFrom { get; set; }
+
+    public DateOnly? ValidTo { get; set; }
+
+    [Required, MaxLength(OperationsConstants.MaxTextLength)]
+    public string Reason { get; set; } = string.Empty;
+
+    public bool IsActive { get; set; } = true;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (UnitTypeId <= 0)
+            yield return new ValidationResult("UnitTypeId is required.", new[] { nameof(UnitTypeId) });
+        if (ValidFrom == default)
+            yield return new ValidationResult("ValidFrom is required.", new[] { nameof(ValidFrom) });
+        if (ValidTo.HasValue && ValidTo.Value <= ValidFrom)
+            yield return new ValidationResult("ValidTo must be later than ValidFrom.", new[] { nameof(ValidTo) });
+        if (string.IsNullOrWhiteSpace(Reason))
+            yield return new ValidationResult("Reason is required.", new[] { nameof(Reason) });
+        if (decimal.Round(Amount, OperationsConstants.MoneyDecimalPlaces) != Amount)
+            yield return new ValidationResult("Amount supports at most two decimal places.", new[] { nameof(Amount) });
+    }
+}
+
+public class AdminFeeAuditEntryDto
+{
+    public long AuditLogId { get; set; }
+    public string EntityId { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public long? ActorUserId { get; set; }
+    public string? ActorEmail { get; set; }
+    public string? Reason { get; set; }
+    public DateTimeOffset OccurredAt { get; set; }
+    public string? OldValues { get; set; }
+    public string? NewValues { get; set; }
+}
+
+public class AdminTransferFeeOverviewDto
+{
+    public IReadOnlyList<OperationsFeeDto> ProcessingFees { get; set; } = Array.Empty<OperationsFeeDto>();
+    public IReadOnlyList<OperationsFeeDto> CleaningFees { get; set; } = Array.Empty<OperationsFeeDto>();
+    public IReadOnlyList<AdminFeeAuditEntryDto> AuditHistory { get; set; } = Array.Empty<AdminFeeAuditEntryDto>();
 }

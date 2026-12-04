@@ -200,12 +200,83 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         var type = request.FeeType.Trim().ToLowerInvariant();
         var method = request.CalculationMethod.Trim().ToLowerInvariant();
         var conditions = ValidateFeeConditions(request, type, method);
+
+        var isTransferFee = type == OperationsConstants.TransferProcessingFeeType;
+        var isCleaningFee = type == OperationsConstants.CleaningFeeType;
+        long? cleaningUnitTypeId = null;
+
+        if (isTransferFee || isCleaningFee)
+        {
+            if (string.IsNullOrWhiteSpace(request.Reason))
+                throw AppException.FromError(OperationsErrors.FeeChangeReasonRequired);
+
+            if (method != OperationsConstants.FlatCalculationMethod || !request.Amount.HasValue)
+                throw AppException.FromError(OperationsErrors.InvalidFeeRule);
+        }
+
+        if (isTransferFee)
+        {
+            if (request.FacilityId.HasValue)
+                throw AppException.FromError(OperationsErrors.InvalidFeeRule);
+
+            code = OperationsConstants.CrossFacilityProcessingFeeCode;
+            if (request.Amount!.Value < OperationsConstants.MinMoney || request.Amount.Value > OperationsConstants.MaxMoney)
+                throw AppException.FromError(OperationsErrors.InvalidMoney);
+
+            conditions = SerializeTransferFeeConditions(conditions, null, request.Reason!.Trim(), "cross_facility");
+        }
+        else if (isCleaningFee)
+        {
+            cleaningUnitTypeId = ResolveUnitTypeId(request.UnitTypeId, conditions);
+            if (!cleaningUnitTypeId.HasValue || cleaningUnitTypeId.Value <= 0)
+                throw AppException.FromError(OperationsErrors.CleaningFeeUnitTypeRequired);
+
+            if (!await db.UnitTypes.AnyAsync(t => t.Id == cleaningUnitTypeId.Value && t.IsActive, ct))
+                throw AppException.FromError(OperationsErrors.UnitTypeNotFound);
+
+            code = $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{cleaningUnitTypeId.Value}";
+            conditions = SerializeTransferFeeConditions(conditions, cleaningUnitTypeId.Value, request.Reason!.Trim(), "old_unit_cleaning");
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Reason))
+        {
+            conditions = SerializeTransferFeeConditions(conditions, request.UnitTypeId, request.Reason.Trim(), null);
+        }
+
         var existing = request.Id.HasValue
             ? await db.FeeRules.FirstOrDefaultAsync(f => f.Id == request.Id, ct)
             : await db.FeeRules.FirstOrDefaultAsync(f => f.FacilityId == request.FacilityId &&
                 f.Code.ToUpper() == code && f.ValidFrom == request.ValidFrom, ct);
         if (request.Id.HasValue && existing is null)
             throw AppException.FromError(OperationsErrors.FeeNotFound);
+
+        if (existing is not null && (isTransferFee || isCleaningFee ||
+            existing.FeeType == OperationsConstants.TransferProcessingFeeType ||
+            existing.FeeType == OperationsConstants.CleaningFeeType))
+        {
+            var isReferenced = await db.UnitTransferRequests.AnyAsync(
+                t => t.ProcessingFeeRuleId == existing.Id || t.CleaningFeeRuleId == existing.Id, ct);
+            var alreadyEffective = existing.ValidFrom < BusinessDateToday();
+
+            if (isReferenced || alreadyEffective)
+            {
+                var coreChanged = existing.FacilityId != request.FacilityId
+                    || !string.Equals(existing.Code, code, StringComparison.OrdinalIgnoreCase)
+                    || existing.FeeType != type
+                    || existing.CalculationMethod != method
+                    || existing.Amount != request.Amount
+                    || existing.RatePercent != request.RatePercent
+                    || existing.ValidFrom != request.ValidFrom
+                    || existing.IsActive != request.IsActive;
+                if (coreChanged)
+                    throw AppException.FromError(OperationsErrors.FeeRuleInUse);
+
+                if (request.ValidTo.HasValue && await db.UnitTransferRequests.AnyAsync(
+                    t => (t.ProcessingFeeRuleId == existing.Id || t.CleaningFeeRuleId == existing.Id)
+                         && t.MoveOutDate >= request.ValidTo.Value, ct))
+                    throw AppException.FromError(OperationsErrors.FeeRuleInUse);
+            }
+        }
+
         var id = existing?.Id ?? 0;
         if (await db.FeeRules.AnyAsync(f => f.Id != id && f.FacilityId == request.FacilityId &&
             f.Code.ToUpper() == code && (f.ValidTo == null || request.ValidFrom < f.ValidTo) &&
@@ -228,7 +299,119 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         if (existing is null) db.FeeRules.Add(fee);
         await SaveWithAuditAsync(actorUserId, nameof(FeeRule), existing?.Id.ToString() ??
             $"{request.FacilityId}:{code}:{request.ValidFrom:yyyy-MM-dd}", old, MapFee(fee), ct);
-        return MapFee(fee);
+        return await EnrichFeeDtoAsync(fee, ct);
+    }
+
+    public async Task<AdminTransferFeeOverviewDto> GetTransferFeeOverviewAsync(
+        DateOnly? effectiveOn = null, CancellationToken ct = default)
+    {
+        var rulesQuery = db.FeeRules
+            .AsNoTracking()
+            .Include(r => r.Facility)
+            .Where(r => r.FeeType == OperationsConstants.TransferProcessingFeeType
+                     || r.FeeType == OperationsConstants.CleaningFeeType);
+
+        if (effectiveOn.HasValue)
+        {
+            var date = effectiveOn.Value;
+            rulesQuery = rulesQuery.Where(r => r.IsActive && r.ValidFrom <= date && (r.ValidTo == null || r.ValidTo > date));
+        }
+
+        var rules = await rulesQuery
+            .OrderBy(r => r.FeeType)
+            .ThenBy(r => r.Code)
+            .ThenByDescending(r => r.ValidFrom)
+            .ToListAsync(ct);
+
+        var unitTypeNames = await db.UnitTypes.AsNoTracking()
+            .ToDictionaryAsync(u => u.Id, u => u.Name, ct);
+
+        var processingFees = new List<OperationsFeeDto>();
+        var cleaningFees = new List<OperationsFeeDto>();
+
+        foreach (var rule in rules)
+        {
+            var dto = MapFee(rule);
+            if (dto.UnitTypeId.HasValue && unitTypeNames.TryGetValue(dto.UnitTypeId.Value, out var unitTypeName))
+                dto.UnitTypeName = unitTypeName;
+
+            if (rule.FeeType == OperationsConstants.TransferProcessingFeeType)
+                processingFees.Add(dto);
+            else
+                cleaningFees.Add(dto);
+        }
+
+        var auditRows = await db.AuditLogs
+            .AsNoTracking()
+            .Include(a => a.ActorUser)
+            .Where(a => a.EntityType == nameof(FeeRule))
+            .OrderByDescending(a => a.OccurredAt)
+            .ThenByDescending(a => a.Id)
+            .Take(50)
+            .ToListAsync(ct);
+
+        var auditHistory = auditRows.Select(a => new AdminFeeAuditEntryDto
+        {
+            AuditLogId = a.Id,
+            EntityId = a.EntityId,
+            Action = a.Action,
+            ActorUserId = a.ActorUserId,
+            ActorEmail = a.ActorUser?.Email,
+            Reason = ExtractJsonStringProperty(a.NewValues, "Reason") ?? ExtractJsonStringProperty(a.NewValues, "reason"),
+            OccurredAt = a.OccurredAt,
+            OldValues = a.OldValues,
+            NewValues = a.NewValues
+        }).ToList();
+
+        return new AdminTransferFeeOverviewDto
+        {
+            ProcessingFees = processingFees,
+            CleaningFees = cleaningFees,
+            AuditHistory = auditHistory
+        };
+    }
+
+    public Task<OperationsFeeDto> UpsertTransferProcessingFeeAsync(
+        AdminUpsertTransferProcessingFeeRequest request, long actorUserId, CancellationToken ct = default)
+    {
+        var upsert = new OperationsUpsertFeeRequest
+        {
+            Id = request.Id,
+            FacilityId = null,
+            Code = OperationsConstants.CrossFacilityProcessingFeeCode,
+            FeeType = OperationsConstants.TransferProcessingFeeType,
+            CalculationMethod = OperationsConstants.FlatCalculationMethod,
+            Amount = request.Amount,
+            GraceDays = 0,
+            Conditions = "{}",
+            ValidFrom = request.ValidFrom,
+            ValidTo = request.ValidTo,
+            IsActive = request.IsActive,
+            Reason = request.Reason
+        };
+        return UpsertFeeAsync(upsert, actorUserId, ct);
+    }
+
+    public Task<OperationsFeeDto> UpsertOldUnitCleaningFeeAsync(
+        AdminUpsertOldUnitCleaningFeeRequest request, long actorUserId, CancellationToken ct = default)
+    {
+        var upsert = new OperationsUpsertFeeRequest
+        {
+            Id = request.Id,
+            FacilityId = request.FacilityId,
+            UnitTypeId = request.UnitTypeId,
+            Code = $"{OperationsConstants.OldUnitCleaningFeeCodePrefix}{request.UnitTypeId}",
+            FeeType = OperationsConstants.CleaningFeeType,
+            CalculationMethod = OperationsConstants.FlatCalculationMethod,
+            Amount = request.Amount,
+            GraceDays = 0,
+            Conditions = "{}",
+            ValidFrom = request.ValidFrom,
+            ValidTo = request.ValidTo,
+            IsActive = request.IsActive,
+            Reason = request.Reason
+        };
+        return UpsertFeeAsync(upsert, actorUserId, ct);
     }
 
     public async Task<PagedResult<OperationsPromotionDto>> GetPromotionsAsync(
@@ -469,13 +652,100 @@ public sealed class BusinessOperationsService(SelfStorageDbContext db) : IBusine
         ValidFrom = rate.ValidFrom, ValidTo = rate.ValidTo, CreatedBy = rate.CreatedBy, CreatedAt = rate.CreatedAt
     };
 
+    private async Task<OperationsFeeDto> EnrichFeeDtoAsync(FeeRule fee, CancellationToken ct)
+    {
+        var dto = MapFee(fee);
+        if (dto.UnitTypeId.HasValue)
+        {
+            dto.UnitTypeName = await db.UnitTypes.AsNoTracking()
+                .Where(u => u.Id == dto.UnitTypeId.Value)
+                .Select(u => u.Name)
+                .FirstOrDefaultAsync(ct);
+        }
+        return dto;
+    }
+
+    private static DateOnly BusinessDateToday()
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(TimezoneConstants.DefaultVietnam);
+            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).DateTime);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return DateOnly.FromDateTime(DateTimeOffset.UtcNow.UtcDateTime);
+        }
+    }
+
+    private static long? ResolveUnitTypeId(long? explicitUnitTypeId, string conditionsJson)
+    {
+        if (explicitUnitTypeId.HasValue && explicitUnitTypeId.Value > 0)
+            return explicitUnitTypeId.Value;
+
+        if (string.IsNullOrWhiteSpace(conditionsJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(conditionsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("unit_type_id", out var el) &&
+                el.ValueKind == JsonValueKind.Number &&
+                el.TryGetInt64(out var id))
+            {
+                return id;
+            }
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static string SerializeTransferFeeConditions(string baseConditionsJson, long? unitTypeId, string? reason, string? scope)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(baseConditionsJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, object?>>(baseConditionsJson);
+                if (parsed != null)
+                {
+                    foreach (var kv in parsed) dict[kv.Key] = kv.Value;
+                }
+            }
+            catch (JsonException) { }
+        }
+        if (!string.IsNullOrWhiteSpace(scope)) dict["scope"] = scope;
+        if (unitTypeId.HasValue && unitTypeId.Value > 0) dict["unit_type_id"] = unitTypeId.Value;
+        if (!string.IsNullOrWhiteSpace(reason)) dict["reason"] = reason;
+        return JsonSerializer.Serialize(dict);
+    }
+
+    private static string? ExtractJsonStringProperty(string? json, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty(propertyName, out var el) &&
+                el.ValueKind == JsonValueKind.String)
+            {
+                return el.GetString();
+            }
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
     private static OperationsFeeDto MapFee(FeeRule fee) => new()
     {
         Id = fee.Id, FacilityId = fee.FacilityId, FacilityName = fee.Facility?.Name,
         Code = fee.Code, FeeType = fee.FeeType, CalculationMethod = fee.CalculationMethod,
         Amount = fee.Amount, RatePercent = fee.RatePercent, GraceDays = fee.GraceDays,
         Conditions = fee.Conditions, ValidFrom = fee.ValidFrom, ValidTo = fee.ValidTo,
-        IsActive = fee.IsActive, CreatedBy = fee.CreatedBy, CreatedAt = fee.CreatedAt
+        IsActive = fee.IsActive, CreatedBy = fee.CreatedBy, CreatedAt = fee.CreatedAt,
+        UnitTypeId = ResolveUnitTypeId(null, fee.Conditions),
+        Reason = ExtractJsonStringProperty(fee.Conditions, "reason")
     };
 
     private static OperationsPromotionDto MapPromotion(Promotion p) => new()

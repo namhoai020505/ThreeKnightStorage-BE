@@ -340,7 +340,8 @@ CREATE TABLE [core].fee_rules (
     code nvarchar(255) NOT NULL,
     fee_type nvarchar(255) NOT NULL CHECK (fee_type IN (
         'late_fee', 'damage_fee', 'lost_key_fee', 'maintenance_fee',
-        'booking', 'booking_fee', 'tax', 'vat_tax', 'other'
+        'booking', 'booking_fee', 'tax', 'vat_tax',
+        'transfer_processing_fee', 'cleaning_fee', 'other'
     )),
     calculation_method nvarchar(255) NOT NULL CHECK (calculation_method IN ('flat', 'percentage', 'per_day')),
     amount numeric(14, 2) CHECK (amount IS NULL OR amount >= 0),
@@ -705,7 +706,13 @@ CREATE TABLE [core].unit_transfer_requests (
     penalty_amount decimal(18,2) NOT NULL DEFAULT 0,
     credit_amount decimal(18,2) NOT NULL DEFAULT 0,
     total_paid_amount decimal(18,2) NOT NULL DEFAULT 0,
+    processing_fee decimal(18,2) NOT NULL DEFAULT 0,
     cleaning_fee decimal(18,2) NOT NULL DEFAULT 0,
+    processing_fee_rule_id bigint REFERENCES [core].fee_rules(id) ON DELETE NO ACTION,
+    cleaning_fee_rule_id bigint REFERENCES [core].fee_rules(id) ON DELETE NO ACTION,
+    applied_policy_version_id bigint REFERENCES [core].policy_versions(id) ON DELETE NO ACTION,
+    fee_snapshot_json nvarchar(max) NOT NULL DEFAULT N'{}' CHECK (ISJSON(fee_snapshot_json) = 1),
+    customer_accepted_at datetimeoffset(7),
     reason nvarchar(255) NOT NULL,
     status nvarchar(255) NOT NULL DEFAULT 'pending_payment'
         CHECK (status IN ('pending_payment', 'paid', 'moved_out_in_transit', 'cancelled_overdue_move_out', 'pending', 'approved', 'scheduled', 'completed', 'rejected', 'cancelled')),
@@ -729,6 +736,12 @@ CREATE INDEX unit_transfer_requests_to_unit_id_idx ON [core].unit_transfer_reque
 CREATE INDEX unit_transfer_requests_requested_by_idx ON [core].unit_transfer_requests (requested_by);
 CREATE INDEX unit_transfer_requests_support_ticket_id_idx ON [core].unit_transfer_requests (support_ticket_id)
     WHERE support_ticket_id IS NOT NULL;
+CREATE INDEX unit_transfer_requests_processing_fee_rule_id_idx ON [core].unit_transfer_requests (processing_fee_rule_id)
+    WHERE processing_fee_rule_id IS NOT NULL;
+CREATE INDEX unit_transfer_requests_cleaning_fee_rule_id_idx ON [core].unit_transfer_requests (cleaning_fee_rule_id)
+    WHERE cleaning_fee_rule_id IS NOT NULL;
+CREATE INDEX unit_transfer_requests_applied_policy_version_id_idx ON [core].unit_transfer_requests (applied_policy_version_id)
+    WHERE applied_policy_version_id IS NOT NULL;
 CREATE INDEX unit_transfer_requests_reviewed_by_idx ON [core].unit_transfer_requests (reviewed_by)
     WHERE reviewed_by IS NOT NULL;
 CREATE UNIQUE INDEX unit_transfer_requests_one_open_uidx ON [core].unit_transfer_requests (agreement_id)
@@ -2697,7 +2710,7 @@ INSERT INTO [core].policy_versions (
 )
 
 VALUES
-    (1, 'rental_terms', '2026.1', '{"minimum_months":1,"billing_cycle":"monthly"}', CONVERT(date, '2026-01-01', 23), NULL, 5),
+    (1, 'rental_terms', '2026.1', '{"minimum_months":1,"billing_cycle":"monthly","basic_cleaning_included":false}', CONVERT(date, '2026-01-01', 23), NULL, 5),
     (2, 'deposit', '2026.1', '{"refund_after_checkout":1,"manager_approval":1}', CONVERT(date, '2026-01-01', 23), NULL, 5),
     (3, 'cancellation', '2026.1', '{"free_before_start_days":3}', CONVERT(date, '2026-01-01', 23), NULL, 5),
     (4, 'renewal', '2026.1', '{"invoice_days_before_expiry":7}', CONVERT(date, '2026-01-01', 23), NULL, 5),
@@ -2705,6 +2718,21 @@ VALUES
     (6, 'overdue', '2026.1', '{"grace_days":0,"late_fee_from_day":1,"suspend_access_from_day":1,"default_after_days":30}', CONVERT(date, '2026-01-01', 23), NULL, 5);
 
 SET IDENTITY_INSERT [core].[policy_versions] OFF;
+
+INSERT INTO [core].fee_rules (
+    facility_id, code, fee_type, calculation_method, amount,
+    grace_days, conditions, valid_from, valid_to, is_active, created_by
+)
+VALUES
+    (NULL, N'CROSS_FACILITY_PROCESSING_FEE', N'transfer_processing_fee', N'flat', 150000.00, 0, N'{"scope":"cross_facility","reason":"Initial default cross-facility transfer processing fee policy"}', CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_1', N'cleaning_fee', N'flat', 0.00,      0, N'{"scope":"old_unit_cleaning","unit_type_id":1,"reason":"Option 3 Hybrid: kho do kho nho mien phi ve sinh co ban"}',   CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_2', N'cleaning_fee', N'flat', 0.00,      0, N'{"scope":"old_unit_cleaning","unit_type_id":2,"reason":"Option 3 Hybrid: kho do kho vua mien phi ve sinh co ban"}',   CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_3', N'cleaning_fee', N'flat', 150000.00, 0, N'{"scope":"old_unit_cleaning","unit_type_id":3,"reason":"Option 3 Hybrid: phi ve sinh khu mui kho thuy hai san 6m2"}', CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_4', N'cleaning_fee', N'flat', 120000.00, 0, N'{"scope":"old_unit_cleaning","unit_type_id":4,"reason":"Option 3 Hybrid: phi ve sinh bao duong kho suoi 10m2"}',     CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_5', N'cleaning_fee', N'flat', 150000.00, 0, N'{"scope":"old_unit_cleaning","unit_type_id":5,"reason":"Option 3 Hybrid: phi ve sinh kho kiem soat khi hau 16m2"}', CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_6', N'cleaning_fee', N'flat', 0.00,      0, N'{"scope":"old_unit_cleaning","unit_type_id":6,"reason":"Option 3 Hybrid: tu khoa kho mini mien phi ve sinh co ban"}',  CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_7', N'cleaning_fee', N'flat', 100000.00, 0, N'{"scope":"old_unit_cleaning","unit_type_id":7,"reason":"Option 3 Hybrid: phi ve sinh khu mui kho lanh thuy hai san 3m2"}', CONVERT(date, '2026-01-01', 23), NULL, 1, 5),
+    (NULL, N'OLD_UNIT_CLEANING_UT_8', N'cleaning_fee', N'flat', 100000.00, 0, N'{"scope":"old_unit_cleaning","unit_type_id":8,"reason":"Option 3 Hybrid: phi ve sinh kho suoi vua 6m2"}',          CONVERT(date, '2026-01-01', 23), NULL, 1, 5);
 
 
 
