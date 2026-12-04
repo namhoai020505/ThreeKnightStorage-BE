@@ -78,6 +78,7 @@ public static class AuditEntityTypeConstants
     public const string Facility = "Facility";
     public const string StoredItem = "StoredItem";
     public const string StoredItemSnapshot = "StoredItemSnapshot";
+    public const string ShiftSwapRequest = "ShiftSwapRequest";
 }
 
 public static class LoginHistoryResultConstants

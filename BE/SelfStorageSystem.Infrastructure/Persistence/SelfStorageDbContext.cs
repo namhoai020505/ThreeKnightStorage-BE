@@ -51,6 +51,7 @@ public partial class SelfStorageDbContext : DbContext
     public virtual DbSet<Role> Roles { get; set; }
     public virtual DbSet<ServiceRating> ServiceRatings { get; set; }
     public virtual DbSet<ShiftAssignment> ShiftAssignments { get; set; }
+    public virtual DbSet<ShiftSwapRequest> ShiftSwapRequests { get; set; }
     public virtual DbSet<StaffFacilityAssignment> StaffFacilityAssignments { get; set; }
     public virtual DbSet<StaffShift> StaffShifts { get; set; }
     public virtual DbSet<StaffTask> StaffTasks { get; set; }

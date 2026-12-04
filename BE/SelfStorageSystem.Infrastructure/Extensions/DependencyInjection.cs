@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.Configure<RentalSettings>(configuration.GetSection(RentalSettings.SectionName));
         services.Configure<MediaSettings>(configuration.GetSection(MediaSettings.SectionName));
         services.Configure<NotificationSettings>(configuration.GetSection(NotificationSettings.SectionName));
+        services.Configure<ShiftSwapSettings>(configuration.GetSection(ShiftSwapSettings.SectionName));
 
         var pinProtectionKey = configuration["PIN_PROTECTION_KEY"] ?? configuration["SecuritySettings:PinProtectionKey"];
         PinProtectionHelper.Initialize(pinProtectionKey);
