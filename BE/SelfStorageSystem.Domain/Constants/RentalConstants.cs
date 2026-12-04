@@ -79,6 +79,14 @@ public static class TransferRequestStatusConstants
     public const string Requested = "pending";
 }
 
+public static class TransferTypeConstants
+{
+    public const string Upgrade = "upgrade";
+    public const string Downgrade = "downgrade";
+    public const string SameTier = "same_tier";
+    public const string Relocation = "relocation";
+}
+
 public static class AuthorizedMemberStatusConstants
 {
     public const string Active = "active";
@@ -238,7 +246,8 @@ public static class RentalPolicyConstants
     public const int MaxTransferTransitDays = 7;
     public const int MaxTransferReschedules = 2;
     public const int MaxTransfersPerAgreement = 2;
-    public const decimal DefaultCrossFacilityCleaningFee = 50000m;
+    [Obsolete("Deprecated flat fallback removed. Use FeeRules via PolicyVersion instead.")]
+    public const decimal DefaultCrossFacilityCleaningFee = 0m;
     public const int DefaultMaxFailedPinAttempts = 5;
     public const int DefaultPinLockoutDurationMinutes = 15;
     public const int DefaultQrTtlSeconds = 120;

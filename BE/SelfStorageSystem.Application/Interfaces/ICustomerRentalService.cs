@@ -25,6 +25,7 @@ public interface ICustomerRentalService
     Task<RevokeAuthorizedMemberResponseDto> RevokeAuthorizedMemberV1Async(long customerId, long agreementId, long memberId, CancellationToken cancellationToken = default);
     Task<TransferPreviewDto> GetTransferPreviewAsync(long customerId, long agreementId, long? requestedFacilityId = null, long? requestedUnitTypeId = null, DateOnly? moveOutDate = null, CancellationToken cancellationToken = default);
     Task<UnitTransferRequestDto> RequestUnitTransferAsync(long customerId, long agreementId, CreateTransferRequest request, CancellationToken cancellationToken = default);
+    Task<UnitTransferRequestDto> AcceptTransferFeesAsync(long customerId, long transferRequestId, AcceptTransferFeesRequest? request = null, CancellationToken cancellationToken = default);
     Task<UnitTransferRequestDto?> GetLatestTransferRequestAsync(long customerId, long agreementId, CancellationToken cancellationToken = default);
     Task<UnitTransferRequestDto> RescheduleTransferAsync(long customerId, long transferRequestId, RescheduleTransferRequest request, CancellationToken cancellationToken = default);
     Task<bool> CancelTransferRequestAsync(long customerId, long transferRequestId, CancellationToken cancellationToken = default);

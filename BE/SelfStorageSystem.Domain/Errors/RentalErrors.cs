@@ -112,6 +112,30 @@ public static class RentalErrors
     public static readonly Error EmptyTransferReason =
         Error.Validation("Rental.EmptyTransferReason", "Transfer reason is required.");
 
+    public static readonly Error TargetFacilityRateNotFound =
+        Error.Validation("Rental.TargetFacilityRateNotFound", "Cơ sở đích chưa có biểu giá hiệu lực cho loại kho và ngày áp dụng đã chọn.");
+
+    public static readonly Error TransferSupportTicketNotFound =
+        Error.NotFound("Rental.TransferSupportTicketNotFound", "Support ticket liên kết cho yêu cầu chuyển cơ sở không tồn tại hoặc không thuộc quyền sở hữu của bạn.");
+
+    public static readonly Error InvalidTransferSupportTicket =
+        Error.Validation("Rental.InvalidTransferSupportTicket", "Support ticket liên kết phải thuộc cùng hợp đồng, cơ sở hiện tại và chưa bị đóng/hủy.");
+
+    public static readonly Error TransferProcessingFeeNotConfigured =
+        Error.Validation("Rental.TransferProcessingFeeNotConfigured", "Chưa có biểu phí xử lý chuyển cơ sở đang hiệu lực cho ngày áp dụng đã chọn.");
+
+    public static readonly Error CleaningPolicyNotConfigured =
+        Error.Validation("Rental.CleaningPolicyNotConfigured", "Chính sách hợp đồng chưa khai báo rõ quy tắc thu hay miễn phí vệ sinh cơ bản kho cũ.");
+
+    public static readonly Error CleaningFeeNotConfigured =
+        Error.Validation("Rental.CleaningFeeNotConfigured", "Hợp đồng yêu cầu thu phí vệ sinh kho cũ nhưng chưa có biểu phí hiệu lực cho loại kho cũ.");
+
+    public static readonly Error TransferFeeAcceptanceRequired =
+        Error.Conflict("Rental.TransferFeeAcceptanceRequired", "Khách hàng phải xem báo giá tách dòng và chấp thuận mức phí trước khi phê duyệt hoặc thu tiền.");
+
+    public static readonly Error TransferNotApprovedForPayment =
+        Error.Conflict("Rental.TransferNotApprovedForPayment", "Yêu cầu chuyển kho chưa được khách chấp thuận và Manager phê duyệt nên chưa thể thu phí.");
+
     public static readonly Error AccessForbidden =
         Error.Forbidden("Rental.AccessForbidden", "You do not have permission to access this rental agreement.");
 

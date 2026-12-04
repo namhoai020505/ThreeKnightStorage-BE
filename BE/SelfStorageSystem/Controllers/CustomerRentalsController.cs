@@ -449,6 +449,28 @@ public class CustomerRentalsController : ControllerBase
     }
 
     /// <summary>
+    /// Confirms customer acceptance of the itemized transfer fee quote before Manager approval and payment collection.
+    /// </summary>
+    [HttpPost("transfer-requests/{transferRequestId:long}/accept-fees")]
+    [ProducesResponseType(typeof(ApiResponse<UnitTransferRequestDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> AcceptTransferFees(
+        [FromRoute] long transferRequestId,
+        [FromBody] AcceptTransferFeesRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCustomerId(out var customerId))
+        {
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
+        }
+
+        var result = await _rentalService.AcceptTransferFeesAsync(customerId, transferRequestId, request, cancellationToken);
+        return Ok(ApiResponse<UnitTransferRequestDto>.Ok(result, "Transfer fee quote accepted successfully."));
+    }
+
+    /// <summary>
     /// Cancels a pending rental agreement renewal request.
     /// </summary>
     [HttpPost("renewals/{renewalId:long}/cancel")]

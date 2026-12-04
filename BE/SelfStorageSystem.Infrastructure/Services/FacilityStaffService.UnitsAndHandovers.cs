@@ -903,7 +903,10 @@ public partial class FacilityStaffService : IFacilityStaffService
             if (transfer == null) throw AppException.FromError(StaffErrors.TransferNotFound);
 
             await ResolveFacilityIdAsync(employeeUserId, transfer.FromUnit.FacilityId, cancellationToken);
-            if (transfer.Status != TransferRequestStatusConstants.Paid && transfer.Status != TransferRequestStatusConstants.Scheduled)
+            var isReadyForMoveOut = transfer.Status == TransferRequestStatusConstants.Scheduled
+                || transfer.Status == TransferRequestStatusConstants.Approved
+                || (transfer.Status == TransferRequestStatusConstants.Paid && transfer.ReviewedAt.HasValue);
+            if (!isReadyForMoveOut)
                 throw AppException.FromError(StaffErrors.TransferNotReady);
 
             transfer.Status = TransferRequestStatusConstants.MovedOutInTransit;

@@ -156,6 +156,9 @@ public class ManagerTransferRequestDto
     public DateOnly MoveInDate { get; set; }
     public decimal DiffRentAmount { get; set; }
     public decimal DiffDepositAmount { get; set; }
+    public decimal ProcessingFee { get; set; }
+    public decimal CleaningFee { get; set; }
+    public decimal ShippingFee { get; set; }
     public decimal TotalPaidAmount { get; set; }
     public int RescheduleCount { get; set; }
     public long? ToUnitId { get; set; }
@@ -164,6 +167,11 @@ public class ManagerTransferRequestDto
     public string Reason { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public long RequestedBy { get; set; }
+    public long? SupportTicketId { get; set; }
+    public string? SupportTicketNo { get; set; }
+    public string TransferType { get; set; } = string.Empty;
+    public long? AppliedPolicyVersionId { get; set; }
+    public DateTimeOffset? CustomerAcceptedAt { get; set; }
     public long? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

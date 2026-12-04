@@ -95,12 +95,29 @@ public record AuthorizedMemberDto(
     string? IssuedMemberPin = null
 );
 
+public record TransferFeeLineDto(
+    string Code,
+    string Label,
+    string FeeCategory,
+    decimal Amount,
+    long? FeeRuleId = null,
+    long? PolicyVersionId = null,
+    long? UnitTypeId = null,
+    string? Notes = null
+);
+
+public record AcceptTransferFeesRequest(
+    bool Accepted = true
+);
+
 public record CreateTransferRequest(
     long RequestedUnitTypeId,
     long RequestedFacilityId,
     DateOnly MoveOutDate,
     DateOnly MoveInDate,
-    string Reason
+    string Reason,
+    long? SupportTicketId = null,
+    bool AcceptFeeQuote = false
 );
 
 public record RescheduleTransferRequest(
@@ -134,7 +151,15 @@ public record UnitTransferRequestDto(
     string? PaymentAccountName = null,
     decimal? AmountDue = null,
     decimal? PaidAmount = null,
-    DateTimeOffset? HoldUntil = null
+    DateTimeOffset? HoldUntil = null,
+    string? TransferType = null,
+    long? SupportTicketId = null,
+    string? SupportTicketNo = null,
+    decimal ProcessingFee = 0m,
+    decimal ShippingFee = 0m,
+    long? AppliedPolicyVersionId = null,
+    DateTimeOffset? CustomerAcceptedAt = null,
+    IReadOnlyList<TransferFeeLineDto>? FeeLines = null
 );
 
 public record TransferPreviewDto(
@@ -162,5 +187,11 @@ public record TransferPreviewDto(
     decimal TotalRequiredPayment,
     bool IsDowngrade,
     bool IsCrossFacility,
-    int AvailableUnitsCount = 0
+    int AvailableUnitsCount = 0,
+    string? TransferType = null,
+    decimal ProcessingFee = 0m,
+    decimal ShippingFee = 0m,
+    long? AppliedPolicyVersionId = null,
+    string? CleaningFeePolicyStatus = null,
+    IReadOnlyList<TransferFeeLineDto>? FeeLines = null
 );

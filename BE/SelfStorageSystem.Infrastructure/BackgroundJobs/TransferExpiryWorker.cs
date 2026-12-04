@@ -83,7 +83,7 @@ public sealed class TransferExpiryWorker : BackgroundService
 
         var unpaid = await db.UnitTransferRequests
             .Include(t => t.ToUnit)
-            .Where(t => t.Status == TransferRequestStatusConstants.PendingPayment && t.CreatedAt <= holdCutoff)
+            .Where(t => t.Status == TransferRequestStatusConstants.PendingPayment && (t.ReviewedAt ?? t.CreatedAt) <= holdCutoff)
             .ToListAsync(cancellationToken);
         foreach (var transfer in unpaid)
         {
