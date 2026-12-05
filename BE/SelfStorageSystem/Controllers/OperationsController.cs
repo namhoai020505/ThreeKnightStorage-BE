@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Contracts.Admin;
 using SelfStorageSystem.Contracts.Common;
+using SelfStorageSystem.Contracts.Manager;
 using SelfStorageSystem.Contracts.Operations;
 using SelfStorageSystem.Domain.Constants;
 
@@ -369,6 +370,152 @@ public sealed class OperationsController(
     {
         var export = await operationsService.ExportSystemReportCsvAsync(query, cancellationToken);
         return File(export.Content, export.ContentType, export.FileName);
+    }
+
+    // ==========================================
+    // 7. Peak Access Hours Analytics & Shared Shift Scheduling (Operations + Scoped Facility Manager)
+    // ==========================================
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("analytics/peak-access-hours")]
+    [HttpGet("/api/manager/analytics/peak-access-hours")]
+    [ProducesResponseType(typeof(ApiResponse<PeakAccessHoursResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetPeakAccessHours(
+        [FromQuery] PeakAccessHoursQueryParameters query,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.GetPeakAccessHoursAsync(
+            query, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<PeakAccessHoursResponseDto>.Ok(result, "Retrieved peak access hours analytics successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("facilities/{facilityId:long}/shifts")]
+    [HttpGet("/api/manager/facilities/{facilityId:long}/shifts")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ManagerStaffShiftDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetShifts(
+        [FromRoute] long facilityId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.GetShiftsAsync(
+            facilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<ManagerStaffShiftDto>>.Ok(result, "Retrieved shifts successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("facilities/{facilityId:long}/shifts")]
+    [HttpPost("/api/manager/facilities/{facilityId:long}/shifts")]
+    [ProducesResponseType(typeof(ApiResponse<ManagerStaffShiftDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CreateShift(
+        [FromRoute] long facilityId,
+        [FromBody] ManagerCreateShiftRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.CreateShiftAsync(
+            facilityId, request, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<ManagerStaffShiftDto>.Ok(result, "Staff shift created successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("facilities/{facilityId:long}/shift-roster")]
+    [HttpGet("/api/manager/facilities/{facilityId:long}/shift-roster")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ManagerShiftRosterItemDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetShiftRoster(
+        [FromRoute] long facilityId,
+        [FromQuery] DateTimeOffset? fromDate,
+        [FromQuery] DateTimeOffset? toDate,
+        [FromQuery] long? employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.GetShiftRosterAsync(
+            facilityId, fromDate, toDate, employeeId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<ManagerShiftRosterItemDto>>.Ok(result, "Retrieved shift roster successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("facilities/{facilityId:long}/shift-assignments")]
+    [HttpPost("/api/manager/facilities/{facilityId:long}/shift-assignments")]
+    [ProducesResponseType(typeof(ApiResponse<ManagerShiftAssignmentDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> AssignShift(
+        [FromRoute] long facilityId,
+        [FromBody] ManagerCreateShiftAssignmentRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.AssignShiftAsync(
+            facilityId, request, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<ManagerShiftAssignmentDto>.Ok(result, "Shift assignment completed successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpDelete("facilities/{facilityId:long}/shift-assignments/{shiftId:long}/{employeeId:long}")]
+    [HttpDelete("/api/manager/facilities/{facilityId:long}/shift-assignments/{shiftId:long}/{employeeId:long}")]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> DeleteShiftAssignment(
+        [FromRoute] long facilityId,
+        [FromRoute] long shiftId,
+        [FromRoute] long employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        await managerService.DeleteShiftAssignmentAsync(
+            facilityId, shiftId, employeeId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse.Ok("Shift assignment removed successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("facilities/{facilityId:long}/shift-assignments/batch-save")]
+    [HttpPost("/api/manager/facilities/{facilityId:long}/shift-assignments/batch-save")]
+    [ProducesResponseType(typeof(ApiResponse<ManagerBatchSaveShiftAssignmentsResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> BatchSaveShiftAssignments(
+        [FromRoute] long facilityId,
+        [FromBody] ManagerBatchSaveShiftAssignmentsRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.BatchSaveShiftAssignmentsAsync(
+            facilityId, request, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<ManagerBatchSaveShiftAssignmentsResultDto>.Ok(result, "Batch shift assignments saved successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("facilities/{facilityId:long}/staff")]
+    [HttpGet("/api/manager/facilities/{facilityId:long}/staff")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ManagerFacilityStaffDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFacilityStaff(
+        [FromRoute] long facilityId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await managerService.GetFacilityStaffAsync(
+            facilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<ManagerFacilityStaffDto>>.Ok(result, "Retrieved facility staff successfully."));
     }
 
     private bool TryGetUserId(out long userId)

@@ -1,6 +1,7 @@
 using SelfStorageSystem.Contracts.Staff;
 using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Contracts.Manager;
+using SelfStorageSystem.Contracts.Operations;
 
 namespace SelfStorageSystem.Application.Interfaces;
 
@@ -102,6 +103,12 @@ public interface IFacilityManagerService
         ManagerDecideShiftSwapRequest request,
         long currentUserId,
         bool isSystemAdmin,
+        CancellationToken cancellationToken = default);
+
+    Task<PeakAccessHoursResponseDto> GetPeakAccessHoursAsync(
+        PeakAccessHoursQueryParameters query,
+        long currentUserId,
+        bool isGlobalOperations,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ManagerShiftRosterItemDto>> GetShiftRosterAsync(
