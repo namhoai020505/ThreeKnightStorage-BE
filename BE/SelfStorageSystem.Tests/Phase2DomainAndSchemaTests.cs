@@ -226,10 +226,16 @@ public class Phase2DomainAndSchemaTests
         Assert.Equal("core", model.GetDefaultSchema());
 
         var entityTypes = model.GetEntityTypes().ToList();
-        Assert.Equal(61, entityTypes.Count);
+        Assert.Equal(64, entityTypes.Count);
         Assert.Contains(entityTypes, et => et.ClrType == typeof(PricingConfig));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(StorageCategory));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(ShiftSwapRequest));
+        Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaim));
+        Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaimItem));
+        Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaimEvidence));
+        var claimDesignEntity = designModel.FindEntityType(typeof(CompensationClaim))!;
+        Assert.Contains(claimDesignEntity.GetCheckConstraints(), cc =>
+            cc.Name == "CK_compensation_claims_offset_requires_consent");
         Assert.DoesNotContain(entityTypes, et =>
             string.Equals(et.GetTableName(), "UnitTypeHaTDT", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(et.GetTableName(), "StorageUnitHaTDT", StringComparison.OrdinalIgnoreCase));
