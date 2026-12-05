@@ -3,7 +3,7 @@
 Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo **Nhóm 7 (Peak Access Hours Analytics & Shared Shift Scheduling)**.
 
 > **Nhánh BE:** `feat/be-peak-access-hours-and-shift-scheduling`  
-> **DB Migration:** **Không cần migration DB mới** (tái sử dụng `core.access_events`, `core.access_points`, `core.facilities`, `core.staff_shifts`, `core.shift_assignments`, `core.staff_facility_assignments`).  
+> **DB Migration:** **Không cần migration DB mới** (tái sử dụng `core.access_events`, `core.access_points`, `core.facilities`, `core.rental_agreements`, `core.inspections`, `core.staff_shifts`, `core.shift_assignments`, `core.staff_facility_assignments`).  
 > **Liên quan:** Xem thêm [BUSINESS_OPERATIONS_MANAGER_AND_RBAC_FE_TODO.md](./BUSINESS_OPERATIONS_MANAGER_AND_RBAC_FE_TODO.md) để đồng bộ menu & role `business_operations_manager` trên FE.  
 > **Cập nhật RBAC quan trọng:** 7 API phân ca & tra cứu nhân sự trước đây chỉ cho `FacilityManager` đã được chuyển sang `OperationsController` với dual-route (`/api/operations/...` và `/api/manager/...`), cho phép cả **`business_operations_manager`** (toàn hệ thống) và **`facility_manager`** (đúng cơ sở được gán).
 
@@ -12,7 +12,7 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
 ## 1. Luồng hoạt động & Ma trận phân quyền
 
 ### 1.1. Tóm tắt luồng BE
-1. Người dùng chọn **cơ sở** *(hoặc toàn hệ thống nếu là Operations Manager)*, **khoảng thời gian** *(mặc định 30 ngày gần nhất, cấu hình qua `OperationsAnalyticsSettings:DefaultLookbackDays` / `MaxLookbackDays = 366`)*, và **bộ lọc kết quả** *(mặc định `granted_and_denied`, loại `error`)*.
+1. Người dùng chọn **cơ sở** *(hoặc toàn hệ thống nếu là Operations Manager)*, **khoảng thời gian** *(mặc định 30 ngày gần nhất, cấu hình qua `OperationsAnalyticsSettings:DefaultLookbackDays` / `MaxLookbackDays = 366`)*, và **bộ lọc kết quả** *(mặc định `granted_and_denied`, loại `error` — chỉ áp dụng cho `access_events`)*.
 2. BE xác thực JWT role + phạm vi cơ sở từ `core.staff_facility_assignments` (`EndsAt == null || EndsAt > now`).
 3. BE đọc `core.access_events` trong `[from, to]`, **quy đổi `occurred_at` sang `Facility.Timezone`** (fallback `Asia/Ho_Chi_Minh` nếu timezone không hợp lệ/trống, **không** group trực tiếp theo giờ UTC) rồi gom vào **6 slot 4 giờ** nửa mở `[startHour, endHour)`:
    - Slot `0`: `00:00-04:00` (`00:00:00` → `03:59:59.999...`)
@@ -21,8 +21,11 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
    - Slot `3`: `12:00-16:00`
    - Slot `4`: `16:00-20:00`
    - Slot `5`: `20:00-24:00` (`23:59:59.999...` thuộc slot này)
-4. BE tính giao khoảng thời gian thực tế giữa các ca trực (`core.staff_shifts`, loại trừ `status = 'cancelled'`) và từng slot 4 giờ địa phương (xử lý an toàn **ca qua đêm** và **DST gap/overlap** bằng `TimeZoneHelper.LocalToUtcSafe`), đếm nhân sự từ `core.shift_assignments` thực tế (loại trừ `status = 'absent'`), **không suy đoán**.
-5. Dựa trên kết quả, `business_operations_manager` hoặc `facility_manager` điều chỉnh trực tiếp lịch trực bằng **7 API phân ca có sẵn**.
+4. Song song đó, BE tổng hợp **tải phục vụ trực tiếp tại quầy (cần Staff)** vào đúng 6 slot 4 giờ theo `Facility.Timezone` *(không bị ảnh hưởng bởi bộ lọc `result` của `access_events`)*:
+   - **`checkInCount`:** đếm `core.rental_agreements.checked_in_at` trong `[from, to]` (lượt bàn giao nhận kho lần đầu).
+   - **`checkOutCount`:** đếm `core.inspections` loại `check_out` / `move_out` đã `completed` theo `COALESCE(inspected_at, created_at)` trong `[from, to]`, cộng thêm `core.rental_agreements.checked_out_at` **chỉ khi** hợp đồng đó chưa có biên bản `check_out`/`move_out` `completed` (tránh bỏ sót lẫn đếm trùng giữa flow V1 và legacy).
+5. BE tính giao khoảng thời gian thực tế giữa các ca trực (`core.staff_shifts`, loại trừ `status = 'cancelled'`) và từng slot 4 giờ địa phương (xử lý an toàn **ca qua đêm** và **DST gap/overlap** bằng `TimeZoneHelper.LocalToUtcSafe`), đếm nhân sự từ `core.shift_assignments` thực tế (loại trừ `status = 'absent'`), **không suy đoán**.
+6. Dựa trên kết quả, `business_operations_manager` hoặc `facility_manager` điều chỉnh trực tiếp lịch trực bằng **7 API phân ca có sẵn**.
 
 ### 1.2. Ma trận quyền truy cập (RBAC 5 role)
 
@@ -72,6 +75,8 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
     "totalDeniedCount": 18,
     "totalErrorCount": 0,
     "totalEvents": 160,
+    "totalCheckInCount": 24,
+    "totalCheckOutCount": 15,
     "peakSlot": {
       "slotIndex": 2,
       "label": "08:00-12:00",
@@ -81,10 +86,44 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
       "deniedCount": 6,
       "errorCount": 0,
       "totalEvents": 58,
+      "checkInCount": 11,
+      "checkOutCount": 4,
       "shiftCount": 30,
       "assignedStaffCount": 4,
       "shiftAssignmentCount": 45,
       "attendedAssignmentCount": 42
+    },
+    "peakCheckInSlot": {
+      "slotIndex": 2,
+      "label": "08:00-12:00",
+      "startHour": 8,
+      "endHour": 12,
+      "grantedCount": 52,
+      "deniedCount": 6,
+      "errorCount": 0,
+      "totalEvents": 58,
+      "checkInCount": 11,
+      "checkOutCount": 4,
+      "shiftCount": 30,
+      "assignedStaffCount": 4,
+      "shiftAssignmentCount": 45,
+      "attendedAssignmentCount": 42
+    },
+    "peakCheckOutSlot": {
+      "slotIndex": 3,
+      "label": "12:00-16:00",
+      "startHour": 12,
+      "endHour": 16,
+      "grantedCount": 38,
+      "deniedCount": 4,
+      "errorCount": 0,
+      "totalEvents": 42,
+      "checkInCount": 7,
+      "checkOutCount": 6,
+      "shiftCount": 30,
+      "assignedStaffCount": 4,
+      "shiftAssignmentCount": 40,
+      "attendedAssignmentCount": 39
     },
     "slots": [
       {
@@ -96,6 +135,8 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
         "deniedCount": 1,
         "errorCount": 0,
         "totalEvents": 5,
+        "checkInCount": 0,
+        "checkOutCount": 0,
         "shiftCount": 30,
         "assignedStaffCount": 2,
         "shiftAssignmentCount": 30,
@@ -110,7 +151,11 @@ Tài liệu bàn giao API BE và danh sách công việc chi tiết cho FE theo 
 - **Lưu ý ngữ nghĩa các field quan trọng (để hiển thị label & tooltip chuẩn):**
   - `effectiveTimezone`: trả ID múi giờ (vd `Asia/Ho_Chi_Minh`, `America/New_York`) khi `scopedFacilityIds.length === 1`; trả `"per_facility"` khi gộp nhiều cơ sở *(mỗi cơ sở vẫn được quy đổi theo múi giờ riêng trước khi cộng vào slot)*. **FE tuyệt đối KHÔNG tự cộng/trừ offset trình duyệt lên `slots[].label`.**
   - `facilityName`: chỉ có giá trị khi truyền `facilityId` cụ thể; trả `null` khi bỏ trống `facilityId`.
-  - `peakSlot`: trả `null` khi `totalEvents === 0`. Nếu có nhiều slot bằng nhau, BE tie-break theo `slotIndex` nhỏ hơn (khung giờ sớm hơn).
+  - `peakSlot`, `peakCheckInSlot`, `peakCheckOutSlot`: trả `null` khi tổng tương ứng (`totalEvents`, `totalCheckInCount`, `totalCheckOutCount`) bằng `0`. Nếu hòa, BE tie-break theo `slotIndex` nhỏ hơn (khung giờ sớm hơn).
+  - **Tải phục vụ trực tiếp tại quầy (không bị ảnh hưởng bởi query `result`):**
+    - `checkInCount` / `totalCheckInCount`: số lượt nhận kho lần đầu (`rental_agreements.checked_in_at` trong `[from, to]`).
+    - `checkOutCount` / `totalCheckOutCount`: số lượt nghiệm thu / trả kho (`inspections` loại `check_out`/`move_out` đã `completed`, fallback sang `rental_agreements.checked_out_at` nếu hợp đồng chưa có biên bản hoàn tất — **không đếm trùng**).
+    - `totalEvents` vẫn giữ nguyên là tổng từ `access_events` (`grantedCount + deniedCount + errorCount`) theo AC Nhóm 7.
   - **Phân biệt 4 chỉ số nhân sự trên mỗi slot** *(từ `staff_shifts` không `cancelled` & `shift_assignments` không `absent`)*:
     - `shiftCount`: số ca trực (`shiftId` distinct) giao với slot trong khoảng `[from, to]`.
     - `assignedStaffCount`: số nhân viên **distinct (`employeeId`)** được phân công giao với slot trong cả kỳ truy vấn.
@@ -181,13 +226,14 @@ Tất cả các endpoint dưới đây đều mở đồng thời trên `/api/op
     - `denied` — **Chỉ bị từ chối (Denied)**
     - `error` — **Chỉ lỗi thiết bị/hệ thống (Error)** *(tùy chọn phụ)*
 - [ ] **Hàng thẻ KPI tóm tắt:**
-  - Tổng lượt truy cập (`totalEvents`), tách nhỏ `Granted` (`totalGrantedCount`) / `Denied` (`totalDeniedCount`) *(+ `Error` khi lọc `error`)*.
-  - Khung giờ cao điểm (`peakSlot.label` & `peakSlot.totalEvents` lượt; nếu `peakSlot === null` hiện empty state *"Chưa có dữ liệu truy cập"*).
+  - Tổng lượt ra/vào (`totalEvents`), tách nhỏ `Granted` (`totalGrantedCount`) / `Denied` (`totalDeniedCount`) *(+ `Error` khi lọc `error`)*.
+  - Tổng **Check-in nhận kho (`totalCheckInCount`)** & **Check-out trả kho (`totalCheckOutCount`)** — kèm khung cao điểm tương ứng (`peakCheckInSlot.label`, `peakCheckOutSlot.label`).
+  - Khung giờ ra/vào cao điểm (`peakSlot.label` & `peakSlot.totalEvents` lượt; nếu `peakSlot === null` hiện empty state *"Chưa có dữ liệu truy cập"*).
   - Badge múi giờ (`effectiveTimezone`): nếu là `"per_facility"` hiển thị nhãn *"Theo giờ từng cơ sở"* kèm tooltip giải thích.
 - [ ] **Biểu đồ & bảng chi tiết 6 slot (`00:00-04:00` → `20:00-24:00`):**
-  - Biểu đồ cột chồng theo từng slot: `grantedCount` (xanh) + `deniedCount` (cam/đỏ) *(+ `errorCount` xám khi lọc `error`)*; đánh dấu nổi bật `peakSlot.slotIndex`.
-  - Bảng đối chiếu nhân sự thực tế: hiển thị `label`, `grantedCount`, `deniedCount`, *(cột `errorCount` khi lọc `error`)*, `totalEvents`, `shiftCount`, `assignedStaffCount` *(tooltip: số NV distinct)*, `shiftAssignmentCount` *(tooltip: tổng lượt phân công)*, `attendedAssignmentCount` *(tooltip: lượt đã check-in ca)*.
-  - Đánh dấu cảnh báo trực quan cho slot có **lượt truy cập (`totalEvents > 0`) nhưng `shiftAssignmentCount === 0`** (chưa có nhân sự phân công) hoặc tỷ lệ `totalEvents / shiftAssignmentCount` cao.
+  - Cho phép chuyển tab / toggle chế độ biểu đồ: **Ra/vào kho (`access_events`)** (`grantedCount` + `deniedCount`) và **Bàn giao tại quầy (cần Staff)** (`checkInCount` + `checkOutCount`), hoặc vẽ song song. Đánh dấu nổi bật `peakSlot` / `peakCheckInSlot` / `peakCheckOutSlot`.
+  - Bảng đối chiếu nhân sự thực tế: hiển thị `label`, `grantedCount`, `deniedCount`, *(cột `errorCount` khi lọc `error`)*, `totalEvents`, **`checkInCount`**, **`checkOutCount`**, `shiftCount`, `assignedStaffCount` *(tooltip: số NV distinct)*, `shiftAssignmentCount` *(tooltip: tổng lượt phân công)*, `attendedAssignmentCount` *(tooltip: lượt đã check-in ca)*.
+  - Đánh dấu cảnh báo trực quan cho slot có **lượt check-in/check-out hoặc truy cập > 0 nhưng `shiftAssignmentCount === 0`** (chưa có nhân sự phân công) hoặc tỷ lệ tải trên mỗi lượt phân công cao.
   - Nút CTA **"Điều chỉnh phân ca"** → điều hướng sang `/manager-shifts` với đúng `facilityId` đang lọc *(nếu đang chọn "Toàn hệ thống", nhắc chọn 1 cơ sở cụ thể trước khi phân ca)*.
 
 ### D. Tích hợp vào các màn hình hiện có
@@ -206,11 +252,12 @@ Tất cả các endpoint dưới đây đều mở đồng thời trên `/api/op
 2. **Phân ca bởi `business_operations_manager`:** mở `/manager-shifts`, đổi qua lại nhiều cơ sở khác nhau → tải được danh sách staff, roster, tạo ca và `batch-save` phân công thành công (không dính `403` từ `/manager/my-facilities` hay polling `transfer-requests`).
 3. **Đăng nhập `facility_manager`:** chỉ thấy cơ sở được gán; nếu cố sửa query/URL sang `facilityId` cơ sở khác → hiển thị thông báo `403 Manager.NotAssignedToFacility`.
 4. **Đăng nhập `system_administrator` / `facility_staff` / `storage_customer`:** không thấy menu giờ cao điểm/phân ca; truy cập trực tiếp bị chặn route guard (và API trả `403`).
-5. **Bộ lọc `result`:** mặc định `granted_and_denied` không cộng sự kiện `error`; chuyển sang `granted` → `deniedCount === 0`; chuyển sang `denied` → `grantedCount === 0`; chuyển sang `error` → chỉ hiện `errorCount`.
-6. **Khoảng thời gian & validation:** chọn `from >= to` → chặn & báo lỗi; chọn khoảng `> 366` ngày → hiển thị đúng `error.message` từ `Operations.DateRangeTooLarge`; khoảng không có sự kiện → hiển thị 6 slot giá trị `0` và `peakSlot` empty state.
+5. **Bộ lọc `result`:** mặc định `granted_and_denied` không cộng sự kiện `error`; chuyển sang `granted` → `deniedCount === 0`; chuyển sang `denied` → `grantedCount === 0`; chuyển sang `error` → chỉ hiện `errorCount`. **Xác nhận `checkInCount` & `checkOutCount` giữ nguyên không bị lọc theo `result`.**
+6. **Khoảng thời gian & validation:** chọn `from >= to` → chặn & báo lỗi; chọn khoảng `> 366` ngày → hiển thị đúng `error.message` từ `Operations.DateRangeTooLarge`; khoảng không có dữ liệu → hiển thị 6 slot giá trị `0` và `peakSlot` / `peakCheckInSlot` / `peakCheckOutSlot` empty state.
 7. **Không lệch múi giờ trên UI:** đổi timezone máy/trình duyệt khác với `Facility.Timezone` → nhãn 6 slot (`00:00-04:00` … `20:00-24:00`) và số liệu từng slot giữ nguyên như BE trả về.
+8. **Không đếm trùng check-out:** hoàn tất biên bản nghiệm thu `check_out` rồi finalize trả kho cho cùng 1 hợp đồng → `totalCheckOutCount` chỉ tăng `1`.
 
 ---
 
 ## 5. Trạng thái kiểm thử BE
-- Đã chạy và pass **83/83** test mục tiêu (**0 warnings, 0 errors**): `PeakAccessHoursGroup7Tests`, `BusinessOperationsRoleSeparationTests`, `OperationsAuthorizationTests`, `FacilityManagerServiceTests`, `ShiftSwapGroup5Tests`.
+- Đã chạy và pass **84/84** test mục tiêu (**0 warnings, 0 errors**): `PeakAccessHoursGroup7Tests`, `BusinessOperationsRoleSeparationTests`, `OperationsAuthorizationTests`, `FacilityManagerServiceTests`, `ShiftSwapGroup5Tests`.
