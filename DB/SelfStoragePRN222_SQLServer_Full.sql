@@ -1,26 +1,30 @@
 ﻿/* ============================================================================
-   SelfStoragePRN222 - SQL Server 2019+
-   Consolidated & corrected SQL Server script
-   Source reviewed against:
-     - SelfStorageSystem_PhanTichHeThong
-     - Business_Rules_SelfStorageSystem
-     - State Chart explanation
-     - PostgreSQL/PostgREST source database
+   SelfStoragePRN222 - SQL SERVER FULL MASTER INSTALLER (ALL-IN-ONE FOR FE/DEV)
+   Cap nhat: 2026-12-05 (Dong bo 100% EF Core 64 bang + toan bo Migration)
 
-   Important corrections:
-     1) PostgreSQL/PostgREST-specific syntax is not included in this file.
-     2) Unrelated dbo.[System.UserAccount] accounting template is removed.
-     3) Reservation hold <= 15 minutes; rental term 1..12 months.
-     4) One active voucher per reservation/invoice.
-     5) Overdue starts N+1; access is suspended from N+1; default after >30 days.
-     6) Late-fee seed represents 150% of listed daily rent (calculation completed
-        by service/scheduler using fee_rules.conditions base=daily_rent).
-     7) Missing cross-table validation triggers from PostgreSQL are restored.
+   Da gop day du (KHONG can chay them file Migration_*.sql le):
+     - 64 bang [core], 5 sequences, 35 DML triggers, 3 stored procedures
+     - 13 cot custom_ va grid_ tren [core].[storage_units] + [pricing_configs] + [storage_categories]
+     - 5 vai tro chuan SWP391 (bao gom business_operations_manager)
+     - [policy_versions] mo rong policy_type (unit_return, fee_waiver, transfer)
+     - Group 1 & 2: transfer_type, processing_fee, cleaning_fee, fee_snapshot_json, support_ticket_id
+     - Group 3: compensation_claims, compensation_claim_items, compensation_claim_evidences
+     - Group 4: stored_items verification columns & FK verified_inspection_id
+     - Group 5: shift_swap_requests
+     - Notifications: read_at + filtered unread index
+     - 7 tai khoan test san sang dang nhap (MAT KHAU = '1'):
+         * admin@gmail.com       (System Administrator)
+         * operations@gmail.com  (Business Operations Manager)
+         * manager@gmail.com     (Facility Manager - HCM)
+         * manager1@gmail.com    (Facility Manager - Ha Noi)
+         * staff@gmail.com       (Facility Staff - HCM, da check-in ca hom nay)
+         * staff1@gmail.com      (Facility Staff - Ha Noi, da check-in ca hom nay)
+         * customer@gmail.com    (Storage Customer)
 
-   Run this whole file in SSMS in a normal query window.
-   Recommended: SQL Server 2019+.
+   Cach chay: Mo file nay trong SSMS -> Bam Execute (F5).
+   (Neu can reset du lieu giao dich & seed gia test 1.000-2.000d / hop dong qua han,
+    chay tiep file rieng: DB/Setup_Deploy_Seed.sql)
 ============================================================================ */
-
 /* ===== 00_CreateDatabase.sql ===== */
 /*
   Self Storage PRN222 - SQL Server CLEAN INSTALL bootstrap.
@@ -251,8 +255,8 @@ CREATE TABLE [core].storage_units (
     image_url nvarchar(1000) NULL,
     grid_row int NULL,
     grid_col int NULL,
-    grid_row_span int NOT NULL CONSTRAINT [DF_storage_units_grid_row_span] DEFAULT (1),
-    grid_col_span int NOT NULL CONSTRAINT [DF_storage_units_grid_col_span] DEFAULT (1),
+    grid_row_span int NOT NULL CONSTRAINT DF_storage_units_grid_row_span DEFAULT (1),
+    grid_col_span int NOT NULL CONSTRAINT DF_storage_units_grid_col_span DEFAULT (1),
     created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     UNIQUE (facility_id, unit_code),
@@ -333,7 +337,8 @@ CREATE INDEX facility_rates_created_by_idx ON [core].facility_rates (created_by)
 CREATE TABLE [core].policy_versions (
     id bigint IDENTITY(1,1) PRIMARY KEY,
     policy_type nvarchar(255) NOT NULL CHECK (policy_type IN (
-        'rental_terms', 'deposit', 'cancellation', 'renewal', 'move_out', 'overdue'
+        'rental_terms', 'deposit', 'cancellation', 'renewal', 'move_out', 'overdue',
+        'unit_return', 'fee_waiver', 'transfer'
     )),
     version nvarchar(255) NOT NULL,
     content nvarchar(max) NOT NULL CHECK (ISJSON(content) = 1),
@@ -522,12 +527,20 @@ CREATE TABLE [core].stored_items (
     risk_classification nvarchar(50) NOT NULL DEFAULT 'standard',
     photo_url nvarchar(500),
     location_note nvarchar(255),
+    declaration_source nvarchar(50) NOT NULL DEFAULT 'customer_declared',
+    verification_status nvarchar(50) NOT NULL DEFAULT 'unverified' CHECK (verification_status IN ('unverified', 'verified')),
+    verified_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    verified_at datetimeoffset(7) NULL,
+    verification_note nvarchar(500) NULL,
+    verified_inspection_id bigint NULL,
     declared_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME()
 );
 
 CREATE INDEX stored_items_agreement_id_idx
     ON [core].stored_items (agreement_id, category);
+CREATE INDEX stored_items_agreement_verification_idx
+    ON [core].stored_items (agreement_id, verification_status);
 
 CREATE TABLE [core].unit_allocations (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -638,6 +651,10 @@ CREATE INDEX inspections_reservation_id_idx ON [core].inspections (reservation_i
 CREATE INDEX inspections_agreement_id_idx ON [core].inspections (agreement_id)
     WHERE agreement_id IS NOT NULL;
 CREATE INDEX inspections_inspected_by_idx ON [core].inspections (inspected_by);
+
+ALTER TABLE [core].stored_items
+    ADD CONSTRAINT FK_stored_items_verified_inspection
+    FOREIGN KEY (verified_inspection_id) REFERENCES [core].inspections(id) ON DELETE NO ACTION;
 
 CREATE TABLE [core].inspection_items (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -840,6 +857,34 @@ CREATE TABLE [core].shift_assignments (
 );
 
 CREATE INDEX shift_assignments_employee_id_idx ON [core].shift_assignments (employee_id, shift_id);
+
+CREATE TABLE [core].shift_swap_requests (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    facility_id bigint NOT NULL REFERENCES [core].facilities(id) ON DELETE NO ACTION,
+    requester_employee_id bigint NOT NULL REFERENCES [core].employee_profiles(user_id) ON DELETE NO ACTION,
+    requester_shift_id bigint NOT NULL REFERENCES [core].staff_shifts(id) ON DELETE NO ACTION,
+    target_employee_id bigint NOT NULL REFERENCES [core].employee_profiles(user_id) ON DELETE NO ACTION,
+    target_shift_id bigint NOT NULL REFERENCES [core].staff_shifts(id) ON DELETE NO ACTION,
+    status nvarchar(50) NOT NULL DEFAULT 'pending_peer'
+        CHECK (status IN ('pending_peer', 'peer_accepted', 'peer_rejected', 'manager_approved', 'manager_rejected', 'cancelled')),
+    reason nvarchar(500),
+    peer_responded_at datetimeoffset(7),
+    peer_response_note nvarchar(500),
+    manager_reviewed_by bigint REFERENCES [core].users(id) ON DELETE NO ACTION,
+    manager_reviewed_at datetimeoffset(7),
+    manager_decision_note nvarchar(500),
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_shift_swap_requests_distinct_employees CHECK (requester_employee_id <> target_employee_id),
+    CONSTRAINT CK_shift_swap_requests_distinct_shifts CHECK (requester_shift_id <> target_shift_id)
+);
+
+CREATE INDEX shift_swap_requests_facility_status_idx
+    ON [core].shift_swap_requests (facility_id, status, created_at DESC);
+CREATE INDEX shift_swap_requests_requester_status_idx
+    ON [core].shift_swap_requests (requester_employee_id, status);
+CREATE INDEX shift_swap_requests_target_status_idx
+    ON [core].shift_swap_requests (target_employee_id, status);
 
 CREATE TABLE [core].support_tickets (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -1124,6 +1169,157 @@ CREATE TABLE [core].refund_approvals (
 );
 
 CREATE INDEX refund_approvals_decided_by_idx ON [core].refund_approvals (decided_by);
+
+-- Standalone Compensation Claim workflow (Group 3) — strictly separate from [core].refunds & [core].ticket_charge_proposals.
+CREATE TABLE [core].compensation_claims (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    claim_no nvarchar(40) NOT NULL,
+    facility_id bigint NOT NULL REFERENCES [core].facilities(id) ON DELETE NO ACTION,
+    agreement_id bigint NOT NULL REFERENCES [core].rental_agreements(id) ON DELETE NO ACTION,
+    customer_id bigint NOT NULL REFERENCES [core].customer_profiles(user_id) ON DELETE NO ACTION,
+    ticket_id bigint NULL REFERENCES [core].support_tickets(id) ON DELETE NO ACTION,
+    storage_unit_id bigint NULL REFERENCES [core].storage_units(id) ON DELETE NO ACTION,
+    title nvarchar(200) NOT NULL,
+    incident_description nvarchar(2000) NOT NULL,
+    incident_occurred_at datetimeoffset(7) NULL,
+    status nvarchar(50) NOT NULL DEFAULT N'submitted',
+    currency char(3) NOT NULL DEFAULT 'VND',
+    requested_amount numeric(14, 2) NULL,
+    assessed_amount numeric(14, 2) NULL,
+    offset_proposed_amount numeric(14, 2) NULL,
+    offset_amount numeric(14, 2) NULL,
+    offset_target_invoice_id bigint NULL REFERENCES [core].invoices(id) ON DELETE NO ACTION,
+    offset_consent_status nvarchar(40) NOT NULL DEFAULT N'none',
+    offset_consented_at datetimeoffset(7) NULL,
+    offset_consented_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    offset_consent_note nvarchar(500) NULL,
+    cash_payout_amount numeric(14, 2) NULL,
+    payout_reference nvarchar(120) NULL,
+    payout_paid_at datetimeoffset(7) NULL,
+    payout_recorded_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    proof_document_url nvarchar(500) NULL,
+    incident_reported_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    incident_reported_at datetimeoffset(7) NULL,
+    incident_observed_at datetimeoffset(7) NULL,
+    incident_report_summary nvarchar(500) NULL,
+    incident_report_details nvarchar(2000) NULL,
+    incident_inspection_id bigint NULL REFERENCES [core].inspections(id) ON DELETE NO ACTION,
+    assessed_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    assessed_at datetimeoffset(7) NULL,
+    root_cause_summary nvarchar(1000) NULL,
+    liability_finding nvarchar(50) NULL,
+    assessment_notes nvarchar(2000) NULL,
+    final_decision_by bigint NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    final_decision_role nvarchar(60) NULL,
+    final_decision_at datetimeoffset(7) NULL,
+    final_decision_note nvarchar(1000) NULL,
+    withdrawn_at datetimeoffset(7) NULL,
+    withdraw_reason nvarchar(500) NULL,
+    stored_items_snapshot_json nvarchar(max) NOT NULL DEFAULT N'[]',
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_compensation_claims_status CHECK (status IN (
+        N'submitted', N'evidence_gathering', N'under_assessment', N'awaiting_final_approval',
+        N'escalated', N'approved', N'rejected', N'partially_settled', N'settled', N'withdrawn'
+    )),
+    CONSTRAINT CK_compensation_claims_currency CHECK (currency = upper(currency) AND LEN(currency) = 3),
+    CONSTRAINT CK_compensation_claims_amounts_non_negative CHECK (
+        (requested_amount IS NULL OR requested_amount >= 0) AND
+        (assessed_amount IS NULL OR assessed_amount >= 0) AND
+        (offset_proposed_amount IS NULL OR offset_proposed_amount > 0) AND
+        (offset_amount IS NULL OR offset_amount >= 0) AND
+        (cash_payout_amount IS NULL OR cash_payout_amount >= 0)
+    ),
+    CONSTRAINT CK_compensation_claims_offset_consent_status CHECK (offset_consent_status IN (
+        N'none', N'pending_customer_consent', N'consented', N'declined'
+    )),
+    CONSTRAINT CK_compensation_claims_offset_requires_consent CHECK (
+        (offset_amount IS NULL) OR (offset_consent_status = N'consented' AND offset_consented_at IS NOT NULL)
+    ),
+    CONSTRAINT CK_compensation_claims_liability_finding CHECK (
+        liability_finding IS NULL OR liability_finding IN (
+            N'under_investigation', N'facility_fault', N'shared_fault',
+            N'customer_fault', N'third_party_or_external', N'inconclusive'
+        )
+    ),
+    CONSTRAINT CK_compensation_claims_snapshot_json CHECK (ISJSON(stored_items_snapshot_json) = 1)
+);
+
+CREATE UNIQUE INDEX UX_compensation_claims_claim_no
+    ON [core].compensation_claims (claim_no);
+CREATE INDEX IX_compensation_claims_facility_status_created
+    ON [core].compensation_claims (facility_id, status, created_at DESC);
+CREATE INDEX IX_compensation_claims_customer_created
+    ON [core].compensation_claims (customer_id, created_at DESC);
+CREATE INDEX IX_compensation_claims_agreement_created
+    ON [core].compensation_claims (agreement_id, created_at DESC);
+CREATE INDEX IX_compensation_claims_ticket_id
+    ON [core].compensation_claims (ticket_id)
+    WHERE ticket_id IS NOT NULL;
+CREATE INDEX IX_compensation_claims_offset_invoice_id
+    ON [core].compensation_claims (offset_target_invoice_id)
+    WHERE offset_target_invoice_id IS NOT NULL;
+
+CREATE TABLE [core].compensation_claim_items (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    claim_id bigint NOT NULL REFERENCES [core].compensation_claims(id) ON DELETE NO ACTION,
+    stored_item_id bigint NULL REFERENCES [core].stored_items(id) ON DELETE SET NULL,
+    item_source nvarchar(30) NOT NULL,
+    item_name_snapshot nvarchar(255) NOT NULL,
+    category_snapshot nvarchar(100) NULL,
+    quantity_claimed int NOT NULL DEFAULT 1,
+    verification_status_snapshot nvarchar(50) NOT NULL DEFAULT N'unverified',
+    declaration_source_snapshot nvarchar(50) NOT NULL DEFAULT N'customer_declared',
+    declared_estimated_value_snapshot numeric(14, 2) NULL,
+    damage_description nvarchar(1000) NULL,
+    requested_item_amount numeric(14, 2) NULL,
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_compensation_claim_items_source CHECK (item_source IN (N'stored_item', N'claim_only')),
+    CONSTRAINT CK_compensation_claim_items_quantity CHECK (quantity_claimed > 0),
+    CONSTRAINT CK_compensation_claim_items_verification_status CHECK (verification_status_snapshot IN (N'unverified', N'verified')),
+    CONSTRAINT CK_compensation_claim_items_amounts CHECK (
+        (declared_estimated_value_snapshot IS NULL OR declared_estimated_value_snapshot >= 0) AND
+        (requested_item_amount IS NULL OR requested_item_amount >= 0)
+    )
+);
+
+CREATE INDEX IX_compensation_claim_items_claim_id
+    ON [core].compensation_claim_items (claim_id);
+CREATE INDEX IX_compensation_claim_items_stored_item_id
+    ON [core].compensation_claim_items (stored_item_id)
+    WHERE stored_item_id IS NOT NULL;
+
+CREATE TABLE [core].compensation_claim_evidences (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    claim_id bigint NOT NULL REFERENCES [core].compensation_claims(id) ON DELETE NO ACTION,
+    uploaded_by bigint NOT NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    uploaded_by_role nvarchar(60) NOT NULL,
+    document_type nvarchar(40) NOT NULL,
+    title nvarchar(200) NOT NULL,
+    description nvarchar(1000) NULL,
+    file_name nvarchar(255) NOT NULL,
+    mime_type nvarchar(120) NOT NULL,
+    file_size_bytes bigint NULL,
+    object_url nvarchar(500) NOT NULL,
+    sha256 nvarchar(128) NULL,
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_compensation_claim_evidences_doc_type CHECK (document_type IN (
+        N'incident_report', N'photo', N'video', N'receipt', N'purchase_invoice',
+        N'inspection_record', N'offset_consent_proof', N'payout_proof', N'other'
+    )),
+    CONSTRAINT CK_compensation_claim_evidences_file_size CHECK (file_size_bytes IS NULL OR file_size_bytes > 0),
+    CONSTRAINT CK_compensation_claim_evidences_non_empty CHECK (
+        LTRIM(RTRIM(title)) <> N'' AND
+        LTRIM(RTRIM(file_name)) <> N'' AND
+        LTRIM(RTRIM(mime_type)) <> N'' AND
+        LTRIM(RTRIM(object_url)) <> N''
+    )
+);
+
+CREATE INDEX IX_compensation_claim_evidences_claim_created
+    ON [core].compensation_claim_evidences (claim_id, created_at);
+CREATE INDEX IX_compensation_claim_evidences_uploaded_by
+    ON [core].compensation_claim_evidences (uploaded_by);
 
 CREATE TABLE [core].promotion_redemptions (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -2602,7 +2798,7 @@ VALUES
     (2, 1),
     (3, 2),
     (4, 3),
-    (5, 3),
+    (5, 5),
     (6, 4);
 
 INSERT INTO [core].customer_profiles (
@@ -2800,11 +2996,6 @@ VALUES
 
 SET IDENTITY_INSERT [core].[access_points] OFF;
 
--- ============================================================================
--- FULL ALL-IN-ONE SEED ADDITIONS: PricingConfig, StorageCategories, HN Data,
--- va 6 tai khoan test (admin, staff HCM, staff1 Ha Noi, manager HCM, manager1 HN, customer)
--- Tat ca mat khau = '1' (BCrypt factor 11)
--- ============================================================================
 
 INSERT INTO [core].[pricing_configs] ([price_per_square_meter])
 VALUES (100.00);
@@ -2815,6 +3006,12 @@ VALUES
     (N'Kho mát điều hòa', 500000.00, 1),
     (N'Kho lạnh / Thủy hải sản', 1000000.00, 1),
     (N'Kho sưởi ấm', 800000.00, 1);
+
+/* ============================================================================
+   ===== 04_FE_Ready_Demo_Seed.sql =====
+   Bo sung Ha Noi Zone A, gia UnitType 3, access_points, ca truc hom nay
+   va DU 7 tai khoan test (mat khau deu la '1', BCrypt factor 11).
+============================================================================ */
 
 -- Dam bao Ha Noi (facility_id = 2) co day du Zone A, facility_rates UnitType 3, access_points va ca truc
 INSERT INTO [core].facility_areas (facility_id, parent_area_id, code, name, area_type, display_order)
@@ -2842,29 +3039,32 @@ VALUES (
     DATEADD(day, 1, CAST(CAST(SYSUTCDATETIME() AS date) AS datetimeoffset)),
     'open', 5
 );
+DECLARE @HnDemoShiftId bigint = SCOPE_IDENTITY();
 
--- 6 tai khoan test (password = '1')
+-- 7 tai khoan test cho du 5 role (password = '1')
 DECLARE @TestPasswordHash nvarchar(255) = N'$2a$11$HWcRgUvFaROkssbvAG.1COvFAbaL1dHcF0tCNYHP5B3vyCsdSGZ0O';
 
 SET IDENTITY_INSERT [core].[users] ON;
 INSERT INTO [core].users (id, email, phone_number, password_hash, status)
 VALUES
-    (7,  'admin@gmail.com',    '0909000001', @TestPasswordHash, 'active'),
-    (8,  'staff@gmail.com',    '0909000003', @TestPasswordHash, 'active'),
-    (9,  'staff1@gmail.com',   '0909000005', @TestPasswordHash, 'active'),
-    (10, 'manager@gmail.com',  '0909000002', @TestPasswordHash, 'active'),
-    (11, 'manager1@gmail.com', '0909000004', @TestPasswordHash, 'active'),
-    (12, 'customer@gmail.com', '0901234567', @TestPasswordHash, 'active');
+    (7,  'admin@gmail.com',      '0909000001', @TestPasswordHash, 'active'),
+    (8,  'staff@gmail.com',      '0909000003', @TestPasswordHash, 'active'),
+    (9,  'staff1@gmail.com',     '0909000005', @TestPasswordHash, 'active'),
+    (10, 'manager@gmail.com',    '0909000002', @TestPasswordHash, 'active'),
+    (11, 'manager1@gmail.com',   '0909000004', @TestPasswordHash, 'active'),
+    (12, 'customer@gmail.com',   '0901234567', @TestPasswordHash, 'active'),
+    (13, 'operations@gmail.com', '0909000006', @TestPasswordHash, 'active');
 SET IDENTITY_INSERT [core].[users] OFF;
 
 INSERT INTO [core].user_roles (user_id, role_id)
 VALUES
-    (7,  4), -- admin@gmail.com -> system_administrator
-    (8,  2), -- staff@gmail.com -> facility_staff (HCM)
-    (9,  2), -- staff1@gmail.com -> facility_staff (Ha Noi)
-    (10, 3), -- manager@gmail.com -> facility_manager (HCM)
-    (11, 3), -- manager1@gmail.com -> facility_manager (Ha Noi)
-    (12, 1); -- customer@gmail.com -> storage_customer
+    (7,  4), -- admin@gmail.com      -> system_administrator
+    (8,  2), -- staff@gmail.com      -> facility_staff (HCM)
+    (9,  2), -- staff1@gmail.com     -> facility_staff (Ha Noi)
+    (10, 3), -- manager@gmail.com    -> facility_manager (HCM)
+    (11, 3), -- manager1@gmail.com   -> facility_manager (Ha Noi)
+    (12, 1), -- customer@gmail.com   -> storage_customer
+    (13, 5); -- operations@gmail.com -> business_operations_manager
 
 INSERT INTO [core].employee_profiles (user_id, employee_code, full_name, hire_date, employment_status)
 VALUES
@@ -2872,7 +3072,8 @@ VALUES
     (8,  'STF-HCM-01',  N'Staff HCM Test', CONVERT(date, '2026-01-01', 23), 'active'),
     (9,  'STF-HN-01',   N'Staff Ha Noi Test', CONVERT(date, '2026-01-01', 23), 'active'),
     (10, 'MGR-HCM-01',  N'Manager HCM Test', CONVERT(date, '2026-01-01', 23), 'active'),
-    (11, 'MGR-HN-01',   N'Manager Ha Noi Test', CONVERT(date, '2026-01-01', 23), 'active');
+    (11, 'MGR-HN-01',   N'Manager Ha Noi Test', CONVERT(date, '2026-01-01', 23), 'active'),
+    (13, 'OPS-001',     N'Nguyễn Văn Vận Hành', CONVERT(date, '2026-01-01', 23), 'active');
 
 INSERT INTO [core].customer_profiles (user_id, full_name, identity_number, date_of_birth, address)
 VALUES
@@ -2888,7 +3089,8 @@ VALUES
 INSERT INTO [core].shift_assignments (shift_id, employee_id, duty_role, check_in_at, status)
 VALUES
     (1, 8, 'staff', SYSUTCDATETIME(), 'checked_in'),
-    (2, 9, 'staff', SYSUTCDATETIME(), 'checked_in');
+    (@HnDemoShiftId, 9, 'staff', SYSUTCDATETIME(), 'checked_in');
+GO
 
 
 /* ===== Final installation validation ===== */
@@ -2898,15 +3100,23 @@ IF DB_NAME() <> N'SelfStoragePRN222'
 IF SCHEMA_ID(N'core') IS NULL OR SCHEMA_ID(N'api') IS NULL OR SCHEMA_ID(N'auth_private') IS NULL
     THROW 51002, 'Validation failed: one or more required schemas are missing.', 1;
 
-IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 60
-    THROW 51003, 'Validation failed: expected 60 core tables.', 1;
+IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 64
+    THROW 51003, 'Validation failed: expected 64 core tables.', 1;
+
+IF (SELECT COUNT(*) FROM [core].[roles]) <> 5
+    THROW 51008, 'Validation failed: expected 5 canonical roles.', 1;
 
 IF (
     SELECT COUNT(*) FROM [core].[users]
-    WHERE [email] IN ('admin@gmail.com', 'staff@gmail.com', 'staff1@gmail.com', 'manager@gmail.com', 'manager1@gmail.com', 'customer@gmail.com')
+    WHERE [email] IN (
+        'admin@gmail.com', 'operations@gmail.com',
+        'staff@gmail.com', 'staff1@gmail.com',
+        'manager@gmail.com', 'manager1@gmail.com',
+        'customer@gmail.com'
+    )
       AND [status] = 'active'
-) <> 6
-    THROW 51007, 'Validation failed: expected 6 active test accounts.', 1;
+) <> 7
+    THROW 51007, 'Validation failed: expected 7 active test accounts.', 1;
 
 IF (SELECT COUNT(*) FROM sys.sequences WHERE schema_id = SCHEMA_ID(N'core')) <> 5
     THROW 51004, 'Validation failed: expected 5 core sequences.', 1;
@@ -2917,5 +3127,5 @@ IF (SELECT COUNT(*) FROM sys.triggers WHERE parent_class_desc = N'OBJECT_OR_COLU
 IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'core')) <> 3
     THROW 51006, 'Validation failed: expected 3 core stored procedures.', 1;
 
-PRINT N'SelfStoragePRN222 installation completed successfully and passed validation.';
+PRINT N'SelfStoragePRN222 FULL installation completed successfully (64 tables, 5 roles, 7 test accounts).';
 GO

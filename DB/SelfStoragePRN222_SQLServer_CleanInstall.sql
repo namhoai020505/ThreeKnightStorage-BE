@@ -240,6 +240,19 @@ CREATE TABLE [core].storage_units (
         )),
     is_listed bit NOT NULL DEFAULT 1,
     notes nvarchar(255),
+    custom_width_m decimal(18, 2) NULL,
+    custom_length_m decimal(18, 2) NULL,
+    custom_height_m decimal(18, 2) NULL,
+    custom_area_m2 decimal(18, 2) NULL,
+    storage_category nvarchar(100) NULL,
+    custom_monthly_rate decimal(18, 2) NULL,
+    base_price_per_sqm decimal(18, 2) NULL,
+    category_surcharge decimal(18, 2) NULL,
+    image_url nvarchar(1000) NULL,
+    grid_row int NULL,
+    grid_col int NULL,
+    grid_row_span int NOT NULL CONSTRAINT DF_storage_units_grid_row_span DEFAULT (1),
+    grid_col_span int NOT NULL CONSTRAINT DF_storage_units_grid_col_span DEFAULT (1),
     created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     UNIQUE (facility_id, unit_code),
@@ -368,6 +381,20 @@ CREATE INDEX fee_rules_facility_id_idx ON [core].fee_rules (facility_id)
     WHERE facility_id IS NOT NULL;
 CREATE INDEX fee_rules_created_by_idx ON [core].fee_rules (created_by)
     WHERE created_by IS NOT NULL;
+
+CREATE TABLE [core].[pricing_configs] (
+    [id] bigint IDENTITY(1, 1) NOT NULL CONSTRAINT [PK_pricing_configs] PRIMARY KEY,
+    [price_per_square_meter] decimal(18, 2) NOT NULL CONSTRAINT [DF_pricing_configs_price] DEFAULT (100),
+    [updated_at] datetimeoffset(7) NOT NULL CONSTRAINT [DF_pricing_configs_updated_at] DEFAULT (SYSDATETIMEOFFSET())
+);
+
+CREATE TABLE [core].[storage_categories] (
+    [id] bigint IDENTITY(1, 1) NOT NULL CONSTRAINT [PK_storage_categories] PRIMARY KEY,
+    [name] nvarchar(100) NOT NULL,
+    [surcharge_amount] decimal(18, 2) NOT NULL CONSTRAINT [DF_storage_categories_surcharge] DEFAULT (0),
+    [is_active] bit NOT NULL CONSTRAINT [DF_storage_categories_is_active] DEFAULT (1),
+    [created_at] datetimeoffset(7) NOT NULL CONSTRAINT [DF_storage_categories_created_at] DEFAULT (SYSDATETIMEOFFSET())
+);
 
 CREATE TABLE [core].promotions (
     id bigint IDENTITY(1,1) PRIMARY KEY,
@@ -2767,7 +2794,7 @@ VALUES
     (2, 1),
     (3, 2),
     (4, 3),
-    (5, 3),
+    (5, 5),
     (6, 4);
 
 INSERT INTO [core].customer_profiles (
@@ -2966,6 +2993,16 @@ VALUES
 SET IDENTITY_INSERT [core].[access_points] OFF;
 
 
+INSERT INTO [core].[pricing_configs] ([price_per_square_meter])
+VALUES (100.00);
+
+INSERT INTO [core].[storage_categories] ([name], [surcharge_amount], [is_active])
+VALUES
+    (N'Kho hàng khô', 0.00, 1),
+    (N'Kho mát điều hòa', 500000.00, 1),
+    (N'Kho lạnh / Thủy hải sản', 1000000.00, 1),
+    (N'Kho sưởi ấm', 800000.00, 1);
+
 /* ===== Final installation validation ===== */
 IF DB_NAME() <> N'SelfStoragePRN222'
     THROW 51001, 'Validation failed: wrong current database.', 1;
@@ -2973,8 +3010,8 @@ IF DB_NAME() <> N'SelfStoragePRN222'
 IF SCHEMA_ID(N'core') IS NULL OR SCHEMA_ID(N'api') IS NULL OR SCHEMA_ID(N'auth_private') IS NULL
     THROW 51002, 'Validation failed: one or more required schemas are missing.', 1;
 
-IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 58
-    THROW 51003, 'Validation failed: expected 58 core tables.', 1;
+IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 64
+    THROW 51003, 'Validation failed: expected 64 core tables.', 1;
 
 IF (SELECT COUNT(*) FROM sys.sequences WHERE schema_id = SCHEMA_ID(N'core')) <> 5
     THROW 51004, 'Validation failed: expected 5 core sequences.', 1;

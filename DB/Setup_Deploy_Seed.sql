@@ -3,16 +3,19 @@
 -- Chạy được trực tiếp trên Somee SQL Server (SSMS) mà không cần quyền DROP DATABASE server-level.
 -- 
 -- Bao gồm:
--- 1. Hai cơ sở: Thủ Đức (ID=1) & Cầu Giấy (ID=6)
--- 2. Đúng 10 ô kho mỗi cơ sở (A-101..A-105, B-101..B-105)
--- 3. 5 loại kho với biểu giá từ 1.000đ - 2.000đ; giá 100đ / m2 cho mỗi ô kho
--- 4. Đầy đủ các tài khoản mẫu (TẤT CẢ MẬT KHẨU ĐỀU LÀ 1):
---    - admin@gmail.com     (Quản trị viên hệ thống)
---    - manager@gmail.com   (Quản lý cơ sở Thủ Đức)
---    - manager1@gmail.com  (Quản lý cơ sở Cầu Giấy)
---    - staff@gmail.com     (Nhân viên cơ sở Thủ Đức)
---    - staff1@gmail.com    (Nhân viên cơ sở Cầu Giấy)
---    - customer@gmail.com  (Khách hàng có ô kho A-101 trễ hạn 1 ngày và chưa thanh toán)
+-- 1. Hai cơ sở: Thủ Đức (ID=1) & Cầu Giấy (ID=2/6)
+-- 2. Đúng 20 ô kho mỗi cơ sở (A-101..A-110, B-101..B-110)
+-- 3. 8 loại kho với biểu giá test từ 1.000đ - 2.000đ; giá 100đ / m2 cho mỗi ô kho
+-- 4. Đầy đủ 5 role & 7 tài khoản mẫu (TẤT CẢ MẬT KHẨU ĐỀU LÀ 1):
+--    - admin@gmail.com       (System Administrator — quản trị user, role, audit)
+--    - operations@gmail.com  (Business Operations Manager — quản lý vận hành & tài chính toàn hệ thống)
+--    - manager@gmail.com     (Facility Manager — cơ sở Thủ Đức)
+--    - manager1@gmail.com    (Facility Manager — cơ sở Cầu Giấy)
+--    - staff@gmail.com       (Facility Staff — cơ sở Thủ Đức, đã check-in ca trực hôm nay)
+--    - staff1@gmail.com      (Facility Staff — cơ sở Cầu Giấy, đã check-in ca trực hôm nay)
+--    - customer@gmail.com    (Storage Customer — có ô kho A-101 trễ hạn 1 ngày chưa thanh toán)
+-- 5. Đồng bộ sẵn pricing_configs, storage_categories, policy_versions (basic_cleaning_included),
+--    fee_rules (phí xử lý chuyển cơ sở & vệ sinh kho cũ), access_points & ca trực demo.
 -- ======================================================================================
 
 USE [SelfStoragePRN222];
@@ -28,6 +31,15 @@ BEGIN TRY
     EXEC sp_msforeachtable 'ALTER TABLE ? DISABLE TRIGGER ALL';
 
     PRINT N'>>> 2. Xóa sạch dữ liệu giao dịch cũ...';
+    IF OBJECT_ID(N'[core].[compensation_claim_evidences]', N'U') IS NOT NULL
+        DELETE FROM [core].[compensation_claim_evidences];
+    IF OBJECT_ID(N'[core].[compensation_claim_items]', N'U') IS NOT NULL
+        DELETE FROM [core].[compensation_claim_items];
+    IF OBJECT_ID(N'[core].[compensation_claims]', N'U') IS NOT NULL
+        DELETE FROM [core].[compensation_claims];
+    IF OBJECT_ID(N'[core].[shift_swap_requests]', N'U') IS NOT NULL
+        DELETE FROM [core].[shift_swap_requests];
+
     DELETE FROM [core].[ticket_messages];
     DELETE FROM [core].[ticket_attachments];
     DELETE FROM [core].[ticket_assignments];
@@ -384,12 +396,12 @@ BEGIN TRY
     IF NOT EXISTS (SELECT 1 FROM [core].[users] WHERE [email] = 'operations@gmail.com')
     BEGIN
         INSERT INTO [core].[users] ([email], [phone_number], [password_hash], [status], [created_at], [updated_at])
-        VALUES ('operations@gmail.com', '0909000005', @PasswordHash, 'active', SYSUTCDATETIME(), SYSUTCDATETIME());
+        VALUES ('operations@gmail.com', '0909000006', @PasswordHash, 'active', SYSUTCDATETIME(), SYSUTCDATETIME());
     END
     ELSE
     BEGIN
         UPDATE [core].[users]
-        SET [password_hash] = @PasswordHash, [status] = 'active', [updated_at] = SYSUTCDATETIME()
+        SET [phone_number] = '0909000006', [password_hash] = @PasswordHash, [status] = 'active', [updated_at] = SYSUTCDATETIME()
         WHERE [email] = 'operations@gmail.com';
     END
 
@@ -613,7 +625,7 @@ BEGIN TRY
         [assigned_by], [created_at]
     )
     VALUES (
-        @UnitA101_TD, @AgrId, 'primary',
+        @UnitA101_TD, @AgrId, 'rental',
         @StartDate, @Yesterday, 'active',
         @StaffId, CAST(@StartDate AS DATETIME2)
     );
@@ -624,7 +636,7 @@ BEGIN TRY
         [status], [issued_at], [issued_by], [created_at]
     )
     VALUES (
-        @AgrId, 'pin_code', '123456', '123456',
+        @AgrId, 'pin', '123456', '123456',
         'suspended', CAST(@StartDate AS DATETIME2), @StaffId, CAST(@StartDate AS DATETIME2)
     );
 
@@ -644,7 +656,7 @@ BEGIN TRY
 
     INSERT INTO [core].[invoice_lines] ([invoice_id], [line_type], [description], [quantity], [unit_price])
     VALUES
-        (@Inv1Id, 'rental', N'Tiền thuê tháng đầu ô kho A-101', 1, 1000.00),
+        (@Inv1Id, 'rent', N'Tiền thuê tháng đầu ô kho A-101', 1, 1000.00),
         (@Inv1Id, 'deposit', N'Tiền cọc bảo đảm ô kho A-101', 1, 1000.00);
 
     INSERT INTO [core].[payments] (
@@ -655,7 +667,7 @@ BEGIN TRY
     VALUES (
         @CustomerId, @Inv1Id, 2000.00, 'VND',
         'vnpay', 'VNPAY', 'PAY-INIT-001', 'IDEMP-INIT-001',
-        'completed', CAST(@StartDate AS DATETIME2), CAST(@StartDate AS DATETIME2), CAST(@StartDate AS DATETIME2)
+        'succeeded', CAST(@StartDate AS DATETIME2), CAST(@StartDate AS DATETIME2), CAST(@StartDate AS DATETIME2)
     );
 
     DECLARE @PayId BIGINT = SCOPE_IDENTITY();
@@ -678,14 +690,14 @@ BEGIN TRY
 
     INSERT INTO [core].[invoice_lines] ([invoice_id], [line_type], [description], [quantity], [unit_price])
     VALUES
-        (@Inv2Id, 'rental', N'Cước thuê gia hạn ô kho A-101 (Kỳ 2)', 1, 1000.00);
+        (@Inv2Id, 'renewal', N'Cước thuê gia hạn ô kho A-101 (Kỳ 2)', 1, 1000.00);
 
     -- 7.7. Tạo vụ nợ quá hạn Delinquency Case
     INSERT INTO [core].[delinquency_cases] (
         [agreement_id], [invoice_id], [status], [opened_at], [grace_ends_at], [outstanding_snapshot], [notes]
     )
     VALUES (
-        @AgrId, @Inv2Id, 'active', CAST(@Yesterday AS DATETIME2), CAST(@Today AS DATETIME2), 1000.00,
+        @AgrId, @Inv2Id, 'delinquent', CAST(@Yesterday AS DATETIME2), CAST(@Today AS DATETIME2), 1000.00,
         N'Hợp đồng quá hạn 1 ngày. Chưa thanh toán hóa đơn gia hạn INV-RENEW-OVERDUE-01.'
     );
 
@@ -700,8 +712,80 @@ BEGIN TRY
         'sent', CAST(@Yesterday AS DATETIME2), CAST(@Yesterday AS DATETIME2), 1, CAST(@Yesterday AS DATETIME2)
     );
 
-    PRINT N'>>> 8. Bật lại constraints và triggers...';
-    EXEC sp_msforeachtable 'ALTER TABLE ? CHECK CONSTRAINT ALL';
+    -- 7.9. Đảm bảo pricing_configs, storage_categories, policy rental_terms, fee_rules, access_points & ca trực hôm nay
+    IF OBJECT_ID(N'[core].[pricing_configs]', N'U') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM [core].[pricing_configs])
+    BEGIN
+        INSERT INTO [core].[pricing_configs] ([price_per_square_meter]) VALUES (100.00);
+    END;
+
+    IF OBJECT_ID(N'[core].[storage_categories]', N'U') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM [core].[storage_categories])
+    BEGIN
+        INSERT INTO [core].[storage_categories] ([name], [surcharge_amount], [is_active])
+        VALUES
+            (N'Kho hàng khô', 0.00, 1),
+            (N'Kho mát điều hòa', 500000.00, 1),
+            (N'Kho lạnh / Thủy hải sản', 1000000.00, 1),
+            (N'Kho sưởi ấm', 800000.00, 1);
+    END;
+
+    UPDATE [core].[policy_versions]
+    SET [content] = N'{"minimum_months":1,"billing_cycle":"monthly","basic_cleaning_included":false}'
+    WHERE [policy_type] = N'rental_terms'
+      AND [version] = N'2026.1'
+      AND [content] NOT LIKE N'%basic_cleaning_included%';
+
+    IF NOT EXISTS (SELECT 1 FROM [core].[fee_rules] WHERE [code] = N'CROSS_FACILITY_PROCESSING_FEE' AND [facility_id] IS NULL)
+    BEGIN
+        INSERT INTO [core].[fee_rules] (
+            [facility_id], [code], [fee_type], [calculation_method], [amount],
+            [grace_days], [conditions], [valid_from], [valid_to], [is_active], [created_by]
+        )
+        VALUES
+            (NULL, N'CROSS_FACILITY_PROCESSING_FEE', N'transfer_processing_fee', N'flat', 150000.00, 0,
+             N'{"scope":"cross_facility","reason":"Initial default cross-facility transfer processing fee policy"}',
+             CONVERT(date, '2026-01-01', 23), NULL, 1, @OpsId);
+    END;
+
+    IF NOT EXISTS (SELECT 1 FROM [core].[access_points] WHERE [facility_id] = @FacTD)
+    BEGIN
+        INSERT INTO [core].[access_points] ([facility_id], [code], [name], [access_point_type], [external_device_code], [status])
+        VALUES
+            (@FacTD, 'GATE-01', N'Cổng chính Thủ Đức', 'gate', 'DEMO-GATE-HCM-01', 'active'),
+            (@FacTD, 'DOOR-A', N'Cửa khu A Thủ Đức', 'building_door', 'DEMO-DOOR-HCM-A', 'active');
+    END;
+
+    IF NOT EXISTS (SELECT 1 FROM [core].[access_points] WHERE [facility_id] = @FacCG)
+    BEGIN
+        INSERT INTO [core].[access_points] ([facility_id], [code], [name], [access_point_type], [external_device_code], [status])
+        VALUES
+            (@FacCG, 'HN-GATE-01', N'Cổng chính Cầu Giấy', 'gate', 'DEMO-GATE-HN-01', 'active'),
+            (@FacCG, 'HN-DOOR-A', N'Cửa khu A Cầu Giấy', 'building_door', 'DEMO-DOOR-HN-A', 'active');
+    END;
+
+    -- Làm mới ca trực hôm nay (Group 5/6/7) cho cả 2 cơ sở
+    DELETE FROM [core].[shift_assignments];
+    DELETE FROM [core].[staff_shifts];
+
+    DECLARE @ShiftStart DATETIMEOFFSET(7) = CAST(CAST(SYSUTCDATETIME() AS DATE) AS DATETIMEOFFSET(7));
+    DECLARE @ShiftEnd   DATETIMEOFFSET(7) = DATEADD(DAY, 1, @ShiftStart);
+
+    INSERT INTO [core].[staff_shifts] ([facility_id], [shift_name], [starts_at], [ends_at], [status], [created_by])
+    VALUES (@FacTD, N'Ca trực cả ngày Thủ Đức (Demo)', @ShiftStart, @ShiftEnd, 'open', @ManagerId);
+    DECLARE @ShiftTD BIGINT = SCOPE_IDENTITY();
+
+    INSERT INTO [core].[staff_shifts] ([facility_id], [shift_name], [starts_at], [ends_at], [status], [created_by])
+    VALUES (@FacCG, N'Ca trực cả ngày Cầu Giấy (Demo)', @ShiftStart, @ShiftEnd, 'open', @Manager1Id);
+    DECLARE @ShiftCG BIGINT = SCOPE_IDENTITY();
+
+    INSERT INTO [core].[shift_assignments] ([shift_id], [employee_id], [duty_role], [check_in_at], [status])
+    VALUES
+        (@ShiftTD, @StaffId, 'staff', SYSUTCDATETIME(), 'checked_in'),
+        (@ShiftCG, @Staff1Id, 'staff', SYSUTCDATETIME(), 'checked_in');
+
+    PRINT N'>>> 8. Bật lại & xác thực toàn bộ constraints và triggers...';
+    EXEC sp_msforeachtable 'ALTER TABLE ? WITH CHECK CHECK CONSTRAINT ALL';
     EXEC sp_msforeachtable 'ALTER TABLE ? ENABLE TRIGGER ALL';
 
     COMMIT TRANSACTION;
