@@ -1515,6 +1515,8 @@ public partial class CustomerRentalService : ICustomerRentalService
             (i.InvoiceNo == null || !i.InvoiceNo.StartsWith(TransferConstants.InvoicePrefix)),
             cancellationToken);
 
+        var transferLimits = await TransferPolicyLimitsResolver.ResolveEffectiveAsync(
+            _dbContext, _rentalSettings, today, cancellationToken);
         var transferCount = await CountConsumedTransfersInCurrentPeriodAsync(agreementId, cancellationToken);
 
         var pendingTransfer = await _dbContext.UnitTransferRequests
@@ -1544,10 +1546,12 @@ public partial class CustomerRentalService : ICustomerRentalService
             canTransfer = false;
             disabledReason = "Hợp đồng đang có yêu cầu chuyển kho đang chờ xử lý.";
         }
-        else if (transferCount >= _rentalSettings.MaxTransfersPerAgreement)
+        else if (transferCount >= transferLimits.MaxTransfersPerAgreement)
         {
             canTransfer = false;
-            disabledReason = $"Hợp đồng đã đạt giới hạn tối đa {_rentalSettings.MaxTransfersPerAgreement} lần chuyển kho.";
+            disabledReason = transferLimits.MaxTransfersPerAgreement <= 0
+                ? "Hệ thống hiện tạm ngưng hỗ trợ chuyển kho (giới hạn 0 lần/kỳ)."
+                : $"Hợp đồng đã đạt giới hạn tối đa {transferLimits.MaxTransfersPerAgreement} lần chuyển kho.";
         }
 
         long resolvedFacilityId = requestedFacilityId ?? agreement.FacilityId;
@@ -1646,7 +1650,7 @@ public partial class CustomerRentalService : ICustomerRentalService
             CurrentMonthlyRate: agreement.MonthlyRateSnapshot,
             CurrentDeposit: agreement.DepositBalance,
             TransferCount: transferCount,
-            MaxTransfers: _rentalSettings.MaxTransfersPerAgreement,
+            MaxTransfers: transferLimits.MaxTransfersPerAgreement,
             CanTransfer: canTransfer,
             DisabledReason: disabledReason,
             TargetFacilityId: targetFacilityId,
@@ -1767,10 +1771,12 @@ public partial class CustomerRentalService : ICustomerRentalService
             throw AppException.FromError(RentalErrors.TransferBlockedByOverdueDebt);
         }
 
+        var transferLimits = await TransferPolicyLimitsResolver.ResolveEffectiveAsync(
+            _dbContext, _rentalSettings, today, cancellationToken);
         var transferCount = await CountConsumedTransfersInCurrentPeriodAsync(agreementId, cancellationToken);
 
-        if (transferCount >= _rentalSettings.MaxTransfersPerAgreement)
-            throw AppException.FromError(RentalErrors.TransferLimitReached);
+        if (transferCount >= transferLimits.MaxTransfersPerAgreement)
+            throw AppException.FromError(RentalErrors.TransferLimitReachedFor(transferLimits.MaxTransfersPerAgreement));
 
         // Auto-cancel any previous un-paid transfer request for this agreement
         var uncompletedTransfers = await _dbContext.UnitTransferRequests
@@ -1822,8 +1828,8 @@ public partial class CustomerRentalService : ICustomerRentalService
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate || request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > _rentalSettings.MaxTransferTransitDays)
-            throw AppException.FromError(RentalErrors.InvalidTransferSchedule);
+        if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate || request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > transferLimits.MaxTransferTransitDays)
+            throw AppException.FromError(RentalErrors.InvalidTransferScheduleFor(transferLimits.MaxTransferTransitDays));
 
         if (string.IsNullOrWhiteSpace(request.Reason))
             throw AppException.FromError(RentalErrors.EmptyTransferReason);
@@ -2139,21 +2145,25 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
-        if (transfer.RescheduleCount >= _rentalSettings.MaxTransferReschedules)
-
-            throw AppException.FromError(RentalErrors.TransferRescheduleLimitReached);
-
-
-
         var now = DateTimeOffset.UtcNow;
+        var tz = TimeZoneHelper.ResolveTimeZone(_rentalSettings.DefaultTimezone);
+        var policyToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tz).DateTime);
+        var transferLimits = await TransferPolicyLimitsResolver.ResolveEffectiveAsync(
+            _dbContext, _rentalSettings, policyToday, cancellationToken);
 
-        if (request.MoveOutDate != transfer.MoveOutDate && now > new DateTimeOffset(transfer.MoveOutDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-_rentalSettings.TransferRescheduleCutoffHours))
+        if (transfer.RescheduleCount >= transferLimits.MaxTransferReschedules)
 
-            throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassed);
+            throw AppException.FromError(RentalErrors.TransferRescheduleLimitReachedFor(transferLimits.MaxTransferReschedules));
 
-        if (request.MoveInDate != transfer.MoveInDate && now > new DateTimeOffset(transfer.MoveInDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-_rentalSettings.TransferRescheduleCutoffHours))
 
-            throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassed);
+
+        if (request.MoveOutDate != transfer.MoveOutDate && now > new DateTimeOffset(transfer.MoveOutDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
+
+            throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassedFor(transferLimits.TransferRescheduleCutoffHours));
+
+        if (request.MoveInDate != transfer.MoveInDate && now > new DateTimeOffset(transfer.MoveInDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
+
+            throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassedFor(transferLimits.TransferRescheduleCutoffHours));
 
 
 
@@ -2161,9 +2171,9 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         if (request.MoveOutDate < today || request.MoveOutDate > request.MoveInDate ||
 
-            request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > _rentalSettings.MaxTransferTransitDays)
+            request.MoveInDate.DayNumber - request.MoveOutDate.DayNumber > transferLimits.MaxTransferTransitDays)
 
-            throw AppException.FromError(RentalErrors.InvalidTransferSchedule);
+            throw AppException.FromError(RentalErrors.InvalidTransferScheduleFor(transferLimits.MaxTransferTransitDays));
 
 
 

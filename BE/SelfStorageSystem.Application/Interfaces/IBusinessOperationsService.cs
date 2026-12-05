@@ -23,6 +23,8 @@ public interface IBusinessOperationsService
     // General Rental Policies (PolicyVersion)
     Task<PagedResult<OperationsPolicyDto>> GetPoliciesAsync(OperationsPolicyQueryParameters query, CancellationToken cancellationToken = default);
     Task<OperationsPolicyDto> CreatePolicyAsync(OperationsCreatePolicyRequest request, long actorUserId, CancellationToken cancellationToken = default);
+    Task<OperationsTransferLimitsOverviewDto> GetTransferLimitsAsync(DateOnly? effectiveOn = null, CancellationToken cancellationToken = default);
+    Task<OperationsTransferLimitsOverviewDto> UpsertTransferLimitsAsync(OperationsUpsertTransferLimitsRequest request, long actorUserId, CancellationToken cancellationToken = default);
 
     // Rental Price Ranges (PriceRange)
     Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(OperationsPriceRangeQueryParameters query, CancellationToken cancellationToken = default);

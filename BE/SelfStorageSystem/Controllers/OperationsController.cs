@@ -124,6 +124,34 @@ public sealed class OperationsController(
         return Ok(ApiResponse<OperationsPolicyDto>.Ok(result, "Policy version published successfully."));
     }
 
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("policies/transfer-limits")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsTransferLimitsOverviewDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTransferLimits(
+        [FromQuery] DateOnly? effectiveOn,
+        CancellationToken cancellationToken)
+    {
+        var result = await operationsService.GetTransferLimitsAsync(effectiveOn, cancellationToken);
+        return Ok(ApiResponse<OperationsTransferLimitsOverviewDto>.Ok(result, "Retrieved transfer limits policy successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPut("policies/transfer-limits")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsTransferLimitsOverviewDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> UpsertTransferLimits(
+        [FromBody] OperationsUpsertTransferLimitsRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.UpsertTransferLimitsAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsTransferLimitsOverviewDto>.Ok(result, "Transfer limits policy updated successfully."));
+    }
+
     // ==========================================
     // 3. Price Ranges & Facility Rates
     // ==========================================
