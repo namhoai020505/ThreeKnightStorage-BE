@@ -304,7 +304,8 @@ public class CustomerReservationService : ICustomerReservationService
                 UnitId = selectedUnit.Id,
                 UnitCode = selectedUnit.UnitCode,
                 FacilityName = facility.Name,
-                UnitTypeName = unitType.Name
+                UnitTypeName = unitType.Name,
+                StartDateShiftCoverage = quote.StartDateShiftCoverage
             };
         }
         catch (DbUpdateConcurrencyException ex)
@@ -458,6 +459,13 @@ public class CustomerReservationService : ICustomerReservationService
             PromotionCode = redemption?.Promotion.Code,
             CheckInQrToken = checkInQrToken,
             CheckInInstructions = DefaultMessageConstants.CheckInInstructions,
+            StartDateShiftCoverage = await SelfStorageSystem.Infrastructure.Common.FacilityShiftCoverageQuery.EvaluateAsync(
+                _dbContext,
+                reservation.FacilityId,
+                reservation.StartDate,
+                DateTimeOffset.UtcNow,
+                RentalDefaults.DefaultTimezone,
+                cancellationToken),
             Invoices = reservation.Invoices.Select(i => new InvoiceSummaryDto
             {
                 Id = i.Id,

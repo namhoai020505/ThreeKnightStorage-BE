@@ -119,6 +119,14 @@ public sealed class PricingEngine(
         var firstPaymentAmount = Math.Max(0m, baseMonthlyRate - discountAmount) + depositAmount + bookingFee + taxAmount;
         var totalContractAmount = Math.Max(0m, rentSubtotal - discountAmount) + depositAmount + bookingFee + totalTaxAmount;
 
+        var shiftCoverage = await FacilityShiftCoverageQuery.EvaluateAsync(
+            db,
+            request.FacilityId,
+            request.StartDate,
+            now,
+            RentalDefaults.DefaultTimezone,
+            cancellationToken);
+
         return new PricingQuoteDto
         {
             BaseMonthlyRate = baseMonthlyRate,
@@ -133,7 +141,8 @@ public sealed class PricingEngine(
             TotalContractAmount = totalContractAmount,
             FirstPaymentAmount = firstPaymentAmount,
             AppliedPromotionCode = promotion?.Code,
-            AppliedPromotionId = promotion?.Id
+            AppliedPromotionId = promotion?.Id,
+            StartDateShiftCoverage = shiftCoverage
         };
     }
 

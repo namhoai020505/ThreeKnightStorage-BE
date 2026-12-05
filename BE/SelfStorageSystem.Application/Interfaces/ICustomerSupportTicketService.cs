@@ -30,4 +30,9 @@ public interface ICustomerSupportTicketService
         long ticketId, 
         ConfirmAndRateTicketRequest request, 
         CancellationToken cancellationToken = default);
+
+    Task<UrgentCheckInAssistanceResponseDto> RequestUrgentCheckInAssistanceAsync(
+        long customerId,
+        CreateUrgentCheckInAssistanceRequest request,
+        CancellationToken cancellationToken = default);
 }

@@ -39,6 +39,19 @@ public sealed class FacilitiesV1Controller(
         return Ok(ApiResponse<FacilityDetailDto>.Ok(result));
     }
 
+    [HttpGet("api/v1/facilities/{facilityId:long}/shift-coverage")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<FacilityShiftCoverageDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetFacilityShiftCoverage(
+        long facilityId,
+        [FromQuery] DateOnly? date,
+        CancellationToken ct = default)
+    {
+        var result = await catalog.GetFacilityShiftCoverageAsync(facilityId, date, ct);
+        return Ok(ApiResponse<FacilityShiftCoverageDto>.Ok(result));
+    }
+
     [HttpGet("api/v1/unit-types")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<UnitTypeDto>>), StatusCodes.Status200OK)]

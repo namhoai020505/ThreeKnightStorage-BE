@@ -28,6 +28,16 @@ public sealed class CustomerCatalogController(ICustomerCatalogService catalog) :
         return Ok(ApiResponse<FacilityDetailDto>.Ok(result));
     }
 
+    [HttpGet("facilities/{id:long}/shift-coverage")]
+    public async Task<IActionResult> GetFacilityShiftCoverage(
+        long id,
+        [FromQuery] DateOnly? date,
+        CancellationToken ct = default)
+    {
+        var result = await catalog.GetFacilityShiftCoverageAsync(id, date, ct);
+        return Ok(ApiResponse<FacilityShiftCoverageDto>.Ok(result));
+    }
+
     [HttpGet("unit-types")]
     public async Task<IActionResult> GetUnitTypes(CancellationToken ct)
     {

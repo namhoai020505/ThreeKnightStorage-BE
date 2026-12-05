@@ -608,6 +608,18 @@ public sealed class CustomerCatalogService(SelfStorageDbContext db) : ICustomerC
         return result;
     }
 
+    public Task<FacilityShiftCoverageDto> GetFacilityShiftCoverageAsync(
+        long facilityId,
+        DateOnly? date = null,
+        CancellationToken cancellationToken = default) =>
+        FacilityShiftCoverageQuery.EvaluateAsync(
+            db,
+            facilityId,
+            date,
+            DateTimeOffset.UtcNow,
+            RentalDefaults.DefaultTimezone,
+            cancellationToken);
+
     private sealed record BookableUnitRow(
         long Id,
         long FacilityId,
