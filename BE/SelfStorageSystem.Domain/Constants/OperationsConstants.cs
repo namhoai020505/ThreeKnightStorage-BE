@@ -76,3 +76,28 @@ public static class OperationsConstants
     public const string ReportCsvContentType = "text/csv; charset=utf-8";
     public const string ReportFileNamePrefix = "system-operations-report";
 }
+
+public static class PeakAccessAnalyticsConstants
+{
+    public const int DefaultLookbackDays = 30;
+    public const int MaxLookbackDays = 366;
+    public const int SlotDurationHours = 4;
+    public const int SlotCount = 6;
+
+    public const string ResultFilterGrantedAndDenied = "granted_and_denied";
+    public const string ResultFilterAllAlias = "all";
+    public const string ResultGranted = "granted";
+    public const string ResultDenied = "denied";
+    public const string ResultError = "error";
+    public const string MultiFacilityTimezoneLabel = "per_facility";
+    public const string LegacyMoveOutInspectionType = "move_out";
+
+    public static readonly string[] ValidResultFilters =
+    [
+        ResultFilterGrantedAndDenied,
+        ResultFilterAllAlias,
+        ResultGranted,
+        ResultDenied,
+        ResultError
+    ];
+}
