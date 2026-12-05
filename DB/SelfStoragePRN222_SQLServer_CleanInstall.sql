@@ -320,7 +320,8 @@ CREATE INDEX facility_rates_created_by_idx ON [core].facility_rates (created_by)
 CREATE TABLE [core].policy_versions (
     id bigint IDENTITY(1,1) PRIMARY KEY,
     policy_type nvarchar(255) NOT NULL CHECK (policy_type IN (
-        'rental_terms', 'deposit', 'cancellation', 'renewal', 'move_out', 'overdue'
+        'rental_terms', 'deposit', 'cancellation', 'renewal', 'move_out', 'overdue',
+        'unit_return', 'fee_waiver', 'transfer'
     )),
     version nvarchar(255) NOT NULL,
     content nvarchar(max) NOT NULL CHECK (ISJSON(content) = 1),

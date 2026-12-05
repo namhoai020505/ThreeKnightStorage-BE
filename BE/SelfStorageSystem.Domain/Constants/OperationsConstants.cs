@@ -101,3 +101,25 @@ public static class PeakAccessAnalyticsConstants
         ResultError
     ];
 }
+
+public static class TransferLimitsPolicyConstants
+{
+    public const int MinTransfersPerAgreement = 0;
+    public const int MaxTransfersPerAgreementUpperBound = 100;
+    public const int MinTransferReschedules = 0;
+    public const int MaxTransferReschedulesUpperBound = 50;
+    public const int MinTransferTransitDays = 0;
+    public const int MaxTransferTransitDaysUpperBound = 90;
+    public const int MinRescheduleCutoffHours = 0;
+    public const int MaxRescheduleCutoffHoursUpperBound = 168;
+
+    public const string JsonKeyMaxTransfers = "max_transfers_per_agreement";
+    public const string JsonKeyMaxReschedules = "max_transfer_reschedules";
+    public const string JsonKeyMaxTransitDays = "max_transfer_transit_days";
+    public const string JsonKeyRescheduleCutoffHours = "transfer_reschedule_cutoff_hours";
+    public const string JsonKeyReason = "reason";
+
+    public const string SourcePolicyVersion = "policy_version";
+    public const string SourceAppSettingsDefault = "app_settings_default";
+    public const string VersionPrefix = "transfer-limits-";
+}

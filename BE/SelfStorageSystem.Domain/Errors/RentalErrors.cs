@@ -64,6 +64,11 @@ public static class RentalErrors
     public static readonly Error TransferLimitReached =
         Error.Conflict("Rental.TransferLimitReached", "Hợp đồng đã đạt giới hạn tối đa 2 lần chuyển kho.");
 
+    public static Error TransferLimitReachedFor(int maxTransfers) =>
+        maxTransfers <= 0
+            ? Error.Conflict("Rental.TransferLimitReached", "Hệ thống hiện tạm ngưng hỗ trợ chuyển kho (giới hạn 0 lần/kỳ).")
+            : Error.Conflict("Rental.TransferLimitReached", $"Hợp đồng đã đạt giới hạn tối đa {maxTransfers} lần chuyển kho.");
+
     public static readonly Error TargetUnitUnavailable =
         Error.Conflict("Rental.TargetUnitUnavailable", "Không còn ô kho trống cho loại kho đã chọn tại cơ sở này.");
 
@@ -79,14 +84,23 @@ public static class RentalErrors
     public static readonly Error InvalidTransferSchedule =
         Error.Validation("Rental.InvalidTransferSchedule", "Move-out and move-in dates must be ordered and no more than 7 days apart.");
 
+    public static Error InvalidTransferScheduleFor(int maxTransitDays) =>
+        Error.Validation("Rental.InvalidTransferSchedule", $"Move-out and move-in dates must be ordered and no more than {maxTransitDays} days apart.");
+
     public static readonly Error TransferRequestNotFound =
         Error.NotFound("Rental.TransferRequestNotFound", "Transfer request was not found or does not belong to you.");
 
     public static readonly Error TransferRescheduleLimitReached =
         Error.Conflict("Rental.TransferRescheduleLimitReached", "You have already used the maximum of 2 transfer reschedules.");
 
+    public static Error TransferRescheduleLimitReachedFor(int maxReschedules) =>
+        Error.Conflict("Rental.TransferRescheduleLimitReached", $"You have already used the maximum of {maxReschedules} transfer reschedules.");
+
     public static readonly Error TransferRescheduleDeadlinePassed =
         Error.Conflict("Rental.TransferRescheduleDeadlinePassed", "Transfer dates can only be changed at least 24 hours before the currently scheduled date.");
+
+    public static Error TransferRescheduleDeadlinePassedFor(int cutoffHours) =>
+        Error.Conflict("Rental.TransferRescheduleDeadlinePassed", $"Transfer dates can only be changed at least {cutoffHours} hours before the currently scheduled date.");
 
     public static readonly Error TransferMoveOutAlreadyConfirmed =
         Error.Conflict("Rental.TransferMoveOutAlreadyConfirmed", "The move-out has already been confirmed and its date can no longer be changed.");
