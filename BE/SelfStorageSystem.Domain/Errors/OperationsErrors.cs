@@ -41,4 +41,7 @@ public static class OperationsErrors
     public static readonly Error PriceRangeNotFound = Error.NotFound("Operations.PriceRangeNotFound", "Không tìm thấy khung giá cho loại kho tương ứng.");
     public static readonly Error InvalidPriceRange = Error.Validation("Operations.InvalidPriceRange", "Giá trần (MaxMonthlyRate) phải lớn hơn hoặc bằng giá sàn (MinMonthlyRate).");
     public static readonly Error PriceRangeOverlap = Error.Conflict("Operations.PriceRangeOverlap", "Khung giá bị trùng thời gian hiệu lực với khung giá hiện có của loại kho này.");
+    public static readonly Error InvalidAccessEventResultFilter = Error.Validation("Operations.InvalidAccessEventResultFilter", "Result filter must be one of: granted_and_denied, all, granted, denied, or error.");
+    public const string DateRangeTooLargeCode = "Operations.DateRangeTooLarge";
+    public static Error DateRangeTooLargeFor(int maxDays) => Error.Validation(DateRangeTooLargeCode, $"Date range cannot exceed {maxDays} days.");
 }

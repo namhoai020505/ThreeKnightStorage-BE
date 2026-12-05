@@ -35,6 +35,36 @@ public static class TimeZoneHelper
         return TimeZoneInfo.CreateCustomTimeZone("UTC+07", TimeSpan.FromHours(7), "SE Asia (UTC+7)", "SE Asia (UTC+7)");
     }
 
+    /// <summary>
+    /// Converts a wall-clock local DateTime in the given TimeZoneInfo to UTC safely across DST gaps and overlaps.
+    /// </summary>
+    public static DateTimeOffset LocalToUtcSafe(DateTime localDateTime, TimeZoneInfo tz, bool preferLaterOnAmbiguous = false)
+    {
+        var unspecified = DateTime.SpecifyKind(localDateTime, DateTimeKind.Unspecified);
+
+        if (tz.IsInvalidTime(unspecified))
+        {
+            // Spring-forward DST gap: advance minute-by-minute until the first valid instant (typically +60m).
+            var adjusted = unspecified;
+            for (var step = 0; step < 180 && tz.IsInvalidTime(adjusted); step++)
+            {
+                adjusted = adjusted.AddMinutes(1);
+            }
+            var offset = tz.GetUtcOffset(adjusted);
+            return new DateTimeOffset(adjusted, offset).ToUniversalTime();
+        }
+
+        if (tz.IsAmbiguousTime(unspecified))
+        {
+            // Fall-back DST overlap: larger offset is the earlier UTC instant; smaller offset is the later UTC instant.
+            var offsets = tz.GetAmbiguousTimeOffsets(unspecified);
+            var chosenOffset = preferLaterOnAmbiguous ? offsets.Min() : offsets.Max();
+            return new DateTimeOffset(unspecified, chosenOffset).ToUniversalTime();
+        }
+
+        return new DateTimeOffset(unspecified, tz.GetUtcOffset(unspecified)).ToUniversalTime();
+    }
+
     private static bool TryGetTimeZone(string id, out TimeZoneInfo timeZone)
     {
         try
