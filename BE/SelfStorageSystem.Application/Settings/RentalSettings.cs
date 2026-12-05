@@ -30,6 +30,8 @@ public class RentalSettings
     public int DowngradeVoucherValidityDays { get; set; } = RentalPolicyConstants.DefaultDowngradeVoucherValidityDays;
     public int RenewalHoldMinutes { get; set; } = RentalPolicyConstants.DefaultRenewalHoldMinutes;
     public int CheckoutExpirySeconds { get; set; } = RentalPolicyConstants.DefaultCheckoutExpirySeconds;
+    public int CheckInEscalationCooldownMinutes { get; set; } = TicketConstants.DefaultCheckInEscalationCooldownMinutes;
+    public int CheckInEscalationMaxPerDay { get; set; } = TicketConstants.DefaultCheckInEscalationMaxPerDay;
 
     /// <summary>
     /// When true, rejects access credential requests outside facility business hours (07:00 - 21:00).

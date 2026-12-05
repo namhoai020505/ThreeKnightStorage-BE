@@ -9,6 +9,7 @@ using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Domain.Entities;
 using SelfStorageSystem.Domain.Errors;
 using SelfStorageSystem.Domain.Exceptions;
+using SelfStorageSystem.Infrastructure.Common;
 using SelfStorageSystem.Infrastructure.Persistence;
 
 namespace SelfStorageSystem.Infrastructure.Services;
@@ -18,15 +19,18 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
     private readonly SelfStorageDbContext _dbContext;
     private readonly INotificationService? _notificationService;
     private readonly NotificationSettings _notificationSettings;
+    private readonly RentalSettings _rentalSettings;
 
     public CustomerSupportTicketService(
         SelfStorageDbContext dbContext,
         INotificationService? notificationService = null,
-        IOptions<NotificationSettings>? notificationOptions = null)
+        IOptions<NotificationSettings>? notificationOptions = null,
+        IOptions<RentalSettings>? rentalOptions = null)
     {
         _dbContext = dbContext;
         _notificationService = notificationService;
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+        _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
     }
 
     public async Task<SupportTicketSummaryDto> CreateTicketAsync(long customerId, CreateSupportTicketRequest request, CancellationToken cancellationToken = default)
@@ -423,6 +427,243 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
         _dbContext.ServiceRatings.Add(rating);
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
+
+    public async Task<UrgentCheckInAssistanceResponseDto> RequestUrgentCheckInAssistanceAsync(
+        long customerId,
+        CreateUrgentCheckInAssistanceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!request.AgreementId.HasValue && !request.ReservationId.HasValue)
+            throw AppException.FromError(TicketErrors.CheckInTargetRequired);
+
+        RentalAgreement? agreement = null;
+        Reservation? reservation = null;
+
+        if (request.AgreementId.HasValue)
+        {
+            agreement = await _dbContext.RentalAgreements
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == request.AgreementId.Value && a.CustomerId == customerId, cancellationToken)
+                ?? throw AppException.FromError(TicketErrors.AgreementNotFound);
+
+            if (agreement.CheckedInAt.HasValue)
+                throw AppException.FromError(TicketErrors.AlreadyCheckedIn);
+
+            if (agreement.Status is RentalAgreementStatusConstants.Cancelled
+                or RentalAgreementStatusConstants.Terminated
+                or RentalAgreementStatusConstants.Completed)
+            {
+                throw AppException.FromError(TicketErrors.CheckInNotEligible);
+            }
+        }
+
+        if (request.ReservationId.HasValue)
+        {
+            reservation = await _dbContext.Reservations
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == request.ReservationId.Value && r.CustomerId == customerId, cancellationToken)
+                ?? throw AppException.FromError(TicketErrors.ReservationNotFound);
+
+            if (agreement != null && agreement.ReservationId != reservation.Id)
+                throw AppException.FromError(TicketErrors.CheckInTargetMismatch);
+
+            if (agreement == null)
+            {
+                agreement = await _dbContext.RentalAgreements
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(a => a.ReservationId == reservation.Id && a.CustomerId == customerId, cancellationToken);
+
+                if (agreement?.CheckedInAt != null)
+                    throw AppException.FromError(TicketErrors.AlreadyCheckedIn);
+            }
+
+            if (reservation.Status is not (ReservationStatusConstants.Confirmed or ReservationStatusConstants.Converted))
+                throw AppException.FromError(TicketErrors.CheckInNotEligible);
+        }
+
+        // FacilityId is ALWAYS derived from the customer's verified agreement/reservation (never caller-spoofed).
+        var facilityId = agreement?.FacilityId ?? reservation!.FacilityId;
+        var referenceCode = agreement?.AgreementNo ?? reservation!.ReservationCode;
+
+        long? storageUnitId = null;
+        if (agreement != null)
+        {
+            storageUnitId = await _dbContext.UnitAllocations
+                .AsNoTracking()
+                .Where(ua => ua.AgreementId == agreement.Id && ua.Status == AllocationStatusConstants.Active)
+                .Select(ua => (long?)ua.StorageUnitId)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+        else if (reservation != null)
+        {
+            storageUnitId = await _dbContext.UnitAllocations
+                .AsNoTracking()
+                .Where(ua => ua.ReservationId == reservation.Id && ua.Status == AllocationStatusConstants.Active)
+                .Select(ua => (long?)ua.StorageUnitId)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var coverage = await FacilityShiftCoverageQuery.EvaluateAsync(
+            _dbContext,
+            facilityId,
+            requestedDate: null,
+            now,
+            _rentalSettings.DefaultTimezone,
+            cancellationToken);
+
+        // Escalation is only allowed when NO staff member is actually checked in on shift right now (AC-6.3).
+        if (coverage.HasActiveStaffOnShiftNow)
+            throw AppException.FromError(TicketErrors.StaffCurrentlyOnShift);
+
+        var cooldownMinutes = Math.Max(1, _rentalSettings.CheckInEscalationCooldownMinutes);
+        var maxPerDay = Math.Max(1, _rentalSettings.CheckInEscalationMaxPerDay);
+        var prefix = TicketConstants.UrgentCheckInSubjectPrefix;
+
+        // Anti-spam 1: Block duplicate open urgent check-in ticket for the same booking reference.
+        var hasOpenSameTarget = await _dbContext.SupportTickets
+            .AsNoTracking()
+            .AnyAsync(t => t.CustomerId == customerId
+                        && t.FacilityId == facilityId
+                        && t.Subject.StartsWith(prefix)
+                        && t.Status != TicketStatusConstants.Resolved
+                        && t.Status != TicketStatusConstants.Closed
+                        && t.Status != TicketStatusConstants.Cancelled
+                        && ((agreement != null && t.AgreementId == agreement.Id)
+                            || t.Subject.Contains(referenceCode)),
+                cancellationToken);
+
+        if (hasOpenSameTarget)
+            throw AppException.FromError(TicketErrors.UrgentCheckInAlreadyOpen);
+
+        // Anti-spam 2: Enforce configurable cooldown window per customer & facility (even if previous was resolved/closed).
+        var cooldownCutoff = now.AddMinutes(-cooldownMinutes);
+        var hasRecentInCooldown = await _dbContext.SupportTickets
+            .AsNoTracking()
+            .AnyAsync(t => t.CustomerId == customerId
+                        && t.FacilityId == facilityId
+                        && t.Subject.StartsWith(prefix)
+                        && t.Status != TicketStatusConstants.Cancelled
+                        && t.CreatedAt >= cooldownCutoff,
+                cancellationToken);
+
+        if (hasRecentInCooldown)
+            throw AppException.FromError(TicketErrors.UrgentCheckInCooldownActiveFor(cooldownMinutes));
+
+        // Anti-spam 3: Enforce rolling 24-hour cap per customer.
+        var dailyCutoff = now.AddHours(-24);
+        var sentLast24Hours = await _dbContext.SupportTickets
+            .AsNoTracking()
+            .CountAsync(t => t.CustomerId == customerId
+                          && t.Subject.StartsWith(prefix)
+                          && t.Status != TicketStatusConstants.Cancelled
+                          && t.CreatedAt >= dailyCutoff,
+                cancellationToken);
+
+        if (sentLast24Hours >= maxPerDay)
+            throw AppException.FromError(TicketErrors.UrgentCheckInDailyLimitReachedFor(maxPerDay));
+
+        var trimmedNote = string.IsNullOrWhiteSpace(request.Note)
+            ? "Khách đang cần hỗ trợ check-in trực tiếp tại cơ sở nhưng chưa có nhân viên đang trực."
+            : request.Note.Trim();
+        var phoneClause = string.IsNullOrWhiteSpace(request.ContactPhone)
+            ? string.Empty
+            : $" | SĐT: {request.ContactPhone.Trim()}";
+
+        var subject = TruncateTicketText($"{prefix} Hỗ trợ nhận kho {referenceCode}", TicketConstants.MaxSubjectLength);
+        var description = TruncateTicketText(
+            $"[{referenceCode}] Không có nhân viên điểm danh trực tại {coverage.FacilityName}. {trimmedNote}{phoneClause}",
+            TicketConstants.MaxDescriptionLength);
+
+        var ticket = new SupportTicket
+        {
+            TicketNo = TicketConstants.GenerateTicketNo(),
+            CustomerId = customerId,
+            FacilityId = facilityId,
+            AgreementId = agreement?.Id,
+            StorageUnitId = storageUnitId,
+            Category = TicketCategoryConstants.Access,
+            Priority = TicketPriorityConstants.Urgent,
+            Subject = subject,
+            Description = description,
+            Status = TicketStatusConstants.PendingManagerReview,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        _dbContext.SupportTickets.Add(ticket);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        if (ticket.AgreementId.HasValue)
+        {
+            await CaptureStoredItemsSnapshotForTicketAsync(customerId, ticket, cancellationToken);
+        }
+
+        var facilityCode = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId)
+            .Select(f => f.Code)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (_notificationService != null && _notificationSettings.NotifyOnSupportTicketEvents)
+        {
+            await _notificationService.DispatchToFacilityRolesAsync(
+                new NotificationDispatchRequest(
+                    TemplateCode: NotificationTemplateCodes.UrgentCheckInAssistanceFacility,
+                    Tokens: new Dictionary<string, string?>
+                    {
+                        ["TicketNo"] = ticket.TicketNo,
+                        ["ReferenceCode"] = referenceCode,
+                        ["FacilityName"] = coverage.FacilityName,
+                        ["Note"] = trimmedNote
+                    },
+                    Data: new
+                    {
+                        ticketId = ticket.Id,
+                        ticketNo = ticket.TicketNo,
+                        facilityId,
+                        agreementId = agreement?.Id,
+                        reservationId = reservation?.Id,
+                        referenceCode,
+                        priority = ticket.Priority,
+                        category = ticket.Category,
+                        hasAssignedShiftToday = coverage.HasAssignedShiftOnDate,
+                        hasActiveStaffOnShiftNow = coverage.HasActiveStaffOnShiftNow
+                    },
+                    DeduplicationKeyPrefix: $"urgent-checkin-{ticket.Id}"),
+                facilityId,
+                _notificationSettings.FacilityOperationsRoles,
+                cancellationToken);
+        }
+
+        var summary = new SupportTicketSummaryDto(
+            Id: ticket.Id,
+            TicketNo: ticket.TicketNo,
+            FacilityId: ticket.FacilityId,
+            FacilityName: facilityCode ?? coverage.FacilityName,
+            Category: ticket.Category,
+            Priority: ticket.Priority,
+            Subject: ticket.Subject,
+            Status: ticket.Status,
+            DisplayStatus: GetDisplayStatus(ticket.Status),
+            CreatedAt: ticket.CreatedAt,
+            ResolvedAt: ticket.ResolvedAt,
+            RatingScore: null);
+
+        return new UrgentCheckInAssistanceResponseDto(
+            Ticket: summary,
+            FacilityId: facilityId,
+            FacilityName: coverage.FacilityName,
+            AgreementId: agreement?.Id,
+            ReservationId: reservation?.Id,
+            HasActiveStaffOnShiftNow: coverage.HasActiveStaffOnShiftNow,
+            HasAssignedShiftToday: coverage.HasAssignedShiftOnDate,
+            CooldownMinutes: cooldownMinutes,
+            NextAllowedAt: now.AddMinutes(cooldownMinutes));
+    }
+
+    private static string TruncateTicketText(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
 
     private static readonly JsonSerializerOptions SnapshotJsonOptions = new(JsonSerializerDefaults.Web);
 

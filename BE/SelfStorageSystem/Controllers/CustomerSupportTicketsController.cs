@@ -42,6 +42,31 @@ public class CustomerSupportTicketsController : ControllerBase
     }
 
     /// <summary>
+    /// Requests urgent in-person check-in assistance when no staff member is currently checked in on shift at the booking's facility.
+    /// Does not perform self-check-in or remote check-in.
+    /// </summary>
+    [HttpPost("urgent-check-in")]
+    [ProducesResponseType(typeof(ApiResponse<UrgentCheckInAssistanceResponseDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> RequestUrgentCheckInAssistance(
+        [FromBody] CreateUrgentCheckInAssistanceRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCustomerId(out var customerId))
+        {
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
+        }
+
+        var result = await _ticketService.RequestUrgentCheckInAssistanceAsync(customerId, request, cancellationToken);
+        return StatusCode(
+            StatusCodes.Status201Created,
+            ApiResponse<UrgentCheckInAssistanceResponseDto>.Ok(result, "Urgent check-in assistance request submitted successfully."));
+    }
+
+    /// <summary>
     /// Retrieves a list of support tickets for the authenticated customer.
     /// </summary>
     [HttpGet]

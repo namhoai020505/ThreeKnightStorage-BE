@@ -1,3 +1,5 @@
+using SelfStorageSystem.Contracts.Customer.Facilities;
+
 namespace SelfStorageSystem.Contracts.Customer.Reservations;
 
 public class CreateReservationResponse
@@ -21,6 +23,7 @@ public class CreateReservationResponse
     public string? UnitCode { get; set; }
     public string FacilityName { get; set; } = string.Empty;
     public string UnitTypeName { get; set; } = string.Empty;
+    public FacilityShiftCoverageDto? StartDateShiftCoverage { get; set; }
 }
 
 public sealed record CancelReservationResponse(long ReservationId, string Status, DateTimeOffset CancelledAt);
@@ -60,6 +63,7 @@ public class ReservationDetailDto : ReservationSummaryDto
     public string? PromotionCode { get; set; }
     public string? CheckInQrToken { get; set; }
     public string? CheckInInstructions { get; set; }
+    public FacilityShiftCoverageDto? StartDateShiftCoverage { get; set; }
     public List<InvoiceSummaryDto> Invoices { get; set; } = new();
 }
 
