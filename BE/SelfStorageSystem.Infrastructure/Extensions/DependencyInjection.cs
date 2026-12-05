@@ -68,6 +68,7 @@ public static class DependencyInjection
         services.AddScoped<ICustomerCatalogService, CustomerCatalogService>();
         services.AddScoped<ICustomerRentalService, CustomerRentalService>();
         services.AddScoped<ICustomerSupportTicketService, CustomerSupportTicketService>();
+        services.AddScoped<ICompensationClaimService, CompensationClaimService>();
         services.AddScoped<ICustomerStoredItemService, CustomerStoredItemService>();
         services.AddScoped<IFacilityStaffService, FacilityStaffService>();
         services.AddScoped<IMediaService, MediaService>();
