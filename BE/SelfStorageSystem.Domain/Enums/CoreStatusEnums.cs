@@ -248,7 +248,10 @@ public enum PolicyType
     Cancellation = 2,
     Renewal = 3,
     MoveOut = 4,
-    Overdue = 5
+    Overdue = 5,
+    UnitReturn = 6,
+    FeeWaiver = 7,
+    Transfer = 8
 }
 
 public enum AllocationKind

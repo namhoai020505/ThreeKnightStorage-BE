@@ -32,6 +32,8 @@
 | `PUT` | `/v1/operations/facilities/{id}/status` | `OperationsOnly` | Đổi trạng thái cơ sở (`active`/`inactive`/`maintenance`) |
 | `GET` | `/v1/operations/policies` | `OperationsOrFacilityManager` | Xem danh sách chính sách chung (`policyType`, `effectiveOn`) |
 | `POST` | `/v1/operations/policies` | `OperationsOnly` | Ban hành phiên bản chính sách mới (`rental_terms`, `deposit`, `renewal`, `cancellation`, `unit_return`, `overdue`, `fee_waiver`, `transfer`; `content` là JSON object) |
+| `GET` | `/v1/operations/policies/transfer-limits` | `OperationsOrFacilityManager` | Xem giới hạn chuyển kho hiệu lực (`effectiveOn`), lịch sử phiên bản & audit log *(fallback `RentalSettings` nếu chưa có `policy_versions` loại `transfer`)* |
+| `PUT` | `/v1/operations/policies/transfer-limits` | `OperationsOnly` | Chỉnh trực tiếp số lần chuyển kho tối đa (`maxTransfersPerAgreement`), số lần đổi lịch (`maxTransferReschedules`), số ngày trung chuyển (`maxTransferTransitDays`), giờ cutoff (`transferRescheduleCutoffHours`) — áp dụng ngay không cần restart server |
 | `GET` | `/v1/operations/price-ranges` | `OperationsOrFacilityManager` | Xem khung giá sàn–trần theo `unitTypeId` & `effectiveOn` |
 | `PUT` | `/v1/operations/price-ranges` | `OperationsOnly` | Tạo/cập nhật khung giá sàn–trần (`minMonthlyRate <= maxMonthlyRate`) |
 | `GET` | `/v1/operations/pricing/rates` | `OperationsOrFacilityManager` | Xem biểu giá thuê (Manager bị giới hạn theo cơ sở được gán) |
@@ -149,6 +151,19 @@ Khi `Business Operations Manager` (hoặc `Facility Manager` đối với `Facil
 - **`/ops-overview` (tái sử dụng `AdminOverview` cũ, đổi API sang `/v1/operations/dashboard/overview`):** Hiển thị tổng doanh thu toàn chuỗi, tỷ lệ lấp đầy, số cơ sở hoạt động, biểu đồ hiệu suất từng cơ sở.
 - **`/ops-facilities` (chuyển từ `AdminFacilities` cũ sang dùng `operationsApi`):** Danh sách toàn bộ cơ sở + CRUD + đổi trạng thái `active`/`inactive`/`maintenance`.
 - **`/ops-policies` (Trang mới — `OperationsPoliciesPage.jsx`):**
+  - **Khối cấu hình nhanh "Giới hạn chuyển đổi kho" *(mới — gọi `/v1/operations/policies/transfer-limits`)*:**
+    - `GET /v1/operations/policies/transfer-limits?effectiveOn=YYYY-MM-DD` *(Manager xem read-only tại `/manager-pricing` tab Policies; Admin/Staff/Customer bị chặn `403`)*.
+    - Hiển thị badge nguồn cấu hình (`source`: `"policy_version"` đang áp dụng từ DB vs `"app_settings_default"` mặc định `RentalSettings`), ngày hiệu lực (`validFrom` / `validTo`), 4 thông số hiện hành, bảng lịch sử phiên bản (`versions`) và bảng `auditHistory` (`actorEmail`, `action`, `reason`, `oldValues`/`newValues`, `occurredAt`).
+    - Form **`PUT /v1/operations/policies/transfer-limits`** *(chỉ `business_operations_manager`)*:
+      - `maxTransfersPerAgreement` *(bắt buộc, `0–100`; đặt `0` = tạm ngưng hỗ trợ chuyển kho toàn hệ thống)*.
+      - `maxTransferReschedules` *(tùy chọn, `0–50`; bỏ trống giữ nguyên giá trị hiệu lực hiện tại)*.
+      - `maxTransferTransitDays` *(tùy chọn, `0–90`; bỏ trống giữ nguyên)*.
+      - `transferRescheduleCutoffHours` *(tùy chọn, `0–168`; bỏ trống giữ nguyên)*.
+      - `validFrom` *(tùy chọn `YYYY-MM-DD`, mặc định hôm nay theo `Asia/Ho_Chi_Minh`; chọn ngày tương lai để hẹn lịch áp dụng — BE tự đóng `validTo` bản trước)*, `validTo` *(tùy chọn, phải `> validFrom`)*.
+      - `reason` *(bắt buộc, tối đa `255` ký tự — lưu vào audit log)*.
+      - `notifyCustomers` *(checkbox, mặc định `false`; vẫn luôn thông báo nội bộ Manager & Staff)*.
+    - Mã lỗi cần xử lý: `422 Operations.TransferLimitReasonRequired`, `422 Operations.InvalidTransferLimitValue`, `422 Operations.InvalidDates`, `409 Operations.PolicyPeriodOverlaps`, `403 Forbidden`.
+    - **Lưu ý DB:** nhớ chạy `DB/Migration_Extend_PolicyVersionTypes.sql` (idempotent, mở rộng CHECK `policy_type` thêm `unit_return`, `fee_waiver`, `transfer`; đã đồng bộ vào `CleanInstall.sql`).
   - Lọc theo `policyType` (`rental_terms`, `deposit`, `renewal`, `cancellation`, `unit_return`, `overdue`, `fee_waiver`, `transfer`) và `effectiveOn`.
   - Form "Ban hành phiên bản chính sách mới" (`POST /v1/operations/policies`): chọn `policyType`, nhập `version` (vd `2026.2`), editor JSON (hoặc form cấu trúc cho các key phổ biến như `basic_cleaning_included`, `deposit_months`, `grace_days`, `late_fee_percent`), chọn `validFrom`/`validTo`, checkbox `notifyCustomers` (mặc định `true`).
 - **`/ops-pricing` (nâng cấp từ `AdminPricing` cũ sang `operationsApi` với 3 tab rõ ràng):**
@@ -170,7 +185,7 @@ Khi `Business Operations Manager` (hoặc `Facility Manager` đối với `Facil
 - Tạo `/manager-pricing` (`ManagerPricingPage.jsx`) gắn vào sidebar Manager:
   - Hiển thị khung giá `PriceRange` hiệu lực (read-only từ `GET /v1/operations/price-ranges`) và danh sách biểu giá `FacilityRate` của **đúng `activeFacility.id`**.
   - Cho phép Manager chỉnh `FacilityRate` (`PUT /api/manager/facilities/{facilityId}/pricing/rates`) kèm hint trực quan `"Giá thuê phải nằm trong khung [Min - Max] VNĐ do Business Operations Manager quy định"`; nếu BE trả `422 Operations.PriceOutsideRange`, hiển thị rõ thông báo lỗi.
-  - Tab read-only xem `FeeRules` (`GET /api/manager/pricing/fees`) & `Policies` (`GET /v1/operations/policies`) để Manager tra cứu khi tư vấn khách.
+  - Tab read-only xem `FeeRules` (`GET /api/manager/pricing/fees`), `Policies` (`GET /v1/operations/policies`) & `Transfer Limits` (`GET /v1/operations/policies/transfer-limits`) để Manager tra cứu khi tư vấn khách.
 
 #### 7. Route Guards (`App.jsx`) & Notification Mapping *(FE-OPS-07)*
 - Trong `App.jsx`:

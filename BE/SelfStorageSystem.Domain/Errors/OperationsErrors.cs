@@ -44,4 +44,6 @@ public static class OperationsErrors
     public static readonly Error InvalidAccessEventResultFilter = Error.Validation("Operations.InvalidAccessEventResultFilter", "Result filter must be one of: granted_and_denied, all, granted, denied, or error.");
     public const string DateRangeTooLargeCode = "Operations.DateRangeTooLarge";
     public static Error DateRangeTooLargeFor(int maxDays) => Error.Validation(DateRangeTooLargeCode, $"Date range cannot exceed {maxDays} days.");
+    public static readonly Error InvalidTransferLimitValue = Error.Validation("Operations.InvalidTransferLimitValue", "Giá trị giới hạn chuyển kho nằm ngoài phạm vi hợp lệ.");
+    public static readonly Error TransferLimitReasonRequired = Error.Validation("Operations.TransferLimitReasonRequired", "Vui lòng nhập lý do điều chỉnh giới hạn chuyển kho.");
 }

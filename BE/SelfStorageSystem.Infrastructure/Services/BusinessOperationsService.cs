@@ -22,9 +22,11 @@ namespace SelfStorageSystem.Infrastructure.Services;
 public sealed partial class BusinessOperationsService(
     SelfStorageDbContext db,
     INotificationService? notificationService = null,
-    IOptions<NotificationSettings>? notificationOptions = null) : IBusinessOperationsService
+    IOptions<NotificationSettings>? notificationOptions = null,
+    IOptions<RentalSettings>? rentalOptions = null) : IBusinessOperationsService
 {
     private readonly NotificationSettings _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+    private readonly RentalSettings _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
     public async Task<PagedResult<OperationsRateDto>> GetRatesAsync(
         OperationsRateQueryParameters query, CancellationToken ct = default)
     {

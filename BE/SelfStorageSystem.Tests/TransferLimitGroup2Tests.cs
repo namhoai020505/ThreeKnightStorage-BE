@@ -1,3 +1,7 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
@@ -6,7 +10,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SelfStorageSystem.Application.Settings;
+using SelfStorageSystem.Contracts.Auth;
+using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Contracts.Customer.Rentals;
+using SelfStorageSystem.Contracts.Operations;
 using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Domain.Entities;
 using SelfStorageSystem.Domain.Errors;
@@ -549,5 +556,236 @@ public class TransferLimitGroup2Tests
             agreement.CustomerId, agreement.Id, requestedFacilityId: 1, requestedUnitTypeId: 2, moveOutDate: today, CancellationToken.None);
         Assert.Equal(1, previewAfterOneNewTransfer.TransferCount);
         Assert.True(previewAfterOneNewTransfer.CanTransfer);
+    }
+
+    [Fact]
+    public async Task OperationsUpsertTransferLimits_AppliesImmediatelyWithoutRestart_SupportsSameDayAndScheduledVersions_AndLogsAudit()
+    {
+        using var db = CreateDbContext();
+        var (agreement, fromUnit, today, now) = await SeedAgreementAsync(db);
+
+        db.Users.Add(new User
+        {
+            Id = 500,
+            Email = "ops.limits@test.local",
+            PasswordHash = "x",
+            Status = UserStatusConstants.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+
+        // Customer has already consumed 2 completed transfers (default RentalSettings limit = 2)
+        db.UnitTransferRequests.AddRange(
+            BuildTransfer(1, agreement.Id, fromUnit.Id, agreement.CustomerId, TransferRequestStatusConstants.Completed, now.AddDays(-10), today, completedAt: now.AddDays(-9)),
+            BuildTransfer(2, agreement.Id, fromUnit.Id, agreement.CustomerId, TransferRequestStatusConstants.Completed, now.AddDays(-5), today, completedAt: now.AddDays(-4)));
+        await db.SaveChangesAsync();
+
+        var rentalSettings = new RentalSettings
+        {
+            MaxTransfersPerAgreement = 2,
+            MaxTransferReschedules = 2,
+            MaxTransferTransitDays = 7,
+            TransferRescheduleCutoffHours = 24
+        };
+        var opsService = new BusinessOperationsService(db, rentalOptions: Options.Create(rentalSettings));
+        var rentalService = CreateRentalService(db, rentalSettings);
+
+        // 1. Before any PolicyVersion row -> falls back to app_settings_default (2)
+        var initial = await opsService.GetTransferLimitsAsync(today);
+        Assert.Equal(TransferLimitsPolicyConstants.SourceAppSettingsDefault, initial.Source);
+        Assert.Equal(2, initial.MaxTransfersPerAgreement);
+        Assert.Empty(initial.Versions);
+
+        var blockedPreview = await rentalService.GetTransferPreviewAsync(
+            agreement.CustomerId, agreement.Id, 1, 2, today, CancellationToken.None);
+        Assert.False(blockedPreview.CanTransfer);
+        Assert.Equal(2, blockedPreview.MaxTransfers);
+
+        // 2. Validation checks: missing reason, out-of-range limit, invalid dates
+        var missingReasonEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest { MaxTransfersPerAgreement = 4, Reason = "  " }, 500));
+        Assert.Equal(OperationsErrors.TransferLimitReasonRequired.Code, missingReasonEx.Error.Code);
+
+        var outOfRangeEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest { MaxTransfersPerAgreement = 101, Reason = "Too high" }, 500));
+        Assert.Equal(OperationsErrors.InvalidTransferLimitValue.Code, outOfRangeEx.Error.Code);
+
+        var badDatesEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+            {
+                MaxTransfersPerAgreement = 3,
+                ValidFrom = today.AddDays(5),
+                ValidTo = today.AddDays(5),
+                Reason = "Bad range"
+            }, 500));
+        Assert.Equal(OperationsErrors.InvalidDates.Code, badDatesEx.Error.Code);
+
+        // 3. Operations raises MaxTransfersPerAgreement from 2 -> 4 (omitting optional fields preserves 2 / 7 / 24)
+        var updated = await opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+        {
+            MaxTransfersPerAgreement = 4,
+            ValidFrom = today,
+            Reason = "Mở rộng lượt chuyển kho mùa cao điểm"
+        }, 500);
+
+        Assert.Equal(TransferLimitsPolicyConstants.SourcePolicyVersion, updated.Source);
+        Assert.Equal(4, updated.MaxTransfersPerAgreement);
+        Assert.Equal(2, updated.MaxTransferReschedules);
+        Assert.Equal(7, updated.MaxTransferTransitDays);
+        Assert.Equal(24, updated.TransferRescheduleCutoffHours);
+        Assert.Equal("Mở rộng lượt chuyển kho mùa cao điểm", updated.LastUpdatedReason);
+        Assert.Single(updated.Versions);
+        Assert.Single(updated.AuditHistory);
+        Assert.Contains("Mở rộng lượt chuyển kho mùa cao điểm", updated.AuditHistory[0].NewValues);
+
+        // Immediately effective in CustomerRentalService without rebuilding service / restarting API!
+        var unlockedPreview = await rentalService.GetTransferPreviewAsync(
+            agreement.CustomerId, agreement.Id, 1, 2, today, CancellationToken.None);
+        Assert.True(unlockedPreview.CanTransfer);
+        Assert.Equal(4, unlockedPreview.MaxTransfers);
+
+        // 4. Same-day update updates existing row in place (no overlap error!) to MaxTransfers=3, MaxTransitDays=3
+        var sameDayUpdated = await opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+        {
+            MaxTransfersPerAgreement = 3,
+            MaxTransferTransitDays = 3,
+            ValidFrom = today,
+            Reason = "Điều chỉnh lại còn 3 lần và 3 ngày trung chuyển"
+        }, 500);
+        Assert.Single(sameDayUpdated.Versions);
+        Assert.Equal(3, sameDayUpdated.MaxTransfersPerAgreement);
+        Assert.Equal(3, sameDayUpdated.MaxTransferTransitDays);
+        Assert.Equal(2, sameDayUpdated.AuditHistory.Count);
+        Assert.Equal(AuditActionConstants.Update, sameDayUpdated.AuditHistory[0].Action);
+
+        // Exceeding new dynamic transit days (4 > 3) returns dynamic message containing "3 days"
+        var transitEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            rentalService.RequestUnitTransferAsync(
+                agreement.CustomerId, agreement.Id,
+                new CreateTransferRequest(2, 1, today.AddDays(1), today.AddDays(5), "Too long transit", AcceptFeeQuote: true),
+                CancellationToken.None));
+        Assert.Equal(RentalErrors.InvalidTransferSchedule.Code, transitEx.Error.Code);
+        Assert.Contains("3 days", transitEx.Error.Description);
+
+        // 5. Schedule a future version effective today+10 -> closes previous row cleanly at ValidTo = today+10
+        var scheduled = await opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+        {
+            MaxTransfersPerAgreement = 5,
+            ValidFrom = today.AddDays(10),
+            Reason = "Lộ trình quý tới"
+        }, 500);
+        Assert.Equal(2, scheduled.Versions.Count);
+        Assert.Equal(5, scheduled.MaxTransfersPerAgreement);
+        var currentTodayAfterSchedule = await opsService.GetTransferLimitsAsync(today);
+        Assert.Equal(3, currentTodayAfterSchedule.MaxTransfersPerAgreement);
+        Assert.Equal(today.AddDays(10), currentTodayAfterSchedule.ValidTo);
+
+        // Overlapping a second future open-ended version starting at today+5 conflicts with [today+10, null)
+        var overlapEx = await Assert.ThrowsAsync<AppConflictException>(() =>
+            opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+            {
+                MaxTransfersPerAgreement = 6,
+                ValidFrom = today.AddDays(5),
+                ValidTo = null,
+                Reason = "Trùng lịch tương lai"
+            }, 500));
+        Assert.Equal(OperationsErrors.PolicyPeriodOverlaps.Code, overlapEx.Error.Code);
+
+        // 6. Setting MaxTransfersPerAgreement = 0 immediately disables transfers with dynamic message
+        await opsService.UpsertTransferLimitsAsync(new OperationsUpsertTransferLimitsRequest
+        {
+            MaxTransfersPerAgreement = 0,
+            ValidFrom = today,
+            ValidTo = today.AddDays(10),
+            Reason = "Tạm khóa chuyển kho để bảo trì"
+        }, 500);
+        var zeroPreview = await rentalService.GetTransferPreviewAsync(
+            agreement.CustomerId, agreement.Id, 1, 2, today, CancellationToken.None);
+        Assert.False(zeroPreview.CanTransfer);
+        Assert.Equal(0, zeroPreview.MaxTransfers);
+        Assert.Contains("0 lần", zeroPreview.DisabledReason);
+
+        var zeroEx = await Assert.ThrowsAsync<AppConflictException>(() =>
+            rentalService.RequestUnitTransferAsync(
+                agreement.CustomerId, agreement.Id,
+                new CreateTransferRequest(2, 1, today.AddDays(1), today.AddDays(2), "Attempt while 0", AcceptFeeQuote: true),
+                CancellationToken.None));
+        Assert.Equal(RentalErrors.TransferLimitReached.Code, zeroEx.Error.Code);
+        Assert.Contains("0 lần", zeroEx.Error.Description);
+    }
+
+    [Fact]
+    public async Task TransferLimitsHttpEndpoints_EnforceOperationsOnlyWrite_AndOperationsOrManagerRead()
+    {
+        var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        await using var factory = new Phase3Group1WebFactory();
+        await factory.SeedBaselineAsync();
+
+        var now = DateTimeOffset.UtcNow;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
+            var pwHash = BCrypt.Net.BCrypt.HashPassword("Pass@123");
+
+            if (!await db.Roles.AnyAsync(r => r.Code == RoleConstants.SystemAdministrator))
+                db.Roles.Add(new Role { Id = 4, Code = RoleConstants.SystemAdministrator, DisplayName = "System Administrator" });
+            if (!await db.Roles.AnyAsync(r => r.Code == RoleConstants.BusinessOperationsManager))
+                db.Roles.Add(new Role { Id = 5, Code = RoleConstants.BusinessOperationsManager, DisplayName = "Business Operations Manager" });
+
+            db.Users.AddRange(
+                new User { Id = 98, Email = "ops.tl@test.local", PhoneNumber = "0909000298", PasswordHash = pwHash, Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now },
+                new User { Id = 99, Email = "admin.tl@test.local", PhoneNumber = "0909000299", PasswordHash = pwHash, Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now });
+            db.UserRoles.AddRange(
+                new UserRole { UserId = 98, RoleId = 5, GrantedAt = now },
+                new UserRole { UserId = 99, RoleId = 4, GrantedAt = now });
+            await db.SaveChangesAsync();
+        }
+
+        var client = factory.CreateClient();
+        async Task<string> LoginAsync(string email)
+        {
+            var resp = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest { Email = email, Password = "Pass@123" });
+            resp.EnsureSuccessStatusCode();
+            return (await resp.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(jsonOpts))!.Data!.AccessToken;
+        }
+
+        var opsToken = await LoginAsync("ops.tl@test.local");
+        var mgrToken = await LoginAsync("mgr1@test.local");
+        var adminToken = await LoginAsync("admin.tl@test.local");
+        var staffToken = await LoginAsync("staff1@test.local");
+        var custToken = await LoginAsync("cust1@test.local");
+
+        // 1. Operations Manager can GET & PUT
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opsToken);
+        var putResp = await client.PutAsJsonAsync("/api/v1/operations/policies/transfer-limits", new OperationsUpsertTransferLimitsRequest
+        {
+            MaxTransfersPerAgreement = 5,
+            MaxTransferReschedules = 3,
+            MaxTransferTransitDays = 10,
+            TransferRescheduleCutoffHours = 12,
+            Reason = "Cập nhật chính sách chuyển kho qua UI"
+        });
+        putResp.EnsureSuccessStatusCode();
+        var updated = (await putResp.Content.ReadFromJsonAsync<ApiResponse<OperationsTransferLimitsOverviewDto>>(jsonOpts))!.Data!;
+        Assert.Equal(5, updated.MaxTransfersPerAgreement);
+        Assert.Equal(3, updated.MaxTransferReschedules);
+        Assert.Equal(10, updated.MaxTransferTransitDays);
+        Assert.Equal(12, updated.TransferRescheduleCutoffHours);
+
+        // 2. Facility Manager can GET (read-only) but is FORBIDDEN on PUT
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+        var mgrGet = await client.GetFromJsonAsync<ApiResponse<OperationsTransferLimitsOverviewDto>>("/api/operations/policies/transfer-limits", jsonOpts);
+        Assert.Equal(5, mgrGet!.Data!.MaxTransfersPerAgreement);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/operations/policies/transfer-limits",
+            new OperationsUpsertTransferLimitsRequest { MaxTransfersPerAgreement = 1, Reason = "Nope" })).StatusCode);
+
+        // 3. System Administrator, Staff, and Customer are FORBIDDEN on both GET and PUT
+        foreach (var forbiddenToken in new[] { adminToken, staffToken, custToken })
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", forbiddenToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/operations/policies/transfer-limits")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/operations/policies/transfer-limits",
+                new OperationsUpsertTransferLimitsRequest { MaxTransfersPerAgreement = 1, Reason = "Nope" })).StatusCode);
+        }
     }
 }

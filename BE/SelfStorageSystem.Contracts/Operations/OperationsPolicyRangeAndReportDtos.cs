@@ -163,3 +163,57 @@ public sealed record OperationsReportExportResult(
     string FileName,
     string ContentType,
     byte[] Content);
+
+public sealed class OperationsUpsertTransferLimitsRequest
+{
+    public int MaxTransfersPerAgreement { get; set; }
+    public int? MaxTransferReschedules { get; set; }
+    public int? MaxTransferTransitDays { get; set; }
+    public int? TransferRescheduleCutoffHours { get; set; }
+    public DateOnly? ValidFrom { get; set; }
+    public DateOnly? ValidTo { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public bool NotifyCustomers { get; set; } = false;
+}
+
+public sealed record OperationsTransferLimitVersionDto(
+    long Id,
+    string Version,
+    DateOnly ValidFrom,
+    DateOnly? ValidTo,
+    int MaxTransfersPerAgreement,
+    int MaxTransferReschedules,
+    int MaxTransferTransitDays,
+    int TransferRescheduleCutoffHours,
+    string? Reason,
+    long? CreatedBy,
+    DateTimeOffset CreatedAt
+);
+
+public sealed record OperationsTransferLimitAuditEntryDto(
+    long AuditLogId,
+    string EntityId,
+    string Action,
+    long? ActorUserId,
+    string? ActorEmail,
+    string? Reason,
+    DateTimeOffset OccurredAt,
+    string? OldValues,
+    string? NewValues
+);
+
+public sealed record OperationsTransferLimitsOverviewDto(
+    DateOnly EffectiveOn,
+    string Source,
+    long? ActivePolicyVersionId,
+    string? ActiveVersion,
+    DateOnly? ValidFrom,
+    DateOnly? ValidTo,
+    int MaxTransfersPerAgreement,
+    int MaxTransferReschedules,
+    int MaxTransferTransitDays,
+    int TransferRescheduleCutoffHours,
+    string? LastUpdatedReason,
+    IReadOnlyList<OperationsTransferLimitVersionDto> Versions,
+    IReadOnlyList<OperationsTransferLimitAuditEntryDto> AuditHistory
+);

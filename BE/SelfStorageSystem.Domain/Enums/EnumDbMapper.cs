@@ -268,6 +268,9 @@ public static class EnumDbMapper
         PolicyType.Renewal => "renewal",
         PolicyType.MoveOut => "move_out",
         PolicyType.Overdue => "overdue",
+        PolicyType.UnitReturn => "unit_return",
+        PolicyType.FeeWaiver => "fee_waiver",
+        PolicyType.Transfer => "transfer",
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, null)
     };
 

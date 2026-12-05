@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SelfStorageSystem.Application.Interfaces;
@@ -11,6 +12,7 @@ using SelfStorageSystem.Domain.Entities;
 using SelfStorageSystem.Domain.Enums;
 using SelfStorageSystem.Domain.Errors;
 using SelfStorageSystem.Domain.Exceptions;
+using SelfStorageSystem.Infrastructure.Common;
 
 namespace SelfStorageSystem.Infrastructure.Services;
 
@@ -88,6 +90,272 @@ public sealed partial class BusinessOperationsService
 
         await NotifyPolicyPublishedAsync(policy, request.NotifyCustomers, ct);
         return MapPolicy(policy);
+    }
+
+    private static readonly JsonSerializerOptions PolicyContentJsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public async Task<OperationsTransferLimitsOverviewDto> GetTransferLimitsAsync(
+        DateOnly? effectiveOn = null,
+        CancellationToken ct = default)
+    {
+        var tz = TimeZoneHelper.ResolveTimeZone(_rentalSettings.DefaultTimezone);
+        var queryDate = effectiveOn ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).DateTime);
+
+        var allVersions = await db.PolicyVersions
+            .AsNoTracking()
+            .Where(p => p.PolicyType == OperationsConstants.PolicyTypeTransfer)
+            .OrderByDescending(p => p.ValidFrom)
+            .ThenByDescending(p => p.Id)
+            .ToListAsync(ct);
+
+        var activeRow = allVersions.FirstOrDefault(p => p.ValidFrom <= queryDate && (p.ValidTo == null || p.ValidTo > queryDate));
+        var active = activeRow is null
+            ? TransferPolicyLimitsResolver.FromSettings(_rentalSettings)
+            : TransferPolicyLimitsResolver.ParsePolicy(activeRow, _rentalSettings);
+
+        var versionDtos = allVersions.Select(p =>
+        {
+            var parsed = TransferPolicyLimitsResolver.ParsePolicy(p, _rentalSettings);
+            return new OperationsTransferLimitVersionDto(
+                Id: p.Id,
+                Version: p.Version,
+                ValidFrom: p.ValidFrom,
+                ValidTo: p.ValidTo,
+                MaxTransfersPerAgreement: parsed.MaxTransfersPerAgreement,
+                MaxTransferReschedules: parsed.MaxTransferReschedules,
+                MaxTransferTransitDays: parsed.MaxTransferTransitDays,
+                TransferRescheduleCutoffHours: parsed.TransferRescheduleCutoffHours,
+                Reason: parsed.Reason,
+                CreatedBy: p.CreatedBy,
+                CreatedAt: p.CreatedAt);
+        }).ToList();
+
+        var prefix = $"{OperationsConstants.PolicyTypeTransfer}:";
+        var auditRows = await db.AuditLogs
+            .AsNoTracking()
+            .Include(a => a.ActorUser)
+            .Where(a => a.EntityType == nameof(PolicyVersion) && a.EntityId.StartsWith(prefix))
+            .OrderByDescending(a => a.OccurredAt)
+            .ThenByDescending(a => a.Id)
+            .Take(50)
+            .ToListAsync(ct);
+
+        var auditDtos = auditRows.Select(a => new OperationsTransferLimitAuditEntryDto(
+            AuditLogId: a.Id,
+            EntityId: a.EntityId,
+            Action: a.Action,
+            ActorUserId: a.ActorUserId,
+            ActorEmail: a.ActorUser?.Email,
+            Reason: ExtractJsonStringProperty(a.NewValues, "reason")
+                    ?? ExtractJsonStringProperty(a.NewValues, "Reason"),
+            OccurredAt: a.OccurredAt,
+            OldValues: a.OldValues,
+            NewValues: a.NewValues)).ToList();
+
+        return new OperationsTransferLimitsOverviewDto(
+            EffectiveOn: queryDate,
+            Source: active.Source,
+            ActivePolicyVersionId: active.PolicyVersionId,
+            ActiveVersion: active.Version,
+            ValidFrom: active.ValidFrom,
+            ValidTo: active.ValidTo,
+            MaxTransfersPerAgreement: active.MaxTransfersPerAgreement,
+            MaxTransferReschedules: active.MaxTransferReschedules,
+            MaxTransferTransitDays: active.MaxTransferTransitDays,
+            TransferRescheduleCutoffHours: active.TransferRescheduleCutoffHours,
+            LastUpdatedReason: active.Reason,
+            Versions: versionDtos,
+            AuditHistory: auditDtos);
+    }
+
+    public async Task<OperationsTransferLimitsOverviewDto> UpsertTransferLimitsAsync(
+        OperationsUpsertTransferLimitsRequest request,
+        long actorUserId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await EnsureActorAsync(actorUserId, ct);
+
+        var reason = request.Reason?.Trim();
+        if (string.IsNullOrEmpty(reason) || reason.Length > OperationsConstants.MaxTextLength)
+            throw AppException.FromError(OperationsErrors.TransferLimitReasonRequired);
+
+        var tz = TimeZoneHelper.ResolveTimeZone(_rentalSettings.DefaultTimezone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).DateTime);
+        var validFrom = request.ValidFrom ?? today;
+        var validTo = request.ValidTo;
+
+        if (validTo.HasValue && validTo.Value <= validFrom)
+            throw AppException.FromError(OperationsErrors.InvalidDates);
+
+        var baseline = await TransferPolicyLimitsResolver.ResolveEffectiveAsync(db, _rentalSettings, validFrom, ct);
+
+        var maxTransfers = request.MaxTransfersPerAgreement;
+        var maxReschedules = request.MaxTransferReschedules ?? baseline.MaxTransferReschedules;
+        var maxTransitDays = request.MaxTransferTransitDays ?? baseline.MaxTransferTransitDays;
+        var cutoffHours = request.TransferRescheduleCutoffHours ?? baseline.TransferRescheduleCutoffHours;
+
+        if (maxTransfers is < TransferLimitsPolicyConstants.MinTransfersPerAgreement or > TransferLimitsPolicyConstants.MaxTransfersPerAgreementUpperBound ||
+            maxReschedules is < TransferLimitsPolicyConstants.MinTransferReschedules or > TransferLimitsPolicyConstants.MaxTransferReschedulesUpperBound ||
+            maxTransitDays is < TransferLimitsPolicyConstants.MinTransferTransitDays or > TransferLimitsPolicyConstants.MaxTransferTransitDaysUpperBound ||
+            cutoffHours is < TransferLimitsPolicyConstants.MinRescheduleCutoffHours or > TransferLimitsPolicyConstants.MaxRescheduleCutoffHoursUpperBound)
+        {
+            throw AppException.FromError(OperationsErrors.InvalidTransferLimitValue);
+        }
+
+        var contentPayload = new Dictionary<string, object?>
+        {
+            [TransferLimitsPolicyConstants.JsonKeyMaxTransfers] = maxTransfers,
+            [TransferLimitsPolicyConstants.JsonKeyMaxReschedules] = maxReschedules,
+            [TransferLimitsPolicyConstants.JsonKeyMaxTransitDays] = maxTransitDays,
+            [TransferLimitsPolicyConstants.JsonKeyRescheduleCutoffHours] = cutoffHours,
+            [TransferLimitsPolicyConstants.JsonKeyReason] = reason
+        };
+        var contentJson = JsonSerializer.Serialize(contentPayload, PolicyContentJsonOptions);
+
+        var existingSameStart = await db.PolicyVersions
+            .FirstOrDefaultAsync(p => p.PolicyType == OperationsConstants.PolicyTypeTransfer && p.ValidFrom == validFrom, ct);
+
+        // Find any earlier covering row (ValidFrom < validFrom) that can be closed cleanly at validFrom.
+        var priorCovering = existingSameStart is null
+            ? await db.PolicyVersions
+                .FirstOrDefaultAsync(p => p.PolicyType == OperationsConstants.PolicyTypeTransfer
+                                       && p.ValidFrom < validFrom
+                                       && (p.ValidTo == null || p.ValidTo > validFrom), ct)
+            : null;
+
+        var excludedIds = new List<long>();
+        if (existingSameStart is not null) excludedIds.Add(existingSameStart.Id);
+        if (priorCovering is not null) excludedIds.Add(priorCovering.Id);
+
+        var conflictingOverlap = await db.PolicyVersions.AnyAsync(
+            p => p.PolicyType == OperationsConstants.PolicyTypeTransfer
+              && !excludedIds.Contains(p.Id)
+              && (p.ValidTo == null || validFrom < p.ValidTo)
+              && (validTo == null || p.ValidFrom < validTo), ct);
+
+        if (conflictingOverlap)
+            throw AppException.FromError(OperationsErrors.PolicyPeriodOverlaps);
+
+        var now = DateTimeOffset.UtcNow;
+        var isRelational = db.Database.IsRelational();
+        await using var tx = isRelational ? await db.Database.BeginTransactionAsync(ct) : null;
+
+        PolicyVersion savedPolicy;
+        try
+        {
+            string? oldAuditJson;
+            string action;
+
+            if (existingSameStart is not null)
+            {
+                oldAuditJson = JsonSerializer.Serialize(new
+                {
+                    existingSameStart.Id,
+                    existingSameStart.Version,
+                    existingSameStart.ValidFrom,
+                    existingSameStart.ValidTo,
+                    limits = TransferPolicyLimitsResolver.ParsePolicy(existingSameStart, _rentalSettings)
+                }, PolicyContentJsonOptions);
+
+                existingSameStart.Content = contentJson;
+                existingSameStart.ValidTo = validTo;
+                savedPolicy = existingSameStart;
+                action = AuditActionConstants.Update;
+            }
+            else
+            {
+                if (priorCovering is not null)
+                {
+                    oldAuditJson = JsonSerializer.Serialize(new
+                    {
+                        supersededPolicyId = priorCovering.Id,
+                        supersededVersion = priorCovering.Version,
+                        previousValidTo = priorCovering.ValidTo,
+                        limits = TransferPolicyLimitsResolver.ParsePolicy(priorCovering, _rentalSettings)
+                    }, PolicyContentJsonOptions);
+
+                    // Save truncated ValidTo first so SQL Server trg_policy_version_no_overlap sees non-overlapping ranges.
+                    priorCovering.ValidTo = validFrom;
+                    await db.SaveChangesAsync(ct);
+                }
+                else
+                {
+                    oldAuditJson = JsonSerializer.Serialize(new { limits = baseline }, PolicyContentJsonOptions);
+                }
+
+                var versionCode = await GenerateUniqueTransferLimitVersionAsync(validFrom, ct);
+                savedPolicy = new PolicyVersion
+                {
+                    PolicyType = OperationsConstants.PolicyTypeTransfer,
+                    Version = versionCode,
+                    Content = contentJson,
+                    ValidFrom = validFrom,
+                    ValidTo = validTo,
+                    CreatedBy = actorUserId,
+                    CreatedAt = now
+                };
+                db.PolicyVersions.Add(savedPolicy);
+                action = AuditActionConstants.Create;
+            }
+
+            var newAuditJson = JsonSerializer.Serialize(new
+            {
+                savedPolicy.Version,
+                savedPolicy.ValidFrom,
+                savedPolicy.ValidTo,
+                maxTransfersPerAgreement = maxTransfers,
+                maxTransferReschedules = maxReschedules,
+                maxTransferTransitDays = maxTransitDays,
+                transferRescheduleCutoffHours = cutoffHours,
+                reason
+            }, PolicyContentJsonOptions);
+
+            db.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = actorUserId,
+                ActorRole = RoleConstants.BusinessOperationsManager,
+                EntitySchema = AdminConstants.DefaultAuditSchema,
+                EntityType = nameof(PolicyVersion),
+                EntityId = $"{OperationsConstants.PolicyTypeTransfer}:{savedPolicy.Version}",
+                Action = action,
+                OldValues = oldAuditJson,
+                NewValues = newAuditJson,
+                OccurredAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+
+        await NotifyPolicyPublishedAsync(savedPolicy, request.NotifyCustomers, ct);
+        return await GetTransferLimitsAsync(validFrom, ct);
+    }
+
+    private async Task<string> GenerateUniqueTransferLimitVersionAsync(DateOnly validFrom, CancellationToken ct)
+    {
+        var baseVersion = $"{TransferLimitsPolicyConstants.VersionPrefix}{validFrom:yyyyMMdd}";
+        var candidate = baseVersion;
+        var suffix = 2;
+
+        while (await db.PolicyVersions.AsNoTracking().AnyAsync(
+                   p => p.PolicyType == OperationsConstants.PolicyTypeTransfer && p.Version == candidate, ct))
+        {
+            candidate = $"{baseVersion}-v{suffix++}";
+        }
+
+        return candidate;
     }
 
     public async Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(
