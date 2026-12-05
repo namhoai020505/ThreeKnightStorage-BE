@@ -17,6 +17,9 @@ public partial class SelfStorageDbContext : DbContext
     public virtual DbSet<Appointment> Appointments { get; set; }
     public virtual DbSet<AuditLog> AuditLogs { get; set; }
     public virtual DbSet<AuthorizedAccessMember> AuthorizedAccessMembers { get; set; }
+    public virtual DbSet<CompensationClaim> CompensationClaims { get; set; }
+    public virtual DbSet<CompensationClaimEvidence> CompensationClaimEvidences { get; set; }
+    public virtual DbSet<CompensationClaimItem> CompensationClaimItems { get; set; }
     public virtual DbSet<CustomerProfile> CustomerProfiles { get; set; }
     public virtual DbSet<DelinquencyAction> DelinquencyActions { get; set; }
     public virtual DbSet<DelinquencyCase> DelinquencyCases { get; set; }

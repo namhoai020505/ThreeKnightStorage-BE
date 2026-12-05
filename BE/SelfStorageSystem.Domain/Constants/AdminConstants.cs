@@ -68,6 +68,16 @@ public static class AuditActionConstants
     public const string UpdateRoles = "UPDATE_ROLES";
     public const string AssignStaff = "ASSIGN_STAFF";
     public const string RevokeStaffAssignment = "REVOKE_STAFF_ASSIGNMENT";
+    public const string AddEvidence = "ADD_EVIDENCE";
+    public const string IncidentReport = "INCIDENT_REPORT";
+    public const string Assess = "ASSESS";
+    public const string OffsetConsent = "OFFSET_CONSENT";
+    public const string OffsetDecline = "OFFSET_DECLINE";
+    public const string Withdraw = "WITHDRAW";
+    public const string Approve = "APPROVE";
+    public const string Reject = "REJECT";
+    public const string ReturnForReassessment = "RETURN_FOR_REASSESSMENT";
+    public const string RecordPayout = "RECORD_PAYOUT";
 }
 
 public static class AuditEntityTypeConstants
@@ -79,6 +89,7 @@ public static class AuditEntityTypeConstants
     public const string StoredItem = "StoredItem";
     public const string StoredItemSnapshot = "StoredItemSnapshot";
     public const string ShiftSwapRequest = "ShiftSwapRequest";
+    public const string CompensationClaim = "CompensationClaim";
 }
 
 public static class LoginHistoryResultConstants
