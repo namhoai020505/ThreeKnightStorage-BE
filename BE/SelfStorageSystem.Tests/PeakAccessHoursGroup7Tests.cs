@@ -393,4 +393,161 @@ public class PeakAccessHoursGroup7Tests
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/manager/facilities/1/shifts")).StatusCode);
         }
     }
+
+    [Fact]
+    public async Task CheckInAndCheckOutCounts_RespectTimezone_DeduplicateCompletedInspection_AndIgnoreAccessResultFilter()
+    {
+        await using var db = CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        await SeedFacilitiesAndEmployeesAsync(db, now);
+
+        var from = new DateTimeOffset(2026, 7, 1, 0, 0, 0, TimeSpan.Zero);
+        var to = new DateTimeOffset(2026, 7, 31, 23, 59, 59, TimeSpan.Zero);
+
+        // VN (UTC+7):
+        // - Agreement 1001: CheckedInAt 02:00Z => 09:00 local (slot 2); completed check_out inspection at 08:30Z => 15:30 local (slot 3)
+        //                   AND CheckedOutAt at 11:00Z => 18:00 local (slot 4) -> MUST NOT double-count slot 4!
+        // - Agreement 1002: CheckedInAt 02:30Z => 09:30 local (slot 2); NO completed inspection, CheckedOutAt 11:15Z => 18:15 local (slot 4) -> counted via fallback
+        // - Agreement 1003: CheckedInAt 07:00Z => 14:00 local (slot 3); legacy 'move_out' completed inspection with InspectedAt=null, CreatedAt 08:45Z => 15:45 local (slot 3)
+        // - Agreement 1004: CheckedInAt null (not checked in yet) -> excluded
+        // - Agreement 1005: CheckedInAt outside [from, to] -> excluded
+        // NY (UTC-4 in July EDT):
+        // - Agreement 2001: CheckedInAt 17:30Z => 13:30 local (slot 3)
+        db.RentalAgreements.AddRange(
+            new RentalAgreement
+            {
+                Id = 1001, AgreementNo = "AGR-1001", ReservationId = 1, CustomerId = 1, FacilityId = 1, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 7, 10), EndDate = new DateOnly(2026, 8, 10), Status = RentalAgreementStatusConstants.Completed,
+                CheckedInAt = new DateTimeOffset(2026, 7, 10, 2, 0, 0, TimeSpan.Zero),
+                CheckedOutAt = new DateTimeOffset(2026, 7, 20, 11, 0, 0, TimeSpan.Zero),
+                CreatedAt = from, UpdatedAt = from
+            },
+            new RentalAgreement
+            {
+                Id = 1002, AgreementNo = "AGR-1002", ReservationId = 2, CustomerId = 1, FacilityId = 1, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 7, 11), EndDate = new DateOnly(2026, 8, 11), Status = RentalAgreementStatusConstants.Completed,
+                CheckedInAt = new DateTimeOffset(2026, 7, 11, 2, 30, 0, TimeSpan.Zero),
+                CheckedOutAt = new DateTimeOffset(2026, 7, 21, 11, 15, 0, TimeSpan.Zero),
+                CreatedAt = from, UpdatedAt = from
+            },
+            new RentalAgreement
+            {
+                Id = 1003, AgreementNo = "AGR-1003", ReservationId = 3, CustomerId = 1, FacilityId = 1, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 7, 12), EndDate = new DateOnly(2026, 8, 12), Status = RentalAgreementStatusConstants.Completed,
+                CheckedInAt = new DateTimeOffset(2026, 7, 12, 7, 0, 0, TimeSpan.Zero),
+                CreatedAt = from, UpdatedAt = from
+            },
+            new RentalAgreement
+            {
+                Id = 1004, AgreementNo = "AGR-1004", ReservationId = 4, CustomerId = 1, FacilityId = 1, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 7, 13), EndDate = new DateOnly(2026, 8, 13), Status = RentalAgreementStatusConstants.Active,
+                CheckedInAt = null, CreatedAt = from, UpdatedAt = from
+            },
+            new RentalAgreement
+            {
+                Id = 1005, AgreementNo = "AGR-1005", ReservationId = 5, CustomerId = 1, FacilityId = 1, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 5, 1), EndDate = new DateOnly(2026, 6, 1), Status = RentalAgreementStatusConstants.Completed,
+                CheckedInAt = new DateTimeOffset(2026, 5, 1, 2, 0, 0, TimeSpan.Zero),
+                CheckedOutAt = new DateTimeOffset(2026, 5, 30, 8, 0, 0, TimeSpan.Zero),
+                CreatedAt = from.AddMonths(-2), UpdatedAt = from.AddMonths(-2)
+            },
+            new RentalAgreement
+            {
+                Id = 2001, AgreementNo = "AGR-2001", ReservationId = 6, CustomerId = 1, FacilityId = 2, PolicyVersionId = 1,
+                StartDate = new DateOnly(2026, 7, 15), EndDate = new DateOnly(2026, 8, 15), Status = RentalAgreementStatusConstants.Active,
+                CheckedInAt = new DateTimeOffset(2026, 7, 15, 17, 30, 0, TimeSpan.Zero),
+                CreatedAt = from, UpdatedAt = from
+            });
+
+        db.Inspections.AddRange(
+            // Completed check_out for AGR-1001 (supersedes CheckedOutAt to avoid double-counting)
+            new Inspection
+            {
+                Id = 501, FacilityId = 1, AgreementId = 1001, InspectedBy = 20,
+                InspectionType = InspectionTypeConstants.CheckOut, Status = InspectionStatusConstants.Completed,
+                InspectedAt = new DateTimeOffset(2026, 7, 20, 8, 30, 0, TimeSpan.Zero),
+                CreatedAt = new DateTimeOffset(2026, 7, 20, 8, 0, 0, TimeSpan.Zero)
+            },
+            // Draft check_out for AGR-1002 -> ignored, so AGR-1002 falls back to CheckedOutAt (slot 4)
+            new Inspection
+            {
+                Id = 502, FacilityId = 1, AgreementId = 1002, InspectedBy = 20,
+                InspectionType = InspectionTypeConstants.CheckOut, Status = InspectionStatusConstants.Draft,
+                InspectedAt = new DateTimeOffset(2026, 7, 21, 1, 0, 0, TimeSpan.Zero),
+                CreatedAt = new DateTimeOffset(2026, 7, 21, 1, 0, 0, TimeSpan.Zero)
+            },
+            // Legacy completed move_out with null InspectedAt -> uses CreatedAt (08:45Z = 15:45 VN -> slot 3)
+            new Inspection
+            {
+                Id = 503, FacilityId = 1, AgreementId = 1003, InspectedBy = 20,
+                InspectionType = PeakAccessAnalyticsConstants.LegacyMoveOutInspectionType, Status = InspectionStatusConstants.Completed,
+                InspectedAt = null,
+                CreatedAt = new DateTimeOffset(2026, 7, 22, 8, 45, 0, TimeSpan.Zero)
+            },
+            // Completed check_in inspection -> must NOT be counted as check-out
+            new Inspection
+            {
+                Id = 504, FacilityId = 1, AgreementId = 1001, InspectedBy = 20,
+                InspectionType = InspectionTypeConstants.CheckIn, Status = InspectionStatusConstants.Completed,
+                InspectedAt = new DateTimeOffset(2026, 7, 10, 2, 0, 0, TimeSpan.Zero),
+                CreatedAt = new DateTimeOffset(2026, 7, 10, 2, 0, 0, TimeSpan.Zero)
+            });
+
+        // Only 1 granted access event so filtering result=denied yields 0 access events
+        db.AccessEvents.Add(new AccessEvent
+        {
+            Id = 701, AccessPointId = 101,
+            OccurredAt = new DateTimeOffset(2026, 7, 10, 13, 0, 0, TimeSpan.Zero), // 20:00 VN (slot 5)
+            Result = "granted", Metadata = "{}"
+        });
+
+        await db.SaveChangesAsync();
+        var service = CreateManagerService(db);
+
+        // Manager of Facility 1 querying with Result = "denied" -> access events = 0, check-in/out unaffected & scoped to Fac 1
+        var mgrRes = await service.GetPeakAccessHoursAsync(
+            new PeakAccessHoursQueryParameters { From = from, To = to, Result = "denied" },
+            currentUserId: 10,
+            isGlobalOperations: false);
+
+        Assert.Equal(0, mgrRes.TotalEvents);
+        Assert.Null(mgrRes.PeakSlot);
+
+        Assert.Equal(3, mgrRes.TotalCheckInCount);
+        Assert.Equal(2, mgrRes.Slots[2].CheckInCount); // 09:00 & 09:30 VN
+        Assert.Equal(1, mgrRes.Slots[3].CheckInCount); // 14:00 VN
+        Assert.Equal(2, mgrRes.PeakCheckInSlot!.SlotIndex);
+        Assert.Equal("08:00-12:00", mgrRes.PeakCheckInSlot.Label);
+
+        Assert.Equal(3, mgrRes.TotalCheckOutCount);
+        Assert.Equal(2, mgrRes.Slots[3].CheckOutCount); // 15:30 & 15:45 VN
+        Assert.Equal(1, mgrRes.Slots[4].CheckOutCount); // 18:15 VN fallback only (AGR-1001 NOT double-counted)
+        Assert.Equal(3, mgrRes.PeakCheckOutSlot!.SlotIndex);
+        Assert.Equal("12:00-16:00", mgrRes.PeakCheckOutSlot.Label);
+
+        // Operations querying globally: includes NY AGR-2001 (13:30 EDT => slot 3) -> tie 2 vs 2 on check-in (slot 2 wins tie-break!)
+        var opsRes = await service.GetPeakAccessHoursAsync(
+            new PeakAccessHoursQueryParameters { From = from, To = to },
+            currentUserId: 1,
+            isGlobalOperations: true);
+
+        Assert.Equal(4, opsRes.TotalCheckInCount);
+        Assert.Equal(2, opsRes.Slots[2].CheckInCount);
+        Assert.Equal(2, opsRes.Slots[3].CheckInCount);
+        Assert.Equal(2, opsRes.PeakCheckInSlot!.SlotIndex);
+        Assert.Equal(1, opsRes.TotalEvents);
+        Assert.Equal(5, opsRes.PeakSlot!.SlotIndex);
+
+        // Facility 3 has zero activity -> all peak slots null
+        var emptyRes = await service.GetPeakAccessHoursAsync(
+            new PeakAccessHoursQueryParameters { FacilityId = 3, From = from, To = to },
+            currentUserId: 1,
+            isGlobalOperations: true);
+
+        Assert.Equal(0, emptyRes.TotalCheckInCount);
+        Assert.Equal(0, emptyRes.TotalCheckOutCount);
+        Assert.Null(emptyRes.PeakSlot);
+        Assert.Null(emptyRes.PeakCheckInSlot);
+        Assert.Null(emptyRes.PeakCheckOutSlot);
+    }
 }
