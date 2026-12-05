@@ -7,6 +7,11 @@ public static class TicketConstants
     public const string DefaultFacilityName = "Unknown";
     public const string DefaultCustomerResolution = "Confirmed and resolved by customer.";
     public const string CustomerSupportTicketsRoute = "api/customer/support-tickets";
+    public const string UrgentCheckInSubjectPrefix = "[URGENT CHECK-IN]";
+    public const int MaxSubjectLength = 255;
+    public const int MaxDescriptionLength = 255;
+    public const int DefaultCheckInEscalationCooldownMinutes = 15;
+    public const int DefaultCheckInEscalationMaxPerDay = 5;
 
     public static string GenerateTicketNo()
     {
@@ -72,4 +77,15 @@ public static class TicketDisplayStatusConstants
     public const string Resolved = "Resolved";
     public const string Closed = "Closed";
     public const string Cancelled = "Cancelled";
+}
+
+public static class CheckInCoverageWarningConstants
+{
+    public const string NoAssignedShiftOnDateCode = "CheckIn.NoAssignedShiftOnDate";
+    public const string NoAssignedShiftOnDateMessage =
+        "Cơ sở chưa có ca trực nhân viên được phân công vào ngày dự kiến nhận kho. Vui lòng liên hệ cơ sở hoặc gửi yêu cầu hỗ trợ check-in trước khi đến.";
+
+    public const string NoActiveStaffOnShiftNowCode = "CheckIn.NoActiveStaffOnShiftNow";
+    public const string NoActiveStaffOnShiftNowMessage =
+        "Cơ sở đã có lịch phân công ca trực nhưng hiện tại chưa có nhân viên điểm danh đang trực tại quầy. Bạn có thể gửi yêu cầu hỗ trợ check-in khẩn.";
 }

@@ -84,6 +84,7 @@ public static class NotificationTemplateCodes
 
     // Flow 7: Support Tickets & Charge Proposals
     public const string SupportTicketCreatedFacility = "support_ticket_created_facility";
+    public const string UrgentCheckInAssistanceFacility = "urgent_check_in_assistance_facility";
     public const string SupportTicketAssignedStaff = "support_ticket_assigned_staff";
     public const string SupportTicketResolvedCustomer = "support_ticket_resolved_customer";
     public const string TicketChargeInvoiceCreated = "ticket_charge_invoice";

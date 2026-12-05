@@ -24,4 +24,5 @@ public class PricingQuoteDto
     public decimal TotalTaxAmount { get; set; }
     public string? AppliedPromotionCode { get; set; }
     public long? AppliedPromotionId { get; set; }
+    public FacilityShiftCoverageDto? StartDateShiftCoverage { get; set; }
 }

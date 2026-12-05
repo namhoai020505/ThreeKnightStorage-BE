@@ -272,6 +272,11 @@ public class NotificationSettings
             SubjectTemplate = "[Ticket hỗ trợ mới #{TicketNo}] {Subject}",
             BodyTemplate = "Khách hàng vừa tạo ticket #{TicketNo} ({Category} - Mức {Priority}) tại {FacilityName}: {Subject}."
         },
+        [NotificationTemplateCodes.UrgentCheckInAssistanceFacility] = new()
+        {
+            SubjectTemplate = "[KHẨN - Hỗ trợ check-in #{TicketNo}] {ReferenceCode} tại {FacilityName}",
+            BodyTemplate = "Khách hàng yêu cầu hỗ trợ check-in trực tiếp cho {ReferenceCode} tại {FacilityName} khi hiện chưa có nhân viên điểm danh đang trực. Vui lòng điều phối nhân sự có mặt tại cơ sở (không check-in từ xa). Ghi chú: {Note}"
+        },
         [NotificationTemplateCodes.SupportTicketAssignedStaff] = new()
         {
             SubjectTemplate = "[Phân công sự cố mới #{TicketNo}] {Subject}",
