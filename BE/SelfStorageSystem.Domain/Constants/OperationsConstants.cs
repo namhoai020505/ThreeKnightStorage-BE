@@ -90,6 +90,7 @@ public static class PeakAccessAnalyticsConstants
     public const string ResultDenied = "denied";
     public const string ResultError = "error";
     public const string MultiFacilityTimezoneLabel = "per_facility";
+    public const string LegacyMoveOutInspectionType = "move_out";
 
     public static readonly string[] ValidResultFilters =
     [

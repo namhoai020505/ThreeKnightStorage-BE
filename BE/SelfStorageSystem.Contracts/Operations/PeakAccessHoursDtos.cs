@@ -17,6 +17,8 @@ public record PeakAccessSlotDto(
     int DeniedCount,
     int ErrorCount,
     int TotalEvents,
+    int CheckInCount,
+    int CheckOutCount,
     int ShiftCount,
     int AssignedStaffCount,
     int ShiftAssignmentCount,
@@ -36,6 +38,10 @@ public record PeakAccessHoursResponseDto(
     int TotalDeniedCount,
     int TotalErrorCount,
     int TotalEvents,
+    int TotalCheckInCount,
+    int TotalCheckOutCount,
     PeakAccessSlotDto? PeakSlot,
+    PeakAccessSlotDto? PeakCheckInSlot,
+    PeakAccessSlotDto? PeakCheckOutSlot,
     IReadOnlyList<PeakAccessSlotDto> Slots
 );

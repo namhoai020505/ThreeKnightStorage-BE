@@ -87,6 +87,8 @@ public partial class FacilityManagerService
         var grantedCounts = new int[slotCount];
         var deniedCounts = new int[slotCount];
         var errorCounts = new int[slotCount];
+        var checkInCounts = new int[slotCount];
+        var checkOutCounts = new int[slotCount];
         var slotShiftIds = Enumerable.Range(0, slotCount).Select(_ => new HashSet<long>()).ToArray();
         var slotEmployeeIds = Enumerable.Range(0, slotCount).Select(_ => new HashSet<long>()).ToArray();
         var slotAssignments = Enumerable.Range(0, slotCount).Select(_ => new HashSet<(long ShiftId, long EmployeeId)>()).ToArray();
@@ -117,8 +119,7 @@ public partial class FacilityManagerService
                 if (!facilityTimeZones.TryGetValue(ev.FacilityId, out var tz))
                     continue;
 
-                var localDateTime = TimeZoneInfo.ConvertTime(ev.OccurredAt, tz).DateTime;
-                var slotIndex = Math.Clamp(localDateTime.Hour / slotHours, 0, slotCount - 1);
+                var slotIndex = GetLocalSlotIndex(ev.OccurredAt, tz, slotHours, slotCount);
 
                 switch (res)
                 {
@@ -134,7 +135,71 @@ public partial class FacilityManagerService
                 }
             }
 
-            // 3. Compute exact shift & non-absent assignment intersections per local 4-hour slot (handles overnight shifts & DST).
+            // 3. Load counter check-ins (RentalAgreements.CheckedInAt) and check-outs (completed check_out/move_out inspections,
+            //    plus legacy CheckedOutAt fallback only when no completed checkout inspection exists for that agreement).
+            //    Intentionally unaffected by the access_events `result` filter.
+            var checkIns = await _dbContext.RentalAgreements
+                .AsNoTracking()
+                .Where(ra => scopedIds.Contains(ra.FacilityId)
+                          && ra.CheckedInAt.HasValue
+                          && ra.CheckedInAt.Value >= effectiveFrom
+                          && ra.CheckedInAt.Value <= effectiveTo)
+                .Select(ra => new { ra.FacilityId, OccurredAt = ra.CheckedInAt!.Value })
+                .ToListAsync(cancellationToken);
+
+            foreach (var ci in checkIns)
+            {
+                if (!facilityTimeZones.TryGetValue(ci.FacilityId, out var tz))
+                    continue;
+
+                checkInCounts[GetLocalSlotIndex(ci.OccurredAt, tz, slotHours, slotCount)]++;
+            }
+
+            var checkOutInspections = await _dbContext.Inspections
+                .AsNoTracking()
+                .Where(i => scopedIds.Contains(i.FacilityId)
+                         && i.Status == InspectionStatusConstants.Completed
+                         && (i.InspectionType == InspectionTypeConstants.CheckOut
+                             || i.InspectionType == PeakAccessAnalyticsConstants.LegacyMoveOutInspectionType))
+                .Select(i => new
+                {
+                    i.FacilityId,
+                    OccurredAt = i.InspectedAt ?? i.CreatedAt
+                })
+                .Where(i => i.OccurredAt >= effectiveFrom && i.OccurredAt <= effectiveTo)
+                .ToListAsync(cancellationToken);
+
+            foreach (var co in checkOutInspections)
+            {
+                if (!facilityTimeZones.TryGetValue(co.FacilityId, out var tz))
+                    continue;
+
+                checkOutCounts[GetLocalSlotIndex(co.OccurredAt, tz, slotHours, slotCount)]++;
+            }
+
+            var checkOutFallbackAgreements = await _dbContext.RentalAgreements
+                .AsNoTracking()
+                .Where(ra => scopedIds.Contains(ra.FacilityId)
+                          && ra.CheckedOutAt.HasValue
+                          && ra.CheckedOutAt.Value >= effectiveFrom
+                          && ra.CheckedOutAt.Value <= effectiveTo
+                          && !_dbContext.Inspections.Any(i =>
+                              i.AgreementId == ra.Id
+                              && i.Status == InspectionStatusConstants.Completed
+                              && (i.InspectionType == InspectionTypeConstants.CheckOut
+                                  || i.InspectionType == PeakAccessAnalyticsConstants.LegacyMoveOutInspectionType)))
+                .Select(ra => new { ra.FacilityId, OccurredAt = ra.CheckedOutAt!.Value })
+                .ToListAsync(cancellationToken);
+
+            foreach (var co in checkOutFallbackAgreements)
+            {
+                if (!facilityTimeZones.TryGetValue(co.FacilityId, out var tz))
+                    continue;
+
+                checkOutCounts[GetLocalSlotIndex(co.OccurredAt, tz, slotHours, slotCount)]++;
+            }
+
+            // 4. Compute exact shift & non-absent assignment intersections per local 4-hour slot (handles overnight shifts & DST).
             var shifts = await _dbContext.StaffShifts
                 .AsNoTracking()
                 .Include(s => s.ShiftAssignments)
@@ -210,6 +275,8 @@ public partial class FacilityManagerService
                 DeniedCount: deniedCounts[i],
                 ErrorCount: errorCounts[i],
                 TotalEvents: total,
+                CheckInCount: checkInCounts[i],
+                CheckOutCount: checkOutCounts[i],
                 ShiftCount: slotShiftIds[i].Count,
                 AssignedStaffCount: slotEmployeeIds[i].Count,
                 ShiftAssignmentCount: slotAssignments[i].Count,
@@ -220,9 +287,17 @@ public partial class FacilityManagerService
         var totalDenied = deniedCounts.Sum();
         var totalError = errorCounts.Sum();
         var totalEvents = totalGranted + totalDenied + totalError;
+        var totalCheckIns = checkInCounts.Sum();
+        var totalCheckOuts = checkOutCounts.Sum();
 
         var peakSlot = totalEvents > 0
             ? slots.OrderByDescending(s => s.TotalEvents).ThenBy(s => s.SlotIndex).First()
+            : null;
+        var peakCheckInSlot = totalCheckIns > 0
+            ? slots.OrderByDescending(s => s.CheckInCount).ThenBy(s => s.SlotIndex).First()
+            : null;
+        var peakCheckOutSlot = totalCheckOuts > 0
+            ? slots.OrderByDescending(s => s.CheckOutCount).ThenBy(s => s.SlotIndex).First()
             : null;
 
         string? resolvedFacilityName = scopedFacilities.Count == 1 && query.FacilityId.HasValue
@@ -246,8 +321,18 @@ public partial class FacilityManagerService
             TotalDeniedCount: totalDenied,
             TotalErrorCount: totalError,
             TotalEvents: totalEvents,
+            TotalCheckInCount: totalCheckIns,
+            TotalCheckOutCount: totalCheckOuts,
             PeakSlot: peakSlot,
+            PeakCheckInSlot: peakCheckInSlot,
+            PeakCheckOutSlot: peakCheckOutSlot,
             Slots: slots);
+    }
+
+    private static int GetLocalSlotIndex(DateTimeOffset occurredAt, TimeZoneInfo tz, int slotHours, int slotCount)
+    {
+        var localDateTime = TimeZoneInfo.ConvertTime(occurredAt, tz).DateTime;
+        return Math.Clamp(localDateTime.Hour / slotHours, 0, slotCount - 1);
     }
 
     private static string NormalizeAccessEventResultFilter(string? rawResult)
