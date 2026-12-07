@@ -37,6 +37,7 @@ public static class DependencyInjection
         services.Configure<GoogleAuthSettings>(configuration.GetSection(GoogleAuthSettings.SectionName));
         services.Configure<MailSettings>(configuration.GetSection(MailSettings.SectionName));
         services.Configure<OtpSettings>(configuration.GetSection(OtpSettings.SectionName));
+        services.AddScoped(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsSnapshot<OtpSettings>>().Value);
         services.Configure<RateLimitingSettings>(configuration.GetSection(RateLimitingSettings.SectionName));
         services.Configure<CorsSettings>(configuration.GetSection(CorsSettings.SectionName));
         services.Configure<ReservationSettings>(configuration.GetSection(ReservationSettings.SectionName));
