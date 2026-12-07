@@ -78,6 +78,7 @@ public static class AuditActionConstants
     public const string Reject = "REJECT";
     public const string ReturnForReassessment = "RETURN_FOR_REASSESSMENT";
     public const string RecordPayout = "RECORD_PAYOUT";
+    public const string PasswordReset = "PASSWORD_RESET";
 }
 
 public static class AuditEntityTypeConstants
