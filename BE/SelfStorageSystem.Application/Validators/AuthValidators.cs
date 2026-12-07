@@ -1,5 +1,7 @@
 using FluentValidation;
+using SelfStorageSystem.Application.Settings;
 using SelfStorageSystem.Contracts.Auth;
+using SelfStorageSystem.Domain.Constants;
 
 namespace SelfStorageSystem.Application.Validators;
 
@@ -17,7 +19,8 @@ public sealed class RegisterRequestValidator : AbstractValidator<RegisterRequest
 
         RuleFor(x => x.Password)
             .NotEmpty().WithMessage("Password is required.")
-            .MinimumLength(6).WithMessage("Password must be at least 6 characters.");
+            .MinimumLength(AdminConstants.MinPasswordLength)
+            .WithMessage($"Password must be at least {AdminConstants.MinPasswordLength} characters.");
 
         RuleFor(x => x.PhoneNumber)
             .NotEmpty().WithMessage("Phone number is required.")
@@ -58,16 +61,18 @@ public sealed class LoginRequestValidator : AbstractValidator<LoginRequest>
 
 public sealed class VerifyOtpRequestValidator : AbstractValidator<VerifyOtpRequest>
 {
-    public VerifyOtpRequestValidator()
+    public VerifyOtpRequestValidator(OtpSettings? otpSettings = null)
     {
+        var codeLength = (otpSettings ?? new OtpSettings()).GetEffectiveCodeLength();
+
         RuleFor(x => x.Email)
             .NotEmpty().WithMessage("Email is required.")
             .EmailAddress().WithMessage("Invalid email format.");
 
         RuleFor(x => x.OtpCode)
             .NotEmpty().WithMessage("OTP code is required.")
-            .Length(6).WithMessage("OTP code must be exactly 6 digits.")
-            .Matches(@"^\d{6}$").WithMessage("OTP code must contain 6 numeric digits.");
+            .Length(codeLength).WithMessage($"OTP code must be exactly {codeLength} digits.")
+            .Matches($@"^\d{{{codeLength}}}$").WithMessage($"OTP code must contain {codeLength} numeric digits.");
     }
 }
 
@@ -78,6 +83,43 @@ public sealed class ResendOtpRequestValidator : AbstractValidator<ResendOtpReque
         RuleFor(x => x.Email)
             .NotEmpty().WithMessage("Email is required.")
             .EmailAddress().WithMessage("Invalid email format.");
+    }
+}
+
+public sealed class ForgotPasswordRequestValidator : AbstractValidator<ForgotPasswordRequest>
+{
+    public ForgotPasswordRequestValidator()
+    {
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email is required.")
+            .EmailAddress().WithMessage("Invalid email format.");
+    }
+}
+
+public sealed class ResetPasswordRequestValidator : AbstractValidator<ResetPasswordRequest>
+{
+    public ResetPasswordRequestValidator(OtpSettings? otpSettings = null)
+    {
+        var codeLength = (otpSettings ?? new OtpSettings()).GetEffectiveCodeLength();
+
+        RuleFor(x => x.Email)
+            .NotEmpty().WithMessage("Email is required.")
+            .EmailAddress().WithMessage("Invalid email format.");
+
+        RuleFor(x => x.OtpCode)
+            .NotEmpty().WithMessage("OTP code is required.")
+            .Length(codeLength).WithMessage($"OTP code must be exactly {codeLength} digits.")
+            .Matches($@"^\d{{{codeLength}}}$").WithMessage($"OTP code must contain {codeLength} numeric digits.");
+
+        RuleFor(x => x.NewPassword)
+            .NotEmpty().WithMessage("Vui lòng nhập mật khẩu mới.")
+            .MinimumLength(AdminConstants.MinPasswordLength)
+            .WithMessage($"Mật khẩu mới phải có ít nhất {AdminConstants.MinPasswordLength} ký tự.");
+
+        RuleFor(x => x.ConfirmNewPassword)
+            .NotEmpty().WithMessage("Vui lòng xác nhận lại mật khẩu mới.")
+            .Equal(x => x.NewPassword)
+            .WithMessage("Mật khẩu xác nhận không khớp với mật khẩu mới.");
     }
 }
 

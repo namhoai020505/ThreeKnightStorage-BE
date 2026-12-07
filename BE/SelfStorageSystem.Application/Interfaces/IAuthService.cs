@@ -13,4 +13,6 @@ public interface IAuthService
     Task<CustomerProfileDto> GetProfileAsync(long userId, CancellationToken cancellationToken = default);
     Task<CustomerProfileDto> UpdateProfileAsync(long userId, UpdateCustomerProfileRequest request, CancellationToken cancellationToken = default);
     Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken cancellationToken = default);
+    Task<ForgotPasswordResponse> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken cancellationToken = default, string? ipAddress = null);
+    Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken cancellationToken = default, string? ipAddress = null);
 }

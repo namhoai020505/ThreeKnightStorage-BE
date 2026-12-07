@@ -64,7 +64,7 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> ResendOtp([FromBody] ResendOtpRequest request, CancellationToken cancellationToken)
     {
         var message = await _authService.ResendOtpAsync(request, cancellationToken);
-        return Ok(ApiResponse<ResendOtpResponse>.Ok(new ResendOtpResponse(_otpSettings.ResendCooldownSeconds), message));
+        return Ok(ApiResponse<ResendOtpResponse>.Ok(new ResendOtpResponse(_otpSettings.GetEffectiveResendCooldownSeconds()), message));
     }
 
     /// <summary>
@@ -171,6 +171,36 @@ public class AuthController : ControllerBase
 
         await _authService.ChangePasswordAsync(userId, request, cancellationToken);
         return Ok(ApiResponse<string>.Ok("Mật khẩu đã được thay đổi thành công.", "Password changed successfully."));
+    }
+
+    /// <summary>
+    /// Request a one-time OTP email to reset a forgotten password (anti-enumeration response).
+    /// </summary>
+    [HttpPost("forgot-password")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<ForgotPasswordResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken cancellationToken)
+    {
+        var response = await _authService.ForgotPasswordAsync(request, cancellationToken, GetClientIp());
+        return Ok(ApiResponse<ForgotPasswordResponse>.Ok(
+            response,
+            "Nếu email tồn tại và đang hoạt động trong hệ thống, mã OTP đặt lại mật khẩu đã được gửi đến hộp thư của bạn."));
+    }
+
+    /// <summary>
+    /// Verify password-reset OTP and set a new password for the account.
+    /// </summary>
+    [HttpPost("reset-password")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status429TooManyRequests)]
+    public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request, CancellationToken cancellationToken)
+    {
+        await _authService.ResetPasswordAsync(request, cancellationToken, GetClientIp());
+        return Ok(ApiResponse<string>.Ok("Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới.", "Password reset successfully."));
     }
 
     private string? GetClientIp()

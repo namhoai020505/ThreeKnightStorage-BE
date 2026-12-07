@@ -1,6 +1,7 @@
 namespace SelfStorageSystem.Domain.Errors;
 
 using SelfStorageSystem.Domain.Common;
+using SelfStorageSystem.Domain.Constants;
 
 /// <summary>
 /// Typed error codes for authentication and user account operations.
@@ -38,7 +39,7 @@ public static class AuthErrors
         Error.Validation("Auth.CurrentPasswordIncorrect", "Mật khẩu hiện tại không chính xác.");
 
     public static readonly Error PasswordTooShort =
-        Error.Validation("Auth.PasswordTooShort", "Mật khẩu mới phải có ít nhất 6 ký tự.");
+        Error.Validation("Auth.PasswordTooShort", $"Mật khẩu mới phải có ít nhất {AdminConstants.MinPasswordLength} ký tự.");
 
     public static readonly Error NewPasswordMismatch =
         Error.Validation("Auth.NewPasswordMismatch", "Mật khẩu xác nhận không khớp với mật khẩu mới.");
@@ -74,9 +75,37 @@ public static class AuthErrors
         Error.TooManyRequests("Auth.OtpCooldown",
             $"Please wait {remainingSeconds} seconds before requesting a new OTP code.");
 
-    public static Error OtpHourlyLimitExceeded(int maxPerHour) =>
-        Error.TooManyRequests("Auth.OtpHourlyLimitExceeded",
-            $"You have exceeded the maximum OTP request limit per hour ({maxPerHour} times). Please try again later.");
+    public static Error OtpHourlyLimitExceeded(
+        int maxPerWindow,
+        int windowMinutes = OtpConstants.DefaultRateLimitWindowMinutes,
+        int? retryAfterMinutes = null)
+    {
+        var windowLabel = windowMinutes == OtpConstants.DefaultRateLimitWindowMinutes
+            ? "per hour"
+            : $"per {windowMinutes} minutes";
+        var retryHint = retryAfterMinutes is > 0
+            ? $"Please try again after {retryAfterMinutes.Value} minute(s)."
+            : "Please try again later.";
+
+        return Error.TooManyRequests("Auth.OtpHourlyLimitExceeded",
+            $"You have exceeded the maximum OTP request limit {windowLabel} ({maxPerWindow} times). {retryHint}");
+    }
+
+    public static Error OtpIpHourlyLimitExceeded(
+        int maxPerWindow,
+        int windowMinutes = OtpConstants.DefaultRateLimitWindowMinutes,
+        int? retryAfterMinutes = null)
+    {
+        var windowLabel = windowMinutes == OtpConstants.DefaultRateLimitWindowMinutes
+            ? "per hour"
+            : $"per {windowMinutes} minutes";
+        var retryHint = retryAfterMinutes is > 0
+            ? $"Please try again after {retryAfterMinutes.Value} minute(s)."
+            : "Please try again later.";
+
+        return Error.TooManyRequests("Auth.OtpIpHourlyLimitExceeded",
+            $"Too many OTP requests from this network {windowLabel} ({maxPerWindow} times). {retryHint}");
+    }
 
     public static Error OtpMaxAttempts(int maxAttempts, int lockoutMinutes) =>
         Error.Validation("Auth.OtpMaxAttempts",

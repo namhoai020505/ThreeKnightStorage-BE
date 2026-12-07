@@ -104,22 +104,7 @@ public class AuthService : IAuthService
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
 
         // 1. Anti-spam checks
-        if (_otpService.IsLockedOut(normalizedEmail))
-        {
-            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail);
-            throw AppException.FromError(AuthErrors.OtpLockedOut(remainingMin));
-        }
-
-        if (_otpService.IsInCooldown(normalizedEmail))
-        {
-            var cooldown = _otpService.GetRemainingCooldownSeconds(normalizedEmail);
-            throw AppException.FromError(AuthErrors.OtpCooldown(cooldown));
-        }
-
-        if (_otpService.HasExceededHourlyLimit(normalizedEmail))
-        {
-            throw AppException.FromError(AuthErrors.OtpHourlyLimitExceeded(_otpSettings.MaxRequestsPerHour));
-        }
+        EnsureEmailOtpRequestAllowed(normalizedEmail, OtpConstants.Purposes.Register);
 
         var existingUser = await _dbContext.Users
             .Include(u => u.CustomerProfile)
@@ -215,12 +200,13 @@ public class AuthService : IAuthService
         }
 
         // Generate and send OTP
-        var otpCode = _otpService.GenerateAndStoreOtp(normalizedEmail);
+        var expirationMinutes = _otpSettings.GetEffectiveExpirationMinutes();
+        var otpCode = _otpService.GenerateAndStoreOtp(normalizedEmail, OtpConstants.Purposes.Register);
         await _emailService.SendOtpEmailAsync(
             normalizedEmail,
             request.FullName.Trim(),
             otpCode,
-            _otpSettings.ExpirationMinutes,
+            expirationMinutes,
             cancellationToken);
 
         return "Registration successful! Verification OTP code has been sent to your email.";
@@ -231,23 +217,25 @@ public class AuthService : IAuthService
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
 
         // 1. Lockout check
-        if (_otpService.IsLockedOut(normalizedEmail))
+        if (_otpService.IsLockedOut(normalizedEmail, OtpConstants.Purposes.Register))
         {
-            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail);
+            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail, OtpConstants.Purposes.Register);
             throw AppException.FromError(AuthErrors.OtpLockedOut(remainingMin));
         }
 
         // 2. Verify OTP
-        var isValidOtp = _otpService.VerifyOtp(normalizedEmail, request.OtpCode);
+        var isValidOtp = _otpService.VerifyOtp(normalizedEmail, request.OtpCode, OtpConstants.Purposes.Register);
         if (!isValidOtp)
         {
-            _otpService.RecordFailedAttempt(normalizedEmail);
-            if (_otpService.HasExceededMaxAttempts(normalizedEmail))
+            _otpService.RecordFailedAttempt(normalizedEmail, OtpConstants.Purposes.Register);
+            if (_otpService.HasExceededMaxAttempts(normalizedEmail, OtpConstants.Purposes.Register))
             {
-                throw AppException.FromError(AuthErrors.OtpMaxAttempts(_otpSettings.MaxFailedAttempts, _otpSettings.LockoutMinutes));
+                throw AppException.FromError(AuthErrors.OtpMaxAttempts(
+                    _otpSettings.GetEffectiveMaxFailedAttempts(),
+                    _otpSettings.GetEffectiveLockoutMinutes()));
             }
 
-            var remaining = _otpService.GetRemainingAttempts(normalizedEmail);
+            var remaining = _otpService.GetRemainingAttempts(normalizedEmail, OtpConstants.Purposes.Register);
             throw AppException.FromError(AuthErrors.OtpRemainingAttempts(remaining));
         }
 
@@ -270,7 +258,7 @@ public class AuthService : IAuthService
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        _otpService.InvalidateOtp(normalizedEmail);
+        _otpService.InvalidateOtp(normalizedEmail, OtpConstants.Purposes.Register);
 
         return await BuildAuthResponseAsync(user, cancellationToken);
     }
@@ -295,31 +283,17 @@ public class AuthService : IAuthService
         }
 
         // Anti-spam checks
-        if (_otpService.IsLockedOut(normalizedEmail))
-        {
-            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail);
-            throw AppException.FromError(AuthErrors.OtpLockedOut(remainingMin));
-        }
-
-        if (_otpService.IsInCooldown(normalizedEmail))
-        {
-            var cooldown = _otpService.GetRemainingCooldownSeconds(normalizedEmail);
-            throw AppException.FromError(AuthErrors.OtpCooldown(cooldown));
-        }
-
-        if (_otpService.HasExceededHourlyLimit(normalizedEmail))
-        {
-            throw AppException.FromError(AuthErrors.OtpHourlyLimitExceeded(_otpSettings.MaxRequestsPerHour));
-        }
+        EnsureEmailOtpRequestAllowed(normalizedEmail, OtpConstants.Purposes.Register);
 
         var fullName = user.CustomerProfile?.FullName ?? user.EmployeeProfile?.FullName ?? user.Email;
-        var otpCode = _otpService.GenerateAndStoreOtp(normalizedEmail);
+        var expirationMinutes = _otpSettings.GetEffectiveExpirationMinutes();
+        var otpCode = _otpService.GenerateAndStoreOtp(normalizedEmail, OtpConstants.Purposes.Register);
 
         await _emailService.SendOtpEmailAsync(
             normalizedEmail,
             fullName,
             otpCode,
-            _otpSettings.ExpirationMinutes,
+            expirationMinutes,
             cancellationToken);
 
         return "A new OTP code has been sent to your email.";
@@ -603,15 +577,7 @@ public class AuthService : IAuthService
 
     public async Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 6)
-        {
-            throw AppException.FromError(AuthErrors.PasswordTooShort);
-        }
-
-        if (!string.Equals(request.NewPassword, request.ConfirmNewPassword, StringComparison.Ordinal))
-        {
-            throw AppException.FromError(AuthErrors.NewPasswordMismatch);
-        }
+        ValidateNewPasswordFormat(request.NewPassword, request.ConfirmNewPassword);
 
         var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
         if (user == null)
@@ -619,12 +585,12 @@ public class AuthService : IAuthService
             throw AppException.FromError(AuthErrors.UserNotFound);
         }
 
-        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
+        if (!TryVerifyPasswordHash(request.CurrentPassword, user.PasswordHash))
         {
             throw AppException.FromError(AuthErrors.CurrentPasswordIncorrect);
         }
 
-        if (BCrypt.Net.BCrypt.Verify(request.NewPassword, user.PasswordHash))
+        if (TryVerifyPasswordHash(request.NewPassword, user.PasswordHash))
         {
             throw AppException.FromError(AuthErrors.NewPasswordSameAsOld);
         }
@@ -632,6 +598,195 @@ public class AuthService : IAuthService
         user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<ForgotPasswordResponse> ForgotPasswordAsync(
+        ForgotPasswordRequest request,
+        CancellationToken cancellationToken = default,
+        string? ipAddress = null)
+    {
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var windowMinutes = _otpSettings.GetEffectiveRateLimitWindowMinutes();
+        var maxPerHour = _otpSettings.GetEffectiveMaxRequestsPerHour();
+        var maxPerIpPerHour = _otpSettings.GetEffectiveMaxRequestsPerIpPerHour();
+        var cooldownSeconds = _otpSettings.GetEffectiveResendCooldownSeconds();
+        var expirationMinutes = _otpSettings.GetEffectiveExpirationMinutes();
+
+        if (_otpService.HasExceededIpHourlyLimit(ipAddress))
+        {
+            var retryAfterMin = _otpService.GetRemainingIpHourlyWindowMinutes(ipAddress);
+            throw AppException.FromError(AuthErrors.OtpIpHourlyLimitExceeded(maxPerIpPerHour, windowMinutes, retryAfterMin));
+        }
+
+        EnsureEmailOtpRequestAllowed(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+
+        var user = await _dbContext.Users
+            .AsNoTracking()
+            .Include(u => u.CustomerProfile)
+            .Include(u => u.EmployeeProfile)
+            .FirstOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+
+        _otpService.RecordIpRequest(ipAddress);
+
+        var response = new ForgotPasswordResponse(cooldownSeconds, expirationMinutes, maxPerHour, windowMinutes);
+
+        // Anti-enumeration: always apply identical cooldown/hourly throttling even when the account does not exist
+        // or is locked/disabled, without storing a valid OTP or sending an email.
+        if (user == null || !string.Equals(user.Status, UserStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            _otpService.RecordRequestThrottle(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            _logger.LogInformation("Ignored password reset OTP email request for missing or non-active account.");
+            return response;
+        }
+
+        var fullName = user.CustomerProfile?.FullName ?? user.EmployeeProfile?.FullName ?? user.Email;
+        var otpCode = _otpService.GenerateAndStoreOtp(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+
+        try
+        {
+            await _emailService.SendPasswordResetOtpEmailAsync(
+                normalizedEmail,
+                fullName,
+                otpCode,
+                expirationMinutes,
+                cancellationToken);
+        }
+        catch
+        {
+            // Prevent orphaned OTP codes from lingering in cache if SMTP delivery fails; keep throttle intact.
+            _otpService.InvalidateOtp(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            throw;
+        }
+
+        return response;
+    }
+
+    public async Task ResetPasswordAsync(
+        ResetPasswordRequest request,
+        CancellationToken cancellationToken = default,
+        string? ipAddress = null)
+    {
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+
+        // Validate new password format before consuming/counting OTP attempts.
+        ValidateNewPasswordFormat(request.NewPassword, request.ConfirmNewPassword);
+
+        if (_otpService.IsLockedOut(normalizedEmail, OtpConstants.Purposes.ForgotPassword))
+        {
+            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            throw AppException.FromError(AuthErrors.OtpLockedOut(remainingMin));
+        }
+
+        var isValidOtp = _otpService.VerifyOtp(normalizedEmail, request.OtpCode, OtpConstants.Purposes.ForgotPassword);
+        if (!isValidOtp)
+        {
+            _otpService.RecordFailedAttempt(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            if (_otpService.HasExceededMaxAttempts(normalizedEmail, OtpConstants.Purposes.ForgotPassword))
+            {
+                throw AppException.FromError(AuthErrors.OtpMaxAttempts(
+                    _otpSettings.GetEffectiveMaxFailedAttempts(),
+                    _otpSettings.GetEffectiveLockoutMinutes()));
+            }
+
+            var remaining = _otpService.GetRemainingAttempts(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            throw AppException.FromError(AuthErrors.OtpRemainingAttempts(remaining));
+        }
+
+        var user = await _dbContext.Users
+            .Include(u => u.UserRoleUsers)
+                .ThenInclude(ur => ur.Role)
+            .FirstOrDefaultAsync(u => u.Email == normalizedEmail, cancellationToken);
+
+        if (user == null || !string.Equals(user.Status, UserStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            _otpService.InvalidateOtp(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+            throw AppException.FromError(AuthErrors.OtpInvalidOrExpired);
+        }
+
+        if (TryVerifyPasswordHash(request.NewPassword, user.PasswordHash))
+        {
+            throw AppException.FromError(AuthErrors.NewPasswordSameAsOld);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        user.UpdatedAt = now;
+
+        var primaryRole = user.UserRoleUsers
+            .Select(ur => ur.Role?.Code)
+            .FirstOrDefault(code => !string.IsNullOrWhiteSpace(code));
+
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = user.Id,
+            ActorRole = primaryRole,
+            EntitySchema = AdminConstants.DefaultAuditSchema,
+            EntityType = AuditEntityTypeConstants.User,
+            EntityId = user.Id.ToString(),
+            Action = AuditActionConstants.PasswordReset,
+            OldValues = null,
+            NewValues = "{\"method\":\"email_otp\"}",
+            IpAddress = Truncate(ipAddress, 45),
+            OccurredAt = now
+        });
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        _otpService.InvalidateOtp(normalizedEmail, OtpConstants.Purposes.ForgotPassword);
+    }
+
+    private void EnsureEmailOtpRequestAllowed(string normalizedEmail, string purpose)
+    {
+        if (_otpService.IsLockedOut(normalizedEmail, purpose))
+        {
+            var remainingMin = _otpService.GetRemainingLockoutMinutes(normalizedEmail, purpose);
+            throw AppException.FromError(AuthErrors.OtpLockedOut(remainingMin));
+        }
+
+        if (_otpService.IsInCooldown(normalizedEmail, purpose))
+        {
+            var cooldown = _otpService.GetRemainingCooldownSeconds(normalizedEmail, purpose);
+            throw AppException.FromError(AuthErrors.OtpCooldown(cooldown));
+        }
+
+        if (_otpService.HasExceededHourlyLimit(normalizedEmail, purpose))
+        {
+            var retryAfterMin = _otpService.GetRemainingHourlyWindowMinutes(normalizedEmail, purpose);
+            throw AppException.FromError(AuthErrors.OtpHourlyLimitExceeded(
+                _otpSettings.GetEffectiveMaxRequestsPerHour(),
+                _otpSettings.GetEffectiveRateLimitWindowMinutes(),
+                retryAfterMin));
+        }
+    }
+
+    private static void ValidateNewPasswordFormat(string? newPassword, string? confirmNewPassword)
+    {
+        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < AdminConstants.MinPasswordLength)
+        {
+            throw AppException.FromError(AuthErrors.PasswordTooShort);
+        }
+
+        if (!string.Equals(newPassword, confirmNewPassword, StringComparison.Ordinal))
+        {
+            throw AppException.FromError(AuthErrors.NewPasswordMismatch);
+        }
+    }
+
+    private static bool TryVerifyPasswordHash(string? plainPassword, string? passwordHash)
+    {
+        if (string.IsNullOrEmpty(plainPassword) || string.IsNullOrWhiteSpace(passwordHash))
+        {
+            return false;
+        }
+
+        try
+        {
+            return BCrypt.Net.BCrypt.Verify(plainPassword, passwordHash);
+        }
+        catch (BCrypt.Net.SaltParseException)
+        {
+            return false;
+        }
     }
 
     private async Task<CustomerProfileDto> BuildCustomerProfileDtoAsync(User user, CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Net;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Logging;
@@ -11,6 +12,8 @@ namespace SelfStorageSystem.Infrastructure.Services;
 
 public class EmailService : IEmailService
 {
+    private const int ImplicitTlsSmtpPort = 465;
+
     private readonly MailSettings _mailSettings;
     private readonly ILogger<EmailService> _logger;
 
@@ -20,24 +23,134 @@ public class EmailService : IEmailService
         _logger = logger;
     }
 
-    public async Task SendOtpEmailAsync(
+    public Task SendOtpEmailAsync(
         string toEmail,
         string fullName,
         string otpCode,
         int expiryMinutes,
         CancellationToken cancellationToken = default)
     {
-        var message = new MimeMessage();
-        var fromAddress = string.IsNullOrWhiteSpace(_mailSettings.SenderEmail) 
-            ? _mailSettings.Username.Trim() 
-            : _mailSettings.SenderEmail.Trim();
-        message.From.Add(new MailboxAddress(_mailSettings.SenderName, fromAddress));
-        message.To.Add(new MailboxAddress(fullName, toEmail.Trim()));
-        message.Subject = $"[{_mailSettings.SenderName}] Registration OTP Verification Code: {otpCode}";
+        var senderNameEncoded = WebUtility.HtmlEncode(_mailSettings.SenderName);
+        var subject = $"[{_mailSettings.SenderName}] Registration OTP Verification Code: {otpCode}";
+        var htmlBody = BuildOtpEmailHtml(
+            fullName,
+            otpCode,
+            expiryMinutes,
+            introHtml: $"Thank you for registering an account with {senderNameEncoded}. Below is your OTP verification code:",
+            actionHintHtml: $"This verification code is valid for <strong>{expiryMinutes} minutes</strong>. Please enter this code on the verification page to complete your account activation.",
+            warningHtml: "* Notice: Do not share this OTP code with anyone to protect your account security.");
 
-        var bodyBuilder = new BodyBuilder
+        return SendOtpMimeMessageAsync(toEmail, fullName, subject, htmlBody, cancellationToken);
+    }
+
+    public Task SendPasswordResetOtpEmailAsync(
+        string toEmail,
+        string fullName,
+        string otpCode,
+        int expiryMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        var senderNameEncoded = WebUtility.HtmlEncode(_mailSettings.SenderName);
+        var subject = $"[{_mailSettings.SenderName}] Password Reset OTP Code: {otpCode}";
+        var htmlBody = BuildOtpEmailHtml(
+            fullName,
+            otpCode,
+            expiryMinutes,
+            introHtml: $"We received a request to reset the password for your {senderNameEncoded} account. Below is your one-time verification code:",
+            actionHintHtml: $"This verification code is valid for <strong>{expiryMinutes} minutes</strong>. Enter this code on the reset password page to set a new password.",
+            warningHtml: "* Notice: If you did not request a password reset, please ignore this email and do not share this OTP code with anyone.");
+
+        return SendOtpMimeMessageAsync(toEmail, fullName, subject, htmlBody, cancellationToken);
+    }
+
+    public async Task SendEmailAsync(
+        string toEmail,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken = default)
+    {
+        try
         {
-            HtmlBody = $@"
+            var message = BuildMimeMessage(toEmail, toEmail.Trim(), subject, htmlBody);
+            await SendViaSmtpAsync(message, cancellationToken);
+            _logger.LogInformation(EmailLogMessages.SentEmailSuccess, toEmail, subject);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, EmailLogMessages.SentEmailFailed, toEmail, ex.Message);
+        }
+    }
+
+    private async Task SendOtpMimeMessageAsync(
+        string toEmail,
+        string fullName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        var message = BuildMimeMessage(toEmail, fullName, subject, htmlBody);
+
+        try
+        {
+            await SendViaSmtpAsync(message, cancellationToken);
+            _logger.LogInformation(EmailLogMessages.SentOtpSuccess, toEmail);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, EmailLogMessages.SentOtpFailed, toEmail, ex.Message);
+            throw new InvalidOperationException($"Failed to send OTP email via SMTP: {ex.Message}", ex);
+        }
+    }
+
+    private MimeMessage BuildMimeMessage(string toEmail, string recipientName, string subject, string htmlBody)
+    {
+        var message = new MimeMessage();
+        var fromAddress = string.IsNullOrWhiteSpace(_mailSettings.SenderEmail)
+            ? _mailSettings.Username.Trim()
+            : _mailSettings.SenderEmail.Trim();
+
+        message.From.Add(new MailboxAddress(_mailSettings.SenderName, fromAddress));
+        message.To.Add(new MailboxAddress(recipientName, toEmail.Trim()));
+        message.Subject = subject;
+        message.Body = new BodyBuilder { HtmlBody = htmlBody }.ToMessageBody();
+        return message;
+    }
+
+    private async Task SendViaSmtpAsync(MimeMessage message, CancellationToken cancellationToken)
+    {
+        using var client = new SmtpClient();
+        var secureSocketOptions = !_mailSettings.EnableSsl
+            ? SecureSocketOptions.None
+            : _mailSettings.Port == ImplicitTlsSmtpPort
+                ? SecureSocketOptions.SslOnConnect
+                : SecureSocketOptions.StartTls;
+
+        await client.ConnectAsync(_mailSettings.Host.Trim(), _mailSettings.Port, secureSocketOptions, cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(_mailSettings.Username) && !string.IsNullOrWhiteSpace(_mailSettings.Password))
+        {
+            var username = _mailSettings.Username.Trim();
+            var password = _mailSettings.Password.Trim().Replace(" ", "");
+            await client.AuthenticateAsync(username, password, cancellationToken);
+        }
+
+        await client.SendAsync(message, cancellationToken);
+        await client.DisconnectAsync(true, cancellationToken);
+    }
+
+    private string BuildOtpEmailHtml(
+        string fullName,
+        string otpCode,
+        int expiryMinutes,
+        string introHtml,
+        string actionHintHtml,
+        string warningHtml)
+    {
+        var safeSender = WebUtility.HtmlEncode(_mailSettings.SenderName);
+        var safeName = WebUtility.HtmlEncode(fullName);
+        var safeOtp = WebUtility.HtmlEncode(otpCode);
+
+        return $@"
 <!DOCTYPE html>
 <html>
 <head>
@@ -58,99 +171,23 @@ public class EmailService : IEmailService
 <body>
     <div class='container'>
         <div class='header'>
-            <h1>{_mailSettings.SenderName}</h1>
+            <h1>{safeSender}</h1>
         </div>
-        <p class='greeting'>Hello <strong>{fullName}</strong>,</p>
-        <p class='note'>Thank you for registering an account with {_mailSettings.SenderName}. Below is your OTP verification code:</p>
+        <p class='greeting'>Hello <strong>{safeName}</strong>,</p>
+        <p class='note'>{introHtml}</p>
         
         <div class='otp-box'>
-            <div class='otp-code'>{otpCode}</div>
+            <div class='otp-code'>{safeOtp}</div>
         </div>
 
-        <p class='note'>This verification code is valid for <strong>{expiryMinutes} minutes</strong>. Please enter this code on the verification page to complete your account activation.</p>
-        <p class='warning'>* Notice: Do not share this OTP code with anyone to protect your account security.</p>
+        <p class='note'>{actionHintHtml}</p>
+        <p class='warning'>{warningHtml}</p>
 
         <div class='footer'>
-            <p>This is an automated email sent from {_mailSettings.SenderName}. Please do not reply to this email.</p>
+            <p>This is an automated email sent from {safeSender}. Please do not reply to this email.</p>
         </div>
     </div>
 </body>
-</html>"
-        };
-
-        message.Body = bodyBuilder.ToMessageBody();
-
-        try
-        {
-            using var client = new SmtpClient();
-            var secureSocketOptions = _mailSettings.Port == 465 
-                ? SecureSocketOptions.SslOnConnect 
-                : SecureSocketOptions.StartTls;
-
-            await client.ConnectAsync(_mailSettings.Host.Trim(), _mailSettings.Port, secureSocketOptions, cancellationToken);
-
-            if (!string.IsNullOrWhiteSpace(_mailSettings.Username) && !string.IsNullOrWhiteSpace(_mailSettings.Password))
-            {
-                var username = _mailSettings.Username.Trim();
-                var password = _mailSettings.Password.Trim().Replace(" ", "");
-                await client.AuthenticateAsync(username, password, cancellationToken);
-            }
-
-            await client.SendAsync(message, cancellationToken);
-            await client.DisconnectAsync(true, cancellationToken);
-
-            _logger.LogInformation(EmailLogMessages.SentOtpSuccess, toEmail);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, EmailLogMessages.SentOtpFailed, toEmail, ex.Message);
-            throw new InvalidOperationException($"Failed to send OTP email via Gmail: {ex.Message}", ex);
-        }
-    }
-
-    public async Task SendEmailAsync(
-        string toEmail,
-        string subject,
-        string htmlBody,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var message = new MimeMessage();
-            var fromAddress = string.IsNullOrWhiteSpace(_mailSettings.SenderEmail) 
-                ? _mailSettings.Username.Trim() 
-                : _mailSettings.SenderEmail.Trim();
-            message.From.Add(new MailboxAddress(_mailSettings.SenderName, fromAddress));
-            message.To.Add(new MailboxAddress(toEmail.Trim(), toEmail.Trim()));
-            message.Subject = subject;
-
-            var bodyBuilder = new BodyBuilder
-            {
-                HtmlBody = htmlBody
-            };
-            message.Body = bodyBuilder.ToMessageBody();
-
-            using var client = new SmtpClient();
-            var secureSocketOptions = _mailSettings.Port == 465 
-                ? SecureSocketOptions.SslOnConnect 
-                : SecureSocketOptions.StartTls;
-
-            await client.ConnectAsync(_mailSettings.Host.Trim(), _mailSettings.Port, secureSocketOptions, cancellationToken);
-
-            if (!string.IsNullOrWhiteSpace(_mailSettings.Username) && !string.IsNullOrWhiteSpace(_mailSettings.Password))
-            {
-                var username = _mailSettings.Username.Trim();
-                var password = _mailSettings.Password.Trim().Replace(" ", "");
-                await client.AuthenticateAsync(username, password, cancellationToken);
-            }
-
-            await client.SendAsync(message, cancellationToken);
-            await client.DisconnectAsync(true, cancellationToken);
-            _logger.LogInformation(EmailLogMessages.SentEmailSuccess, toEmail, subject);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, EmailLogMessages.SentEmailFailed, toEmail, ex.Message);
-        }
+</html>";
     }
 }
