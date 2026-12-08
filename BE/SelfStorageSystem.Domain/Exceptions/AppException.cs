@@ -26,8 +26,9 @@ public class AppException : Exception, IHasAppError
             ErrorType.NotFound        => new AppNotFoundException(error, innerException),
             ErrorType.Validation      => new AppValidationException(error, innerException),
             ErrorType.Conflict        => new AppConflictException(error, innerException),
-            ErrorType.TooManyRequests => new AppTooManyRequestsException(error, innerException),
-            _                         => new AppException(error, innerException)
+            ErrorType.TooManyRequests    => new AppTooManyRequestsException(error, innerException),
+            ErrorType.ServiceUnavailable => new AppServiceUnavailableException(error, innerException),
+            _                            => new AppException(error, innerException)
         };
     }
 }
@@ -92,6 +93,17 @@ public class AppTooManyRequestsException : InvalidOperationException, IHasAppErr
     public Error Error { get; }
 
     public AppTooManyRequestsException(Error error, Exception? innerException = null)
+        : base(error.Description, innerException)
+    {
+        Error = error;
+    }
+}
+
+public class AppServiceUnavailableException : InvalidOperationException, IHasAppError
+{
+    public Error Error { get; }
+
+    public AppServiceUnavailableException(Error error, Exception? innerException = null)
         : base(error.Description, innerException)
     {
         Error = error;
