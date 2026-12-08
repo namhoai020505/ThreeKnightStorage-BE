@@ -8,7 +8,8 @@ public enum ErrorType
     Conflict = 3,
     Unauthorized = 4,
     Forbidden = 5,
-    TooManyRequests = 6
+    TooManyRequests = 6,
+    ServiceUnavailable = 7
 }
 
 public sealed record Error(string Code, string Description, ErrorType Type = ErrorType.Failure)
@@ -23,4 +24,5 @@ public sealed record Error(string Code, string Description, ErrorType Type = Err
     public static Error Unauthorized(string code, string description) => new(code, description, ErrorType.Unauthorized);
     public static Error Forbidden(string code, string description) => new(code, description, ErrorType.Forbidden);
     public static Error TooManyRequests(string code, string description) => new(code, description, ErrorType.TooManyRequests);
+    public static Error ServiceUnavailable(string code, string description) => new(code, description, ErrorType.ServiceUnavailable);
 }
