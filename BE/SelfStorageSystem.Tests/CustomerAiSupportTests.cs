@@ -193,6 +193,8 @@ public class CustomerAiSupportTests
         var snap1 = await provider.BuildSnapshotAsync();
         Assert.Equal(1, snap1.ActiveFacilityCount);
         Assert.True(snap1.HasPublishedRates);
+        Assert.Contains("Three Knight Storage", snap1.LiveDataContext);
+        Assert.DoesNotContain("Self-Storage SWP", snap1.LiveDataContext);
         Assert.Contains("Kho Thủ Đức Hub", snap1.LiveDataContext);
         Assert.Contains("1.250.000 VND/tháng", snap1.LiveDataContext);
         Assert.Contains("Chưa có giá niêm yết hiện hành", snap1.LiveDataContext); // Unpriced XL-CLIMATE
@@ -252,7 +254,7 @@ public class CustomerAiSupportTests
 
         Assert.NotNull(capturedBody);
         using var doc = JsonDocument.Parse(capturedBody!);
-        Assert.True(doc.RootElement.TryGetProperty("system_instruction", out _));
+        Assert.True(doc.RootElement.TryGetProperty("systemInstruction", out _));
         Assert.True(doc.RootElement.TryGetProperty("contents", out _));
         Assert.True(doc.RootElement.TryGetProperty("generationConfig", out _));
         Assert.False(doc.RootElement.TryGetProperty("tools", out _));
@@ -260,6 +262,148 @@ public class CustomerAiSupportTests
 
         Assert.Equal("Xin chào! Giá thuê hiện hành được niêm yết theo cơ sở.", result.Text);
         Assert.Equal("STOP", result.FinishReason);
+    }
+
+    [Fact]
+    public async Task GeminiHttpClient_AqKeyWithAiStudioBaseUrl_PreservesBaseUrl_AndSkipsThoughtParts()
+    {
+        HttpRequestMessage? capturedRequest = null;
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            capturedRequest = req;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"candidates":[{"content":{"parts":[{"thought":true,"text":"Internal reasoning should never be shown."},{"text":"Giá thuê bắt đầu từ 1.250.000 VND/tháng."}]},"finishReason":"STOP"}]}""",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        });
+
+        var settings = new GeminiSettings
+        {
+            ApiKey = "AQ.FakeAiStudioKeyForTest1234567890",
+            BaseUrl = AiSupportConstants.DefaultGeminiBaseUrl,
+            Model = AiSupportConstants.DefaultGeminiModel
+        };
+
+        var client = new GeminiHttpClient(new HttpClient(handler), Options.Create(settings), NullLogger<GeminiHttpClient>.Instance);
+        var result = await client.GenerateTextAsync(new GeminiGenerateRequest(
+            SystemInstruction: "Guide only.",
+            Contents: [new GeminiConversationTurn("user", "Giá thuê thế nào?")]));
+
+        Assert.NotNull(capturedRequest);
+        Assert.Equal(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            capturedRequest!.RequestUri!.ToString());
+        Assert.Equal("Giá thuê bắt đầu từ 1.250.000 VND/tháng.", result.Text);
+        Assert.DoesNotContain("Internal reasoning", result.Text);
+    }
+
+    [Fact]
+    public async Task GeminiHttpClient_PrimaryTimesOut_FallsBackToNextModel()
+    {
+        var calledUris = new List<string>();
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            calledUris.Add(req.RequestUri!.ToString());
+            if (calledUris.Count == 1)
+            {
+                throw new TaskCanceledException("Primary model timed out");
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"candidates":[{"content":{"parts":[{"text":"Trả lời nhanh từ model dự phòng."}]},"finishReason":"STOP"}]}""",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        });
+
+        var settings = new GeminiSettings
+        {
+            ApiKey = "AQ.FakeTimeoutFallbackKey1234567",
+            Model = "gemini-flash-latest",
+            FallbackModels = ["gemini-flash-lite-latest"],
+            TimeoutSeconds = 25
+        };
+
+        var client = new GeminiHttpClient(new HttpClient(handler), Options.Create(settings), NullLogger<GeminiHttpClient>.Instance);
+        var result = await client.GenerateTextAsync(new GeminiGenerateRequest("sys", [new GeminiConversationTurn("user", "hi")]));
+
+        Assert.Equal(2, calledUris.Count);
+        Assert.Contains("models/gemini-flash-latest:generateContent", calledUris[0]);
+        Assert.Contains("models/gemini-flash-lite-latest:generateContent", calledUris[1]);
+        Assert.Equal("Trả lời nhanh từ model dự phòng.", result.Text);
+    }
+
+    [Fact]
+    public async Task GeminiHttpClient_PrimaryReturns503HighDemand_FallsBackToNextModel()
+    {
+        var calledUris = new List<string>();
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            calledUris.Add(req.RequestUri!.ToString());
+            if (calledUris.Count == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = new StringContent("""{"error":{"code":503,"message":"High demand","status":"UNAVAILABLE"}}""", Encoding.UTF8, "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"candidates":[{"content":{"parts":[{"text":"Phản hồi từ model dự phòng."}]},"finishReason":"STOP"}]}""",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        });
+
+        var settings = new GeminiSettings
+        {
+            ApiKey = "AQ.FakeFallbackTestKey1234567890",
+            BaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            Model = "gemini-flash-latest",
+            FallbackModels = ["gemini-flash-lite-latest", "gemini-2.5-flash-lite"]
+        };
+
+        var client = new GeminiHttpClient(new HttpClient(handler), Options.Create(settings), NullLogger<GeminiHttpClient>.Instance);
+        var result = await client.GenerateTextAsync(new GeminiGenerateRequest("sys", [new GeminiConversationTurn("user", "hi")]));
+
+        Assert.Equal(2, calledUris.Count);
+        Assert.Contains("models/gemini-flash-latest:generateContent", calledUris[0]);
+        Assert.Contains("models/gemini-flash-lite-latest:generateContent", calledUris[1]);
+        Assert.Equal("Phản hồi từ model dự phòng.", result.Text);
+    }
+
+    [Fact]
+    public async Task GeminiHttpClient_PrimaryReturns403_DoesNotCallFallbackModels()
+    {
+        var callCount = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            callCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
+            {
+                Content = new StringContent("""{"error":{"code":403,"message":"Invalid key","status":"PERMISSION_DENIED"}}""", Encoding.UTF8, "application/json")
+            });
+        });
+
+        var settings = new GeminiSettings
+        {
+            ApiKey = "AQ.FakeForbiddenKey1234567890",
+            Model = "gemini-flash-latest",
+            FallbackModels = ["gemini-flash-lite-latest"]
+        };
+
+        var client = new GeminiHttpClient(new HttpClient(handler), Options.Create(settings), NullLogger<GeminiHttpClient>.Instance);
+        await Assert.ThrowsAsync<AppServiceUnavailableException>(() =>
+            client.GenerateTextAsync(new GeminiGenerateRequest("sys", [new GeminiConversationTurn("user", "hi")])));
+
+        Assert.Equal(1, callCount);
     }
 
     [Fact]
@@ -389,6 +533,10 @@ public class CustomerAiSupportTests
         var greeting = await service.GetGreetingAsync("vi");
 
         Assert.True(greeting.IsAvailable);
+        Assert.Equal("Kỵ sĩ hỗ trợ Three Knight Storage", greeting.AssistantName);
+        Assert.Contains("Kỵ sĩ hỗ trợ", greeting.Greeting);
+        Assert.Contains("Three Knight Storage", greeting.Greeting);
+        Assert.DoesNotContain("Self-Storage SWP", greeting.Greeting);
         Assert.Contains("2 cơ sở", greeting.Greeting);
         Assert.Equal(800, greeting.Limits.MaxMessageLength);
         Assert.Equal(8, greeting.Limits.MaxRequestsPerMinute);
@@ -430,7 +578,7 @@ public class CustomerAiSupportTests
         geminiMock.SetupGet(g => g.IsConfigured).Returns(true);
         geminiMock.Setup(g => g.GenerateTextAsync(It.IsAny<GeminiGenerateRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new GeminiGenerateResult(
-                "[OUT_OF_SCOPE]\nXin lỗi, mình chỉ hỗ trợ hướng dẫn sử dụng dịch vụ kho tự phục vụ Self-Storage SWP.",
+                "[OUT_OF_SCOPE]\nXin lỗi bạn nhé, mình là Kỵ sĩ hỗ trợ nên chỉ giải đáp các thông tin về dịch vụ kho tự phục vụ Three Knight Storage thôi.",
                 "STOP"));
 
         var knowledgeMock = new Mock<IAiSupportKnowledgeProvider>();

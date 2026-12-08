@@ -9,6 +9,7 @@ public sealed class GeminiSettings
     public string ApiKey { get; set; } = string.Empty;
     public string BaseUrl { get; set; } = AiSupportConstants.DefaultGeminiBaseUrl;
     public string Model { get; set; } = AiSupportConstants.DefaultGeminiModel;
+    public string[] FallbackModels { get; set; } = AiSupportConstants.DefaultGeminiFallbackModels;
     public int TimeoutSeconds { get; set; } = AiSupportConstants.DefaultTimeoutSeconds;
     public double Temperature { get; set; } = AiSupportConstants.DefaultTemperature;
     public int MaxOutputTokens { get; set; } = AiSupportConstants.DefaultMaxOutputTokens;
@@ -28,6 +29,24 @@ public sealed class GeminiSettings
         string.IsNullOrWhiteSpace(Model)
             ? AiSupportConstants.DefaultGeminiModel
             : Model.Trim();
+
+    public IReadOnlyList<string> GetEffectiveModelChain()
+    {
+        var chain = new List<string> { GetEffectiveModel() };
+        if (FallbackModels is { Length: > 0 })
+        {
+            foreach (var fallback in FallbackModels)
+            {
+                if (string.IsNullOrWhiteSpace(fallback)) continue;
+                var normalized = fallback.Trim();
+                if (!chain.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+                {
+                    chain.Add(normalized);
+                }
+            }
+        }
+        return chain;
+    }
 
     public int GetEffectiveTimeoutSeconds() =>
         TimeoutSeconds > 0

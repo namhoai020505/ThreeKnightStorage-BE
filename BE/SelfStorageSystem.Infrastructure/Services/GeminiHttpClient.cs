@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -53,7 +54,6 @@ public sealed class GeminiHttpClient : IGeminiClient
                 "Configured GeminiSettings:ApiKey appears to be a GCP Project ID rather than a Gemini API key.");
         }
 
-        var endpoint = BuildGenerateContentEndpoint();
         var payload = new GeminiRequestBody(
             SystemInstruction: new GeminiContentBody(
                 Role: null,
@@ -67,57 +67,124 @@ public sealed class GeminiHttpClient : IGeminiClient
                 Temperature: _settings.GetEffectiveTemperature(),
                 MaxOutputTokens: _settings.GetEffectiveMaxOutputTokens()));
 
+        var modelChain = _settings.GetEffectiveModelChain();
         var timeoutSeconds = _settings.GetEffectiveTimeoutSeconds();
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        using var totalTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        totalTimeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        var timedOutAtLeastOnce = false;
 
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        for (var i = 0; i < modelChain.Count; i++)
         {
-            Content = JsonContent.Create(payload, options: JsonOptions)
-        };
-        httpRequest.Headers.Add(AiSupportConstants.GeminiApiKeyHeader, _settings.ApiKey.Trim());
+            var currentModel = modelChain[i];
+            var hasNextFallback = i < modelChain.Count - 1;
+            var endpoint = BuildGenerateContentEndpoint(currentModel);
 
-        HttpResponseMessage response;
-        string rawBody;
-        try
-        {
-            response = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
-            using (response)
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(totalTimeoutCts.Token);
+            if (hasNextFallback)
             {
-                rawBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+                var perAttemptSeconds = Math.Min(timeoutSeconds, AiSupportConstants.PerAttemptFallbackTimeoutSeconds);
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(perAttemptSeconds));
+            }
+
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = JsonContent.Create(payload, options: JsonOptions)
+            };
+            httpRequest.Headers.Add(AiSupportConstants.GeminiApiKeyHeader, _settings.ApiKey.Trim());
+
+            string rawBody;
+            var attemptSw = Stopwatch.StartNew();
+            try
+            {
+                using var response = await _httpClient.SendAsync(
+                    httpRequest,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    attemptCts.Token);
+                rawBody = await response.Content.ReadAsStringAsync(attemptCts.Token);
+                attemptSw.Stop();
+
                 if (!response.IsSuccessStatusCode)
                 {
-                    var safeProviderStatus = TryExtractSafeErrorStatus(rawBody);
+                    var (safeProviderStatus, safeProviderMessage) = TryExtractSafeErrorDetails(rawBody);
+                    var canFallback = hasNextFallback && IsFallbackEligibleStatus((int)response.StatusCode);
+
                     _logger.LogWarning(
-                        "Gemini generateContent failed with HTTP {StatusCode} (ProviderStatus={ProviderStatus}).",
+                        "Gemini generateContent failed with HTTP {StatusCode} (Model={Model}, ElapsedMs={ElapsedMs}, ProviderStatus={ProviderStatus}, ProviderMessage={ProviderMessage}, WillFallback={WillFallback}).",
                         (int)response.StatusCode,
-                        safeProviderStatus ?? "unknown");
+                        currentModel,
+                        attemptSw.ElapsedMilliseconds,
+                        safeProviderStatus ?? "unknown",
+                        safeProviderMessage ?? "none",
+                        canFallback);
+
+                    if (canFallback)
+                    {
+                        continue;
+                    }
+
                     throw AppException.FromError(AiSupportErrors.ProviderUnavailable);
                 }
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogWarning("Gemini generateContent timed out after {TimeoutSeconds}s.", timeoutSeconds);
-            throw AppException.FromError(AiSupportErrors.ProviderTimeout);
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogWarning("Gemini generateContent network failure (StatusCode={StatusCode}).", ex.StatusCode);
-            throw AppException.FromError(AiSupportErrors.ProviderUnavailable);
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                attemptSw.Stop();
+                timedOutAtLeastOnce = true;
+                var canFallbackAfterTimeout = hasNextFallback && !totalTimeoutCts.IsCancellationRequested;
+                _logger.LogWarning(
+                    "Gemini generateContent timed out (Model={Model}, ElapsedMs={ElapsedMs}, TotalBudgetSeconds={TimeoutSeconds}, WillFallback={WillFallback}).",
+                    currentModel,
+                    attemptSw.ElapsedMilliseconds,
+                    timeoutSeconds,
+                    canFallbackAfterTimeout);
+
+                if (canFallbackAfterTimeout)
+                {
+                    continue;
+                }
+
+                throw AppException.FromError(AiSupportErrors.ProviderTimeout);
+            }
+            catch (HttpRequestException ex)
+            {
+                attemptSw.Stop();
+                _logger.LogWarning(
+                    "Gemini generateContent network failure (Model={Model}, ElapsedMs={ElapsedMs}, StatusCode={StatusCode}, WillFallback={WillFallback}).",
+                    currentModel,
+                    attemptSw.ElapsedMilliseconds,
+                    ex.StatusCode,
+                    hasNextFallback);
+
+                if (hasNextFallback && !totalTimeoutCts.IsCancellationRequested)
+                {
+                    continue;
+                }
+
+                throw AppException.FromError(AiSupportErrors.ProviderUnavailable);
+            }
+
+            var parsed = ParseResponse(rawBody);
+            _logger.LogInformation(
+                "Gemini generateContent succeeded (Model={Model}, FinishReason={FinishReason}, ElapsedMs={ElapsedMs}).",
+                currentModel,
+                parsed.FinishReason ?? "unknown",
+                attemptSw.ElapsedMilliseconds);
+            return parsed;
         }
 
-        return ParseResponse(rawBody);
+        throw AppException.FromError(timedOutAtLeastOnce ? AiSupportErrors.ProviderTimeout : AiSupportErrors.ProviderUnavailable);
     }
 
-    private string BuildGenerateContentEndpoint()
+    private static bool IsFallbackEligibleStatus(int statusCode) =>
+        statusCode is 404 or 429 or 503 or 504;
+
+    private string BuildGenerateContentEndpoint(string modelName)
     {
         var baseUrl = _settings.GetEffectiveBaseUrl();
-        var model = Uri.EscapeDataString(_settings.GetEffectiveModel());
+        var model = Uri.EscapeDataString(modelName);
         return $"{baseUrl}/models/{model}:generateContent";
     }
 
@@ -150,6 +217,12 @@ public sealed class GeminiHttpClient : IGeminiClient
             {
                 foreach (var part in parts.EnumerateArray())
                 {
+                    // Skip internal reasoning/thought parts emitted by thinking-enabled Gemini 2.5+ models.
+                    if (part.TryGetProperty("thought", out var thoughtEl) && thoughtEl.ValueKind == JsonValueKind.True)
+                    {
+                        continue;
+                    }
+
                     if (part.TryGetProperty("text", out var textEl) &&
                         textEl.ValueKind == JsonValueKind.String)
                     {
@@ -178,25 +251,44 @@ public sealed class GeminiHttpClient : IGeminiClient
         }
     }
 
-    private static string? TryExtractSafeErrorStatus(string rawBody)
+    private (string? Status, string? Message) TryExtractSafeErrorDetails(string rawBody)
     {
-        if (string.IsNullOrWhiteSpace(rawBody)) return null;
+        if (string.IsNullOrWhiteSpace(rawBody)) return (null, null);
         try
         {
             using var doc = JsonDocument.Parse(rawBody);
             if (doc.RootElement.TryGetProperty("error", out var err) &&
-                err.ValueKind == JsonValueKind.Object &&
-                err.TryGetProperty("status", out var statusEl) &&
-                statusEl.ValueKind == JsonValueKind.String)
+                err.ValueKind == JsonValueKind.Object)
             {
-                return statusEl.GetString();
+                var status = err.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.String
+                    ? statusEl.GetString()
+                    : null;
+                var message = err.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.String
+                    ? msgEl.GetString()
+                    : null;
+
+                if (!string.IsNullOrWhiteSpace(message))
+                {
+                    // Ensure configured API key can never be echoed into server logs.
+                    var trimmedKey = _settings.ApiKey?.Trim();
+                    if (!string.IsNullOrWhiteSpace(trimmedKey))
+                    {
+                        message = message.Replace(trimmedKey, "[REDACTED]", StringComparison.Ordinal);
+                    }
+                    if (message.Length > 200)
+                    {
+                        message = message[..200] + "...";
+                    }
+                }
+
+                return (status, message);
             }
         }
         catch (JsonException)
         {
             // Ignore non-JSON error payloads.
         }
-        return null;
+        return (null, null);
     }
 
     private static string? TryExtractBlockReason(JsonElement root)
@@ -212,7 +304,7 @@ public sealed class GeminiHttpClient : IGeminiClient
     }
 
     private sealed record GeminiRequestBody(
-        [property: JsonPropertyName("system_instruction")] GeminiContentBody SystemInstruction,
+        [property: JsonPropertyName("systemInstruction")] GeminiContentBody SystemInstruction,
         [property: JsonPropertyName("contents")] GeminiContentBody[] Contents,
         [property: JsonPropertyName("generationConfig")] GeminiGenerationConfigBody GenerationConfig);
 

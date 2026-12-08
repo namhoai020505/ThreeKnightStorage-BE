@@ -7,27 +7,27 @@ public static class AiSupportErrors
     public static readonly Error Disabled =
         Error.ServiceUnavailable(
             "AiSupport.Disabled",
-            "Trợ lý AI hướng dẫn hiện đang tạm tắt. Vui lòng xem thông tin trực tiếp trên website hoặc gửi ticket hỗ trợ để nhân viên giúp bạn.");
+            "Kỵ sĩ hỗ trợ hiện đang tạm nghỉ. Bạn có thể xem thông tin trực tiếp trên website hoặc gửi ticket hỗ trợ để nhân viên giúp bạn nhé.");
 
     public static readonly Error ProviderNotConfigured =
         Error.ServiceUnavailable(
             "AiSupport.ProviderNotConfigured",
-            "Trợ lý AI hiện chưa sẵn sàng cấu hình trên máy chủ. Vui lòng gửi ticket hỗ trợ hoặc liên hệ nhân viên cơ sở để được hỗ trợ.");
+            "Kỵ sĩ hỗ trợ hiện chưa sẵn sàng cấu hình trên máy chủ. Bạn vui lòng gửi ticket hỗ trợ hoặc liên hệ nhân viên cơ sở để được hỗ trợ nhé.");
 
     public static readonly Error ProviderUnavailable =
         Error.ServiceUnavailable(
             "AiSupport.ProviderUnavailable",
-            "Trợ lý AI hiện đang tạm gián đoạn. Vui lòng thử lại sau ít phút hoặc gửi ticket hỗ trợ để nhân viên giúp bạn.");
+            "Kỵ sĩ hỗ trợ hiện đang tạm bận một chút. Bạn vui lòng thử lại sau ít phút hoặc gửi ticket hỗ trợ để nhân viên giúp bạn nhé.");
 
     public static readonly Error ProviderTimeout =
         Error.ServiceUnavailable(
             "AiSupport.ProviderTimeout",
-            "Trợ lý AI phản hồi quá thời gian cho phép. Vui lòng thử lại sau hoặc gửi ticket hỗ trợ để nhân viên giúp bạn.");
+            "Kỵ sĩ hỗ trợ đang phản hồi hơi chậm hơn bình thường. Bạn thử gửi lại câu hỏi hoặc mở ticket hỗ trợ để nhân viên giúp bạn ngay nhé.");
 
     public static Error RateLimitExceeded(int retryAfterSeconds) =>
         Error.TooManyRequests(
             "AiSupport.RateLimitExceeded",
-            $"Bạn đã gửi quá nhiều câu hỏi cho trợ lý AI trong thời gian ngắn. Vui lòng thử lại sau {Math.Max(1, retryAfterSeconds)} giây.");
+            $"Bạn vừa gửi khá nhiều câu hỏi trong thời gian ngắn. Cho Kỵ sĩ hỗ trợ nghỉ lấy hơi một chút rồi thử lại sau {Math.Max(1, retryAfterSeconds)} giây nhé!");
 
     public static readonly Error EmptyMessage =
         Error.Validation(

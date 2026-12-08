@@ -5,22 +5,29 @@ public static class AiSupportConstants
     public const string V1RoutePrefix = "api/v1/ai-support";
     public const string CustomerRoutePrefix = "api/customer/ai-support";
 
-    public const string DefaultAssistantNameVi = "Trợ lý hướng dẫn Self-Storage SWP";
-    public const string DefaultAssistantNameEn = "Self-Storage SWP Guidance Assistant";
+    public const string DefaultAssistantNameVi = "Kỵ sĩ hỗ trợ Three Knight Storage";
+    public const string DefaultAssistantNameEn = "Three Knight Storage Support Knight";
 
     public const string DefaultGeminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
-    public const string DefaultGeminiModel = "gemini-2.5-flash";
+    public const string DefaultGeminiModel = "gemini-3.5-flash-lite";
+    public static readonly string[] DefaultGeminiFallbackModels =
+    {
+        "gemini-flash-lite-latest",
+        "gemini-3.6-flash",
+        "gemini-flash-latest"
+    };
     public const string GeminiApiKeyHeader = "x-goog-api-key";
     public const string GeminiApiKeyEnvVar = "GEMINI_API_KEY";
     public const string GeminiGcpProjectIdPrefix = "gen-lang-client-";
 
-    public const int DefaultTimeoutSeconds = 20;
+    public const int DefaultTimeoutSeconds = 40;
+    public const int PerAttemptFallbackTimeoutSeconds = 18;
     public const int MinTimeoutSeconds = 5;
     public const int MaxTimeoutSeconds = 60;
     public const double DefaultTemperature = 0.2;
-    public const int DefaultMaxOutputTokens = 700;
+    public const int DefaultMaxOutputTokens = 2048;
     public const int MinOutputTokens = 128;
-    public const int MaxOutputTokensCap = 2048;
+    public const int MaxOutputTokensCap = 4096;
 
     public const int DefaultMaxMessageLength = 1000;
     public const int DefaultMaxHistoryTurns = 6;

@@ -120,7 +120,7 @@ public sealed class AiSupportKnowledgeProvider(
         var maxRenewal = Math.Max(minRenewal, _rentalSettings.MaxRenewalMonths);
 
         sb.AppendLine("## 1. TỔNG QUAN WEBSITE & THÔNG SỐ HỆ THỐNG HIỆN HÀNH");
-        sb.AppendLine("- Tên hệ thống: Hệ thống Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ (Self-Storage Facility Rental & Management System — SWP).");
+        sb.AppendLine("- Tên thương hiệu & hệ thống: Three Knight Storage — Website Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ.");
         sb.AppendLine("- Chức năng chính cho khách hàng: xem cơ sở & bảng giá công bố, tính báo giá trực tuyến, đặt giữ chỗ kho, thanh toán online (VietQR / PayOS / SePay), check-in nhận kho tại quầy để kích hoạt mã PIN 6 số, quản lý danh mục đồ lưu trữ, gia hạn hợp đồng, gửi yêu cầu chuyển kho/chuyển cơ sở, trả kho hoàn cọc, gửi ticket hỗ trợ và gửi yêu cầu bồi thường độc lập nếu phát sinh thiệt hại hàng hóa.");
         sb.AppendLine($"- Thời hạn thuê mỗi đơn đặt chỗ: từ {minMonths} đến {maxMonths} tháng.");
         sb.AppendLine($"- Thời gian giữ chỗ tạm thời chờ thanh toán: {holdMinutes} phút kể từ khi tạo đơn đặt chỗ.");
