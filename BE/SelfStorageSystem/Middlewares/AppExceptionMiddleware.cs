@@ -43,8 +43,9 @@ public class AppExceptionMiddleware
                     ErrorType.NotFound        => StatusCodes.Status404NotFound,
                     ErrorType.Validation      => StatusCodes.Status422UnprocessableEntity,
                     ErrorType.Conflict        => StatusCodes.Status409Conflict,
-                    ErrorType.TooManyRequests => StatusCodes.Status429TooManyRequests,
-                    _                         => StatusCodes.Status500InternalServerError
+                    ErrorType.TooManyRequests    => StatusCodes.Status429TooManyRequests,
+                    ErrorType.ServiceUnavailable => StatusCodes.Status503ServiceUnavailable,
+                    _                            => StatusCodes.Status500InternalServerError
                 };
 
             var traceId = Activity.Current?.Id ?? context.TraceIdentifier;

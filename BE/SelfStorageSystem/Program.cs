@@ -197,6 +197,7 @@ builder.Services.AddCors(options =>
 // Register Infrastructure Services
 builder.Services.AddInfrastructureServices(builder.Configuration);
 builder.Services.AddHttpClient<SelfStorageSystem.Application.Interfaces.IPayOsGateway, SelfStorageSystem.Infrastructure.Services.PayOsGateway>();
+builder.Services.AddHttpClient<SelfStorageSystem.Application.Interfaces.IGeminiClient, SelfStorageSystem.Infrastructure.Services.GeminiHttpClient>();
 builder.Services.PostConfigure<MediaSettings>(opts =>
 {
     if (string.IsNullOrWhiteSpace(opts.WebRootPath))

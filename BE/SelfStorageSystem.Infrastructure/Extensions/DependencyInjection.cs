@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SelfStorageSystem.Application.Interfaces;
 using SelfStorageSystem.Application.Settings;
+using SelfStorageSystem.Domain.Constants;
 using SelfStorageSystem.Infrastructure.Common;
 using SelfStorageSystem.Infrastructure.Persistence;
 using SelfStorageSystem.Infrastructure.Services;
@@ -47,6 +48,21 @@ public static class DependencyInjection
         services.Configure<NotificationSettings>(configuration.GetSection(NotificationSettings.SectionName));
         services.Configure<ShiftSwapSettings>(configuration.GetSection(ShiftSwapSettings.SectionName));
         services.Configure<OperationsAnalyticsSettings>(configuration.GetSection(OperationsAnalyticsSettings.SectionName));
+        services.Configure<AiSupportSettings>(configuration.GetSection(AiSupportSettings.SectionName));
+        services.AddScoped(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsSnapshot<AiSupportSettings>>().Value);
+        services.Configure<GeminiSettings>(configuration.GetSection(GeminiSettings.SectionName));
+        services.PostConfigure<GeminiSettings>(opts =>
+        {
+            if (!opts.IsConfigured)
+            {
+                var envKey = configuration[AiSupportConstants.GeminiApiKeyEnvVar]
+                    ?? Environment.GetEnvironmentVariable(AiSupportConstants.GeminiApiKeyEnvVar);
+                if (!string.IsNullOrWhiteSpace(envKey))
+                {
+                    opts.ApiKey = envKey.Trim();
+                }
+            }
+        });
 
         var pinProtectionKey = configuration["PIN_PROTECTION_KEY"] ?? configuration["SecuritySettings:PinProtectionKey"];
         PinProtectionHelper.Initialize(pinProtectionKey);
@@ -65,6 +81,12 @@ public static class DependencyInjection
             new HttpClient(),
             sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PaymentSettings>>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PayOsGateway>>()));
+        services.TryAddScoped<IGeminiClient>(sp => new GeminiHttpClient(
+            new HttpClient(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GeminiSettings>>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<GeminiHttpClient>>()));
+        services.AddScoped<IAiSupportKnowledgeProvider, AiSupportKnowledgeProvider>();
+        services.AddScoped<ICustomerAiSupportService, CustomerAiSupportService>();
         services.AddScoped<ICustomerPaymentService, CustomerPaymentService>();
         services.AddScoped<ICustomerCatalogService, CustomerCatalogService>();
         services.AddScoped<ICustomerRentalService, CustomerRentalService>();
