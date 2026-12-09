@@ -32,7 +32,7 @@ public sealed class BusinessOperationsRoleSeparationTests
             .Options);
 
     [Fact]
-    public async Task PricingPolicyAndPromotionChanges_NotifyAllActiveManagersAndStaff_InAdditionToCustomers()
+    public async Task PricingPolicyAndPromotionChanges_NotifyAllActiveManagersAndStaff_AndSuppressDefaultCustomerPricingBroadcasts()
     {
         await using var db = CreateDbContext();
         var now = DateTimeOffset.UtcNow;
@@ -90,7 +90,7 @@ public sealed class BusinessOperationsRoleSeparationTests
             .ToListAsync();
         Assert.Equal([20L, 21L, 30L, 31L], rangeNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
-        // 2. FacilityRate created -> notifies Customer (10) AND ALL active Managers & Staff (20, 21, 30, 31)
+        // 2. FacilityRate created -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
         await ops.UpsertRateAsync(new OperationsUpsertRateRequest
         {
             FacilityId = 1,
@@ -101,13 +101,13 @@ public sealed class BusinessOperationsRoleSeparationTests
             ValidFrom = effective
         }, actorUserId: 1);
 
-        Assert.Single(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRateUpdated && n.UserId == 10).ToListAsync());
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRateUpdated && n.UserId == 10).ToListAsync());
         var rateInternalNotifs = await db.Notifications
             .Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRateUpdatedInternal)
             .ToListAsync();
         Assert.Equal([20L, 21L, 30L, 31L], rateInternalNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
-        // 3. FeeRule updated -> notifies Customer (10) AND ALL active Managers & Staff (20, 21, 30, 31)
+        // 3. FeeRule updated -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
         await ops.UpsertTransferProcessingFeeAsync(new AdminUpsertTransferProcessingFeeRequest
         {
             Amount = 180_000m,
@@ -116,13 +116,25 @@ public sealed class BusinessOperationsRoleSeparationTests
             IsActive = true
         }, actorUserId: 1);
 
-        Assert.Single(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FeeRuleUpdated && n.UserId == 10).ToListAsync());
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FeeRuleUpdated && n.UserId == 10).ToListAsync());
         var feeInternalNotifs = await db.Notifications
             .Where(n => n.TemplateCode == NotificationTemplateCodes.FeeRuleUpdatedInternal)
             .ToListAsync();
         Assert.Equal([20L, 21L, 30L, 31L], feeInternalNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
-        // 4. PolicyVersion published -> notifies Customer (10) AND ALL active Managers & Staff (20, 21, 30, 31)
+        // 4a. PolicyVersion published with default NotifyCustomers (false) -> notifies Managers & Staff internally only
+        var defaultPolicyRequest = new OperationsCreatePolicyRequest
+        {
+            PolicyType = OperationsConstants.PolicyTypeDeposit,
+            Version = "2026.2",
+            Content = """{"deposit_months":1}""",
+            ValidFrom = effective
+        };
+        Assert.False(defaultPolicyRequest.NotifyCustomers);
+        await ops.CreatePolicyAsync(defaultPolicyRequest, actorUserId: 1);
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PolicyVersionPublishedCustomer && n.UserId == 10).ToListAsync());
+
+        // 4b. PolicyVersion published with explicit NotifyCustomers = true -> notifies Customer (10) AND ALL active Managers & Staff (20, 21, 30, 31)
         await ops.CreatePolicyAsync(new OperationsCreatePolicyRequest
         {
             PolicyType = OperationsConstants.PolicyTypeOverdue,
@@ -136,9 +148,9 @@ public sealed class BusinessOperationsRoleSeparationTests
         var policyInternalNotifs = await db.Notifications
             .Where(n => n.TemplateCode == NotificationTemplateCodes.PolicyVersionPublishedInternal)
             .ToListAsync();
-        Assert.Equal([20L, 21L, 30L, 31L], policyInternalNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
+        Assert.Equal([20L, 21L, 30L, 31L], policyInternalNotifs.Select(n => n.UserId).Distinct().OrderBy(x => x).ToArray());
 
-        // 5. Promotion launched -> notifies Customer (10) AND ALL active Managers & Staff (20, 21, 30, 31)
+        // 5. Promotion launched -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
         await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
         {
             Code = "WAIVE2026",
@@ -150,7 +162,7 @@ public sealed class BusinessOperationsRoleSeparationTests
             IsActive = true
         }, actorUserId: 1);
 
-        Assert.Single(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched && n.UserId == 10).ToListAsync());
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched && n.UserId == 10).ToListAsync());
         var promoInternalNotifs = await db.Notifications
             .Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal)
             .ToListAsync();

@@ -63,11 +63,11 @@
 
 #### C. 5 `templateCode` Thông Báo Nội Bộ Mới (gửi tới toàn thể Manager & Staff khi đổi giá/phí/chính sách)
 
-Khi `Business Operations Manager` (hoặc `Facility Manager` đối với `FacilityRate`) cập nhật biểu giá/phí/khung giá/chính sách/khuyến mãi, BE tự động lưu DB + đẩy SignalR `NotificationReceived` tới **cả Customer** (nếu áp dụng) lẫn **tất cả `Facility Manager` & `Facility Staff` đang active**:
+Khi `Business Operations Manager` (hoặc `Facility Manager` đối với `FacilityRate`) cập nhật biểu giá/phí/khung giá/chính sách/khuyến mãi, BE tự động lưu DB + đẩy SignalR `NotificationReceived` **nội bộ** tới **tất cả `Facility Manager` & `Facility Staff` đang active** (không tự động gửi thông báo thay đổi giá/phí/khuyến mãi cho Customer theo mặc định; riêng chính sách chỉ gửi Customer khi Operations chủ động chọn `notifyCustomers = true`):
 1. `price_rate_updated_internal`
 2. `fee_rule_updated_internal`
 3. `price_range_updated_internal`
-4. `policy_version_published_internal` (+ `policy_version_published_customer` cho Customer)
+4. `policy_version_published_internal` *(+ `policy_version_published_customer` chỉ khi opt-in `notifyCustomers = true`)*
 5. `promotion_launched_internal`
 
 ---

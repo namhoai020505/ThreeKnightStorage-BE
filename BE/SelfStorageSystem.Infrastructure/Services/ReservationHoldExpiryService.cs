@@ -13,7 +13,8 @@ namespace SelfStorageSystem.Infrastructure.Services;
 public sealed class ReservationHoldExpiryService(
     SelfStorageDbContext dbContext,
     IOptions<ReservationSettings>? reservationOptions = null,
-    ILogger<ReservationHoldExpiryService>? logger = null) : IReservationHoldExpiryService
+    ILogger<ReservationHoldExpiryService>? logger = null,
+    IRealtimeNotifier? realtimeNotifier = null) : IReservationHoldExpiryService
 {
     private readonly ReservationSettings _settings = reservationOptions?.Value ?? new ReservationSettings();
 
@@ -46,6 +47,7 @@ public sealed class ReservationHoldExpiryService(
         try
         {
             var releasedCount = 0;
+            var releasedUnitEvents = new List<(long FacilityId, long UnitId, string UnitCode, string PhysicalStatus, long ReservationId)>();
 
             foreach (var r in expiredReservations)
             {
@@ -108,6 +110,16 @@ public sealed class ReservationHoldExpiryService(
                             });
                         }
                     }
+
+                    if (r.UnitAllocation.StorageUnit != null)
+                    {
+                        releasedUnitEvents.Add((
+                            r.FacilityId,
+                            r.UnitAllocation.StorageUnit.Id,
+                            r.UnitAllocation.StorageUnit.UnitCode,
+                            r.UnitAllocation.StorageUnit.PhysicalStatus,
+                            r.Id));
+                    }
                 }
 
                 foreach (var inv in r.Invoices.Where(i =>
@@ -131,6 +143,28 @@ public sealed class ReservationHoldExpiryService(
 
             if (transaction != null)
                 await transaction.CommitAsync(cancellationToken);
+
+            if (realtimeNotifier != null && releasedUnitEvents.Count > 0)
+            {
+                foreach (var evt in releasedUnitEvents)
+                {
+                    try
+                    {
+                        await realtimeNotifier.SendUnitStatusChangeAsync(evt.FacilityId, new
+                        {
+                            unitId = evt.UnitId,
+                            unitCode = evt.UnitCode,
+                            physicalStatus = evt.PhysicalStatus,
+                            reservationId = evt.ReservationId,
+                            reason = ReservationRealtimeReasonConstants.HoldExpired
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        logger?.LogWarning(ex, "Non-fatal failure dispatching UnitStatusChanged for expired hold on unit {UnitId}.", evt.UnitId);
+                    }
+                }
+            }
 
             if (releasedCount > 0)
                 logger?.LogInformation("Released {Count} expired reservation holds.", releasedCount);

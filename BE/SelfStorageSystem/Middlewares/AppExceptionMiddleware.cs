@@ -1,5 +1,8 @@
+using Microsoft.Data.SqlClient;
 using SelfStorageSystem.Contracts.Common;
 using SelfStorageSystem.Domain.Common;
+using SelfStorageSystem.Domain.Constants;
+using SelfStorageSystem.Domain.Errors;
 using SelfStorageSystem.Domain.Exceptions;
 using System.Diagnostics;
 
@@ -68,6 +71,22 @@ public class AppExceptionMiddleware
         catch (Exception ex)
         {
             var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
+
+            if (TryMapDatabaseConflictError(ex) is { } dbConflictError)
+            {
+                _logger.LogWarning(ex, "Handled SQL concurrency/allocation conflict [{Code}] (HTTP 409) [TraceId: {TraceId}] — {Description}",
+                    dbConflictError.Code, traceId, dbConflictError.Description);
+
+                if (context.Response.HasStarted) return;
+
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                context.Response.ContentType = "application/json";
+
+                var conflictResponse = ApiResponse.Fail(dbConflictError.Description, dbConflictError.Code, null, traceId);
+                await context.Response.WriteAsJsonAsync(conflictResponse);
+                return;
+            }
+
             _logger.LogError(ex, "Unhandled exception in HTTP pipeline [TraceId: {TraceId}]", traceId);
 
             if (context.Response.HasStarted) return;
@@ -82,5 +101,33 @@ public class AppExceptionMiddleware
                 traceId);
             await context.Response.WriteAsJsonAsync(response);
         }
+    }
+
+    public static Error? TryMapSqlErrorNumber(int sqlErrorNumber) =>
+        sqlErrorNumber switch
+        {
+            SqlAllocationErrorCodeConstants.AllocationOverlap => ReservationErrors.UnitNotAvailable,
+            SqlAllocationErrorCodeConstants.UnitNotBookable => ReservationErrors.UnitNotAvailable,
+            _ => null
+        };
+
+    public static Error? TryMapDatabaseConflictError(Exception exception)
+    {
+        for (var current = exception; current != null; current = current.InnerException)
+        {
+            if (current is SqlException sqlEx)
+            {
+                if (TryMapSqlErrorNumber(sqlEx.Number) is { } primaryMatch)
+                    return primaryMatch;
+
+                foreach (SqlError err in sqlEx.Errors)
+                {
+                    if (TryMapSqlErrorNumber(err.Number) is { } nestedMatch)
+                        return nestedMatch;
+                }
+            }
+        }
+
+        return null;
     }
 }

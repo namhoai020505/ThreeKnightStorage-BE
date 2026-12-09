@@ -26,6 +26,7 @@ public class CustomerReservationService : ICustomerReservationService
     private readonly IPricingEngine _pricingEngine;
     private readonly IQrTokenService? _qrTokenService;
     private readonly IReservationHoldExpiryService _holdExpiryService;
+    private readonly IRealtimeNotifier? _realtimeNotifier;
 
     public CustomerReservationService(
         SelfStorageDbContext dbContext,
@@ -33,14 +34,16 @@ public class CustomerReservationService : ICustomerReservationService
         ILogger<CustomerReservationService> logger,
         IPricingEngine? pricingEngine = null,
         IQrTokenService? qrTokenService = null,
-        IReservationHoldExpiryService? holdExpiryService = null)
+        IReservationHoldExpiryService? holdExpiryService = null,
+        IRealtimeNotifier? realtimeNotifier = null)
     {
         _dbContext = dbContext;
         _reservationSettings = reservationOptions.Value;
         _logger = logger;
         _pricingEngine = pricingEngine ?? new PricingEngine(dbContext, reservationOptions);
         _qrTokenService = qrTokenService;
-        _holdExpiryService = holdExpiryService ?? new ReservationHoldExpiryService(dbContext, reservationOptions);
+        _holdExpiryService = holdExpiryService ?? new ReservationHoldExpiryService(dbContext, reservationOptions, realtimeNotifier: realtimeNotifier);
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<CreateReservationResponse> CreateReservationAsync(
@@ -284,6 +287,18 @@ public class CustomerReservationService : ICustomerReservationService
                 await transaction.CommitAsync(cancellationToken);
 
             _logger.LogInformation(ReservationLogMessages.HoldCreated, reservationCode, customerId, selectedUnit.UnitCode, holdUntil);
+
+            await TrySendUnitStatusChangeAsync(facility.Id, new
+            {
+                unitId = selectedUnit.Id,
+                unitCode = selectedUnit.UnitCode,
+                physicalStatus = selectedUnit.PhysicalStatus,
+                reservationId = reservation.Id,
+                startDate = request.StartDate,
+                endDate,
+                holdUntil,
+                reason = ReservationRealtimeReasonConstants.HoldCreated
+            });
 
             return new CreateReservationResponse
             {
@@ -644,7 +659,33 @@ public class CustomerReservationService : ICustomerReservationService
         await _dbContext.SaveChangesAsync(cancellationToken);
         _logger.LogInformation(ReservationLogMessages.CancelledByCustomer, reservation.ReservationCode, customerId);
 
+        var releasedUnit = reservation.UnitAllocation?.StorageUnit;
+        if (releasedUnit != null)
+        {
+            await TrySendUnitStatusChangeAsync(reservation.FacilityId, new
+            {
+                unitId = releasedUnit.Id,
+                unitCode = releasedUnit.UnitCode,
+                physicalStatus = releasedUnit.PhysicalStatus,
+                reservationId = reservation.Id,
+                reason = ReservationRealtimeReasonConstants.Cancelled
+            });
+        }
+
         return new CancelReservationResponse(reservation.Id, reservation.Status, now);
+    }
+
+    private async Task TrySendUnitStatusChangeAsync(long facilityId, object payload)
+    {
+        if (_realtimeNotifier == null) return;
+        try
+        {
+            await _realtimeNotifier.SendUnitStatusChangeAsync(facilityId, payload);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Non-fatal failure dispatching UnitStatusChanged for facility {FacilityId}.", facilityId);
+        }
     }
 
     private async Task<StorageUnit> AcquireStorageUnitAsync(CreateReservationRequest request, DateOnly endDate, CancellationToken ct)

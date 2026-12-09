@@ -76,9 +76,9 @@ public sealed class StorageLifecycleBackgroundService : BackgroundService
         if (lifecycleService == null)
         {
             var db = scope.ServiceProvider.GetRequiredService<SelfStorageDbContext>();
-            var holdExpiryService = scope.ServiceProvider.GetService<IReservationHoldExpiryService>()
-                ?? new ReservationHoldExpiryService(db);
             var notifier = scope.ServiceProvider.GetService<IRealtimeNotifier>();
+            var holdExpiryService = scope.ServiceProvider.GetService<IReservationHoldExpiryService>()
+                ?? new ReservationHoldExpiryService(db, realtimeNotifier: notifier);
             lifecycleService = new StorageLifecycleService(db, holdExpiryService, notifier);
         }
 
