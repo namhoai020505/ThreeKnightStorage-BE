@@ -106,9 +106,10 @@ FE đã kết nối sẵn tại `SelfstorageSystem-FE/FE/src/services/signalrSer
 | **Flow 3/5** | `transfer_approved_customer` | Customer | `transferRequestId`, `agreementId`, `invoiceId`, `paymentStatus`, `toUnitCode` | `/my-units` (mở modal thanh toán/chi tiết chuyển kho) |
 | **Flow 3/5** | `transfer_rejected_customer` | Customer | `transferRequestId`, `agreementId`, `reason` | `/my-units` |
 | **Flow 3/5** | `transfer_expired_customer` | Customer | `transferRequestId`, `agreementId` | `/my-units` |
-| **Flow 4** | `price_rate_updated` | Customer | `facilityId`, `unitTypeId`, `monthlyRate`, `validFrom`, `validTo` | `/home` (lọc theo `facilityId` nếu có) |
-| **Flow 4** | `fee_rule_updated` | Customer | `feeRuleId`, `feeType`, `facilityId`, `unitTypeId`, `validFrom`, `validTo`, `reason` | `/home` hoặc `/my-units` |
-| **Flow 4** | `promotion_launched` | Customer | `promotionId`, `promoCode`, `discountType`, `discountValue`, `validFrom`, `validTo` | `/home` |
+| **Flow 4** | `price_rate_updated` | Customer *(tắt mặc định từ 2026-12-09)* | `facilityId`, `unitTypeId`, `monthlyRate`, `validFrom`, `validTo` | `/home` (chỉ bật nếu config `NotifyCustomersOnRateChange = true`; nội bộ dùng `price_rate_updated_internal`) |
+| **Flow 4** | `fee_rule_updated` | Customer *(tắt mặc định từ 2026-12-09)* | `feeRuleId`, `feeType`, `facilityId`, `unitTypeId`, `validFrom`, `validTo` , `reason` | `/home` hoặc `/my-units` (chỉ bật nếu config `NotifyCustomersOnFeeRuleChange = true`; nội bộ dùng `fee_rule_updated_internal`) |
+| **Flow 4** | `promotion_launched` | Customer *(tắt mặc định từ 2026-12-09)* | `promotionId`, `promoCode`, `discountType`, `discountValue`, `validFrom`, `validTo` | `/home` (chỉ bật nếu config `NotifyCustomersOnPromotionLaunched = true`; nội bộ dùng `promotion_launched_internal`) |
+| **Flow 4** | `policy_version_published_customer` | Customer *(opt-in thủ công)* | `policyId`, `policyType`, `version`, `validFrom`, `validTo` | Chỉ gửi khi Operations chủ động chọn `notifyCustomers = true` (mặc định `false`); nội bộ luôn nhận `policy_version_published_internal` |
 | **Flow 5/6** | `move_out_requested_facility` | Manager, Staff | `moveOutRequestId`, `agreementId`, `facilityId`, `requestedMoveOutDate` | Manager `/manager-moveouts` (hoặc `/manager-agreements/${id}`), Staff `/staff` |
 | **Flow 5/6** | `move_out_inspection_assigned_staff` | Facility Staff | `inspectionId`, `agreementId`, `storageUnitId` | `/staff` (tab Move-Out / Inspections) |
 | **Flow 5/6** | `move_out_inspection_completed` | Customer | `moveOutId`, `agreementId`, `refundId`, `refundAmount`, `penaltyInvoiceId` | `/my-units` hoặc `/billing` |

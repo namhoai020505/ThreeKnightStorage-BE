@@ -47,3 +47,19 @@ public static class StorageUnitStatusConstants
     public const string InUse = "occupied";
 }
 
+public static class ReservationRealtimeReasonConstants
+{
+    public const string HoldCreated = "reservation_hold_created";
+    public const string Cancelled = "reservation_cancelled";
+    public const string HoldExpired = "reservation_hold_expired";
+}
+
+public static class SqlAllocationErrorCodeConstants
+{
+    /// <summary>SQL trigger trg_unit_allocation_no_overlap: overlapping active unit allocation.</summary>
+    public const int AllocationOverlap = 51006;
+
+    /// <summary>SQL trigger trg_unit_allocations_validate_scope: storage unit is not bookable.</summary>
+    public const int UnitNotBookable = 51025;
+}
+

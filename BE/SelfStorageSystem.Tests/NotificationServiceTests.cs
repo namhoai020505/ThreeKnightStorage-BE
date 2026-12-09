@@ -237,12 +237,81 @@ public class NotificationServiceTests
     }
 
     [Fact]
-    public async Task AdminPriceAndFeeUpdates_NotifyActiveCustomersWithEffectiveDate_RespectsConfigAndDeduplication()
+    public async Task AdminPriceAndFeeUpdates_SuppressCustomerBroadcastsByDefault_AndStillNotifyInternalStaff()
     {
         await using var db = CreateDbContext();
         var data = await SeedMultiFacilityNotificationScenarioAsync(db, includeActiveCustomer2AtFacility1: true);
         var realtimeMock = new Mock<IRealtimeNotifier>();
-        var settings = new NotificationSettings();
+        var defaultSettings = new NotificationSettings();
+        var notifService = CreateNotificationService(db, realtimeMock.Object, defaultSettings);
+        var ops = new BusinessOperationsService(db, notifService, Options.Create(defaultSettings));
+        var effectiveDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
+
+        Assert.False(defaultSettings.NotifyCustomersOnRateChange);
+        Assert.False(defaultSettings.NotifyCustomersOnFeeRuleChange);
+        Assert.False(defaultSettings.NotifyCustomersOnPromotionLaunched);
+        Assert.True(defaultSettings.ScopeRateNotificationsToFacilityCustomersOnly);
+        Assert.True(defaultSettings.ScopeFeeNotificationsToFacilityCustomersOnly);
+
+        // Close existing open-ended rate & processing fee up to effectiveDate before publishing new effective period
+        await ops.UpsertRateAsync(new OperationsUpsertRateRequest
+        {
+            FacilityId = 1,
+            UnitTypeId = 1,
+            MonthlyRate = 900_000m,
+            DepositAmount = 900_000m,
+            BookingFee = 50_000m,
+            ValidFrom = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-30),
+            ValidTo = effectiveDate
+        }, data.Admin.Id);
+
+        await ops.UpsertRateAsync(new OperationsUpsertRateRequest
+        {
+            FacilityId = 1,
+            UnitTypeId = 1,
+            MonthlyRate = 1_050_000m,
+            DepositAmount = 1_050_000m,
+            BookingFee = 50_000m,
+            ValidFrom = effectiveDate
+        }, data.Admin.Id);
+
+        await ops.UpsertTransferProcessingFeeAsync(new AdminUpsertTransferProcessingFeeRequest
+        {
+            Id = 1,
+            Amount = 150_000m,
+            ValidFrom = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-30),
+            ValidTo = effectiveDate,
+            Reason = "Chốt kỳ cũ trước khi điều chỉnh",
+            IsActive = true
+        }, data.Admin.Id);
+
+        await ops.UpsertTransferProcessingFeeAsync(new AdminUpsertTransferProcessingFeeRequest
+        {
+            Amount = 220_000m,
+            ValidFrom = effectiveDate,
+            Reason = "Điều chỉnh chi phí vận hành",
+            IsActive = true
+        }, data.Admin.Id);
+
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRateUpdated).ToListAsync());
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FeeRuleUpdated).ToListAsync());
+        Assert.NotEmpty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRateUpdatedInternal).ToListAsync());
+        Assert.NotEmpty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FeeRuleUpdatedInternal).ToListAsync());
+    }
+
+    [Fact]
+    public async Task AdminPriceAndFeeUpdates_WhenExplicitlyEnabledInConfig_RespectsScopingAndDeduplication()
+    {
+        await using var db = CreateDbContext();
+        var data = await SeedMultiFacilityNotificationScenarioAsync(db, includeActiveCustomer2AtFacility1: true);
+        var realtimeMock = new Mock<IRealtimeNotifier>();
+        var settings = new NotificationSettings
+        {
+            NotifyCustomersOnRateChange = true,
+            ScopeRateNotificationsToFacilityCustomersOnly = false,
+            NotifyCustomersOnFeeRuleChange = true,
+            ScopeFeeNotificationsToFacilityCustomersOnly = false
+        };
         var notifService = CreateNotificationService(db, realtimeMock.Object, settings);
         var ops = new BusinessOperationsService(db, notifService, Options.Create(settings));
         var effectiveDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14);
@@ -333,7 +402,11 @@ public class NotificationServiceTests
         });
 
         // 3. Configurable scoping (Zero hardcoding): setting ScopeRateNotificationsToFacilityCustomersOnly = true limits facility rate notice to facility 1's customer (User 10)
-        var scopedSettings = new NotificationSettings { ScopeRateNotificationsToFacilityCustomersOnly = true };
+        var scopedSettings = new NotificationSettings
+        {
+            NotifyCustomersOnRateChange = true,
+            ScopeRateNotificationsToFacilityCustomersOnly = true
+        };
         var scopedNotifService = CreateNotificationService(db, realtimeMock.Object, scopedSettings);
         var scopedOps = new BusinessOperationsService(db, scopedNotifService, Options.Create(scopedSettings));
 
@@ -888,7 +961,7 @@ public class NotificationServiceTests
         var facRsvNotifs = await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FacilityReservationPaid).ToListAsync();
         Assert.Equal([20L, 21L], facRsvNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
-        // 2. Flow 4: Business Operations launches Promotion -> Active customers (10, 11) receive PromotionLaunched
+        // 2. Flow 4: Business Operations launches Promotion -> Customers are NOT auto-notified by default; internal Staff/Managers still receive PromotionLaunchedInternal
         var ops = new BusinessOperationsService(db, notifService, Options.Create(settings));
         await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
         {
@@ -900,8 +973,8 @@ public class NotificationServiceTests
             ValidTo = now.AddDays(30),
             IsActive = true
         }, data.Admin.Id);
-        var promoNotifs = await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched).ToListAsync();
-        Assert.Equal([10L, 11L], promoNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
+        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched).ToListAsync());
+        Assert.NotEmpty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal).ToListAsync());
 
         // 3. Flow 7: Support Ticket lifecycle (Created -> Assigned to Staff -> Closed)
         var custTickets = new CustomerSupportTicketService(db, notifService, Options.Create(settings));

@@ -34,7 +34,7 @@ public sealed class OperationsCreatePolicyRequest
     [MaxLength(OperationsConstants.MaxTextLength)]
     public string? Reason { get; set; }
 
-    public bool NotifyCustomers { get; set; } = true;
+    public bool NotifyCustomers { get; set; } = false;
 }
 
 public sealed class OperationsPolicyDto

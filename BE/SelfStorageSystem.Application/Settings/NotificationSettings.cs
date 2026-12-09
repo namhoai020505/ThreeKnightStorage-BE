@@ -21,13 +21,15 @@ public class NotificationSettings
     public string DateFormat { get; set; } = NotificationDefaults.DefaultDateFormat;
     public string CurrencySuffix { get; set; } = NotificationDefaults.DefaultCurrencySuffix;
 
-    public bool NotifyCustomersOnRateChange { get; set; } = true;
-    public bool ScopeRateNotificationsToFacilityCustomersOnly { get; set; } = false;
+    // Customer pricing/fee/promo broadcasts are OFF by default (team rule: update DB silently without spamming customers).
+    // If explicitly re-enabled via configuration, scope strictly to active facility customers by default.
+    public bool NotifyCustomersOnRateChange { get; set; } = false;
+    public bool ScopeRateNotificationsToFacilityCustomersOnly { get; set; } = true;
 
-    public bool NotifyCustomersOnFeeRuleChange { get; set; } = true;
-    public bool ScopeFeeNotificationsToFacilityCustomersOnly { get; set; } = false;
+    public bool NotifyCustomersOnFeeRuleChange { get; set; } = false;
+    public bool ScopeFeeNotificationsToFacilityCustomersOnly { get; set; } = true;
 
-    public bool NotifyCustomersOnPromotionLaunched { get; set; } = true;
+    public bool NotifyCustomersOnPromotionLaunched { get; set; } = false;
     public bool NotifyCustomersOnPolicyPublished { get; set; } = true;
 
     public bool NotifyInternalStaffOnPricingChange { get; set; } = true;
