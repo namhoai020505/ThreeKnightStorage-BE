@@ -1,5 +1,5 @@
 /* ============================================================================
-   SelfStoragePRN222 - Database Migration Script (Group 3: Compensation Claims)
+   ThreeKnightStorage - Database Migration Script (Group 3: Compensation Claims)
    Idempotent migration creating dedicated tables separate from [core].[refunds]
    and [core].[ticket_charge_proposals]:
      - [core].[compensation_claims]

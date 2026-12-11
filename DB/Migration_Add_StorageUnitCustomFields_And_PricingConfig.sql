@@ -1,7 +1,7 @@
 /* ============================================================================
    Adds the storage unit custom dimension / pricing / floor-map columns and the
    dynamic pricing tables introduced with the "Cum 1" refactor.
-   Idempotent: safe to re-run against an existing SelfStoragePRN222 database.
+   Idempotent: safe to re-run against an existing ThreeKnightStorage database.
    ============================================================================ */
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;

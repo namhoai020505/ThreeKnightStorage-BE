@@ -1,5 +1,5 @@
 -- ======================================================================================
--- SCRIPT RESET & SEED DATA CHUẨN CHO DATABASE DEPLOY (SelfStoragePRN222)
+-- SCRIPT RESET & SEED DATA CHUẨN CHO DATABASE DEPLOY (ThreeKnightStorage)
 -- Chạy được trực tiếp trên Somee SQL Server (SSMS) mà không cần quyền DROP DATABASE server-level.
 -- 
 -- Bao gồm:
@@ -18,7 +18,7 @@
 --    fee_rules (phí xử lý chuyển cơ sở & vệ sinh kho cũ), access_points & ca trực demo.
 -- ======================================================================================
 
-USE [SelfStoragePRN222];
+USE [ThreeKnightStorage];
 SET NOCOUNT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

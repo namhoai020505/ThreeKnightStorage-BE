@@ -1,5 +1,5 @@
 /* ============================================================================
-   SelfStoragePRN222 - Database Migration Script
+   ThreeKnightStorage - Database Migration Script
    Mục đích:
      - Dành cho các thành viên trong nhóm ĐÃ CÓ SẴN DATABASE từ trước
        và muốn giữ nguyên dữ liệu test hiện tại.
@@ -11,7 +11,7 @@
      - Nhấn Execute (F5) để chạy. Hoàn toàn an toàn, không làm mất dữ liệu cũ.
 ============================================================================ */
 
-USE [SelfStoragePRN222];
+USE [ThreeKnightStorage];
 GO
 
 -- 1. Nếu máy chưa có bảng stored_items -> Tự động tạo mới
