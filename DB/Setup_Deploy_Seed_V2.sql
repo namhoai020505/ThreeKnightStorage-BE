@@ -1,5 +1,5 @@
 -- ======================================================================================
--- SCRIPT RESET & SEED DATA CHUẨN V2 — GIÁ THỰC TẾ + TÀI KHOẢN TEST QUÁ HẠN (SelfStoragePRN222)
+-- SCRIPT RESET & SEED DATA CHUẨN V2 — GIÁ THỰC TẾ + TÀI KHOẢN TEST QUÁ HẠN (ThreeKnightStorage)
 -- Chạy được trực tiếp trên LocalDB, Azure SQL hoặc Somee SQL Server (SSMS)
 -- mà không cần quyền DROP DATABASE ở mức server-level.
 --
@@ -34,7 +34,7 @@
 -- ======================================================================================
 
 -- Lưu ý: Nếu chạy trên Azure SQL / Somee không cho phép lệnh USE, hãy chọn sẵn DB rồi bỏ dòng USE dưới đây.
-USE [SelfStoragePRN222];
+USE [ThreeKnightStorage];
 SET NOCOUNT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

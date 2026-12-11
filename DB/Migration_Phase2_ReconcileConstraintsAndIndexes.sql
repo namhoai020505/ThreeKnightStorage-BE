@@ -1,6 +1,6 @@
 /* ============================================================================
    Phase 2 Idempotent SQL Server Reconciliation Script
-   Target: Existing SelfStoragePRN222 databases created prior to Phase 2.
+   Target: Existing ThreeKnightStorage databases created prior to Phase 2.
    Safe to re-run multiple times against the currently selected database.
    ============================================================================ */
 SET ANSI_NULLS ON;

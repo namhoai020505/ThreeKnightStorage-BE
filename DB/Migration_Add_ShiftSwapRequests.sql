@@ -1,5 +1,5 @@
 /* ============================================================================
-   SelfStoragePRN222 - Database Migration Script (Group 5: Staff Shift Swap)
+   ThreeKnightStorage - Database Migration Script (Group 5: Staff Shift Swap)
    Idempotent migration creating [core].[shift_swap_requests].
 ============================================================================ */
 

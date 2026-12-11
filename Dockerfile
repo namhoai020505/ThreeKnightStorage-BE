@@ -3,18 +3,18 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
 # Copy csproj files first for better layer caching
-COPY BE/SelfStorageSystem.Domain/SelfStorageSystem.Domain.csproj BE/SelfStorageSystem.Domain/
-COPY BE/SelfStorageSystem.Contracts/SelfStorageSystem.Contracts.csproj BE/SelfStorageSystem.Contracts/
-COPY BE/SelfStorageSystem.Application/SelfStorageSystem.Application.csproj BE/SelfStorageSystem.Application/
-COPY BE/SelfStorageSystem.Infrastructure/SelfStorageSystem.Infrastructure.csproj BE/SelfStorageSystem.Infrastructure/
-COPY BE/SelfStorageSystem/SelfStorageSystem.csproj BE/SelfStorageSystem/
+COPY BE/ThreeKnightStorage.Domain/ThreeKnightStorage.Domain.csproj BE/ThreeKnightStorage.Domain/
+COPY BE/ThreeKnightStorage.Contracts/ThreeKnightStorage.Contracts.csproj BE/ThreeKnightStorage.Contracts/
+COPY BE/ThreeKnightStorage.Application/ThreeKnightStorage.Application.csproj BE/ThreeKnightStorage.Application/
+COPY BE/ThreeKnightStorage.Infrastructure/ThreeKnightStorage.Infrastructure.csproj BE/ThreeKnightStorage.Infrastructure/
+COPY BE/ThreeKnightStorage/ThreeKnightStorage.csproj BE/ThreeKnightStorage/
 
-RUN dotnet restore BE/SelfStorageSystem/SelfStorageSystem.csproj
+RUN dotnet restore BE/ThreeKnightStorage/ThreeKnightStorage.csproj
 
 # Copy the rest of the backend source code
 COPY BE/ BE/
 
-RUN dotnet publish BE/SelfStorageSystem/SelfStorageSystem.csproj -c Release -o /app/publish --no-restore
+RUN dotnet publish BE/ThreeKnightStorage/ThreeKnightStorage.csproj -c Release -o /app/publish --no-restore
 
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
@@ -30,5 +30,5 @@ RUN [ -f appsettings.json ] || echo '{}' > appsettings.json
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 
-ENTRYPOINT ["sh", "-c", "ASPNETCORE_URLS=http://+:${PORT:-8080} dotnet SelfStorageSystem.dll"]
+ENTRYPOINT ["sh", "-c", "ASPNETCORE_URLS=http://+:${PORT:-8080} dotnet ThreeKnightStorage.dll"]
 

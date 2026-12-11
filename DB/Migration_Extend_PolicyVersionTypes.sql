@@ -1,5 +1,5 @@
 /* ============================================================================
-   SelfStoragePRN222 - Database Migration Script
+   ThreeKnightStorage - Database Migration Script
    Idempotently expands [core].[policy_versions].[policy_type] CHECK constraint
    to support 'unit_return', 'fee_waiver', and 'transfer' (used by Business
    Operations Manager policy publishing & dynamic transfer limits config).

@@ -12,7 +12,7 @@ SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
 
-USE [SelfStoragePRN222];
+USE [ThreeKnightStorage];
 GO
 
 -- 1. Drop any existing CHECK constraint on [core].[roles].[code] and recreate with all 5 canonical roles

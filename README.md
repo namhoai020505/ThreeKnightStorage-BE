@@ -1,6 +1,6 @@
-# Self Storage Facility Rental and Management System - Backend & Database
+# Three Knight Storage - Backend & Database
 
-Dự án Hệ thống Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ (Self-Storage Facility Rental and Management System) được phát triển theo kiến trúc **Clean Architecture** sử dụng **ASP.NET Core 8 Web API** và **SQL Server**.
+Dự án Hệ thống Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ **Three Knight Storage** được phát triển theo kiến trúc **Clean Architecture** sử dụng **ASP.NET Core 8 Web API** và **SQL Server**.
 
 ---
 
@@ -9,20 +9,23 @@ Dự án Hệ thống Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ (
 ```text
 .
 ├── BE/                                    # Mã nguồn Backend (.NET 8 Clean Architecture)
-│   ├── SelfStorageSystem.sln              # Solution chính của hệ thống
-│   ├── SelfStorageSystem/                 # Web API Project (Controllers, Middlewares, Program.cs)
+│   ├── ThreeKnightStorage.sln              # Solution chính của hệ thống
+│   ├── ThreeKnightStorage/                 # Web API Project (Controllers, Middlewares, Program.cs)
 │   │   ├── Controllers/                   # RESTful API Endpoints (AuthController, v.v.)
 │   │   ├── Middlewares/                   # SecurityHeadersMiddleware, Rate Limiter
 │   │   ├── appsettings.json               # Cấu hình hệ thống (Template/Safe config)
 │   │   ├── appsettings.Local.json         # (Git-ignored) Cấu hình bí mật cá nhân chạy local
 │   │   └── appsettings.example.json       # File mẫu tham khảo cấu hình
-│   ├── SelfStorageSystem.Application/     # Tầng Application (Interfaces, DTOs, Settings)
-│   ├── SelfStorageSystem.Contracts/       # Tầng Contracts (Request, Response, Common ApiResponse)
-│   ├── SelfStorageSystem.Domain/          # Tầng Domain (Entities, Constants, Enums)
-│   ├── SelfStorageSystem.Infrastructure/  # Tầng Infrastructure (EF Core, Services, Email, Auth)
-│   └── SelfStorageSystem.Tests/           # Dự án Unit Test kiểm thử hệ thống (xUnit)
+│   ├── ThreeKnightStorage.Application/     # Tầng Application (Interfaces, DTOs, Settings)
+│   ├── ThreeKnightStorage.Contracts/       # Tầng Contracts (Request, Response, Common ApiResponse)
+│   ├── ThreeKnightStorage.Domain/          # Tầng Domain (Entities, Constants, Enums)
+│   ├── ThreeKnightStorage.Infrastructure/  # Tầng Infrastructure (EF Core, Services, Email, Auth)
+│   └── ThreeKnightStorage.Tests/           # Dự án Unit Test kiểm thử hệ thống (xUnit)
 ├── DB/                                    # Cơ sở dữ liệu SQL Server
-│   └── SelfStoragePRN222.sql              # Kịch bản SQL duy nhất khởi tạo hoàn chỉnh CSDL
+│   ├── ThreeKnightStorage_SQLServer_CleanInstall.sql  # Khởi tạo schema đầy đủ (64 bảng, triggers, procs)
+│   ├── Setup_Deploy_Seed_V2.sql           # Nạp dữ liệu mẫu V2 (giá thực tế + case quá hạn)
+│   ├── Setup_Deploy_Seed.sql              # Nạp dữ liệu mẫu V1 (giá test PayOS 1k–2k)
+│   └── Migration_*.sql                    # Các script nâng cấp schema không mất dữ liệu
 └── README.md                              # Tài liệu hướng dẫn tổng quan dự án
 ```
 
@@ -60,14 +63,16 @@ Dự án Hệ thống Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ (
 
 ## 🗄️ Cài đặt Cơ sở Dữ liệu (Database Setup)
 
-File SQL duy nhất chứa toàn bộ 58 bảng, triggers và dữ liệu mẫu nằm tại:
-👉 **[`DB/SelfStoragePRN222.sql`](DB/SelfStoragePRN222.sql)**
+Các file SQL chính trong thư mục `DB/`:
+- Schema gốc (64 bảng, 5 sequences, 35 triggers, 3 stored procedures): **[`DB/ThreeKnightStorage_SQLServer_CleanInstall.sql`](DB/ThreeKnightStorage_SQLServer_CleanInstall.sql)**
+- Dữ liệu mẫu thực tế + test quá hạn: **[`DB/Setup_Deploy_Seed_V2.sql`](DB/Setup_Deploy_Seed_V2.sql)**
 
 ### Cách cài đặt:
-- **Cách 1**: Mở file `DB/SelfStoragePRN222.sql` trong **SQL Server Management Studio (SSMS)** và nhấn **Execute (F5)**.
-- **Cách 2**: Chạy bằng dòng lệnh `sqlcmd`:
+- **Cách 1 (SSMS):** Chạy `DB/ThreeKnightStorage_SQLServer_CleanInstall.sql`, sau đó chạy `DB/Setup_Deploy_Seed_V2.sql`.
+- **Cách 2 (`sqlcmd`):**
   ```powershell
-  sqlcmd -S localhost -E -i "DB\SelfStoragePRN222.sql"
+  sqlcmd -S "(localdb)\MSSQLLocalDB" -E -f 65001 -b -i "DB\ThreeKnightStorage_SQLServer_CleanInstall.sql"
+  sqlcmd -S "(localdb)\MSSQLLocalDB" -E -f 65001 -b -i "DB\Setup_Deploy_Seed_V2.sql"
   ```
 
 ---
@@ -79,15 +84,15 @@ File SQL duy nhất chứa toàn bộ 58 bảng, triggers và dữ liệu mẫu 
 - [SQL Server](https://www.microsoft.com/sql-server) (2019 hoặc mới hơn)
 
 ### 2. Cấu hình
-Mở file `BE/SelfStorageSystem/appsettings.json`:
+Mở file `BE/ThreeKnightStorage/appsettings.json`:
 ```json
 {
   "ConnectionStrings": {
-    "DefaultConnection": "Server=localhost;Database=SelfStoragePRN222;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true"
+    "DefaultConnection": "Server=localhost;Database=ThreeKnightStorage;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true"
   },
   "JwtSettings": {
-    "Issuer": "SelfStorageSystem",
-    "Audience": "SelfStorageSystem.Api",
+    "Issuer": "ThreeKnightStorage",
+    "Audience": "ThreeKnightStorage.Api",
     "Secret": "SuperSecretKeyWithAtLeast32CharsLength123456789!",
     "AccessTokenMinutes": 60,
     "RefreshTokenDays": 7
@@ -96,7 +101,7 @@ Mở file `BE/SelfStorageSystem/appsettings.json`:
     "Host": "smtp.gmail.com",
     "Port": 465,
     "SenderEmail": "your-email@gmail.com",
-    "SenderName": "Self Storage System",
+    "SenderName": "Three Knight Storage",
     "Username": "your-email@gmail.com",
     "Password": "your-gmail-16-digit-app-password",
     "EnableSsl": true
@@ -114,13 +119,13 @@ Di chuyển vào thư mục backend và chạy lệnh:
 cd BE
 dotnet restore
 dotnet build
-dotnet run --project SelfStorageSystem
+dotnet run --project ThreeKnightStorage
 ```
 
-- Truy cập Swagger API Documentation: `http://localhost:5000/swagger` (hoặc cổng HTTPS tương ứng được cấu hình).
+- Truy cập Swagger API Documentation: `http://localhost:51283/swagger` (hoặc cổng HTTPS tương ứng được cấu hình).
 
 ### 4. Chạy Unit Tests
 ```powershell
-dotnet test SelfStorageSystem.sln
+dotnet test ThreeKnightStorage.sln
 ```
 *Tất cả 6/6 tests tự động kiểm thử toàn bộ luồng Cooldown, Hourly Limit, Lockout và Countdown số lần thử sai đều đạt 100% Passed.*

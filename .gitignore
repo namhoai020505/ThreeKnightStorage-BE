@@ -61,3 +61,6 @@ scan_report.json
 
 .verification/
 all_commits_summary.json
+
+# Local deploy notes
+docs/DEPLOY_GUIDE_LOCAL.md
