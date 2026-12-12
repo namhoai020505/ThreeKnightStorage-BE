@@ -24,17 +24,42 @@ public static class AiSupportErrors
             "AiSupport.ProviderTimeout",
             "Kỵ sĩ hỗ trợ đang phản hồi hơi chậm hơn bình thường. Bạn thử gửi lại câu hỏi hoặc mở ticket hỗ trợ để nhân viên giúp bạn ngay nhé.");
 
-    public static Error RateLimitExceeded(int retryAfterSeconds) =>
-        Error.TooManyRequests(
+    public static Error RateLimitExceeded(int retryAfterSeconds, string? assistantName = null)
+    {
+        var name = string.IsNullOrWhiteSpace(assistantName) ? "Trợ lý AI" : assistantName.Trim();
+        return Error.TooManyRequests(
             "AiSupport.RateLimitExceeded",
-            $"Bạn vừa gửi khá nhiều câu hỏi trong thời gian ngắn. Cho Kỵ sĩ hỗ trợ nghỉ lấy hơi một chút rồi thử lại sau {Math.Max(1, retryAfterSeconds)} giây nhé!");
+            $"Bạn vừa gửi khá nhiều câu hỏi trong thời gian ngắn. Cho {name} nghỉ lấy hơi một chút rồi thử lại sau {Math.Max(1, retryAfterSeconds)} giây nhé!");
+    }
 
-    public static Error DailyLimitExceeded(int dailyLimit, string language = "vi") =>
-        Error.TooManyRequests(
+    public static Error DailyLimitExceeded(int dailyLimit, string language = "vi", string? assistantName = null)
+    {
+        var isEn = string.Equals(language, "en", StringComparison.OrdinalIgnoreCase);
+        var name = string.IsNullOrWhiteSpace(assistantName)
+            ? (isEn ? "our AI Assistant" : "Trợ lý AI")
+            : assistantName.Trim();
+        return Error.TooManyRequests(
             "AiSupport.DailyLimitExceeded",
-            string.Equals(language, "en", StringComparison.OrdinalIgnoreCase)
-                ? $"You've reached today's limit of {dailyLimit} questions with Support Knight. Your daily quota resets at midnight (00:00), or you can submit a Support Ticket for direct staff help."
-                : $"Bạn đã dùng hết {dailyLimit} lượt hỏi Kỵ sĩ hỗ trợ trong hôm nay rồi nha! Lượt hỏi sẽ được làm mới vào 00:00 ngày mai, hoặc bạn có thể gửi Support Ticket để nhân viên hỗ trợ trực tiếp nhé.");
+            isEn
+                ? $"You've reached today's limit of {dailyLimit} questions with {name}. Your daily quota resets at midnight (00:00), or you can submit a Support Ticket for direct staff help."
+                : $"Bạn đã dùng hết {dailyLimit} lượt hỏi {name} trong hôm nay rồi nha! Lượt hỏi sẽ được làm mới vào 00:00 ngày mai, hoặc bạn có thể gửi Support Ticket để nhân viên hỗ trợ trực tiếp nhé.");
+    }
+
+    public static Error DisabledFor(string? assistantName)
+    {
+        var name = string.IsNullOrWhiteSpace(assistantName) ? "Trợ lý AI" : assistantName.Trim();
+        return Error.ServiceUnavailable(
+            Disabled.Code,
+            $"{name} hiện đang tạm nghỉ. Bạn có thể xem thông tin trực tiếp trên website hoặc gửi ticket hỗ trợ để nhân viên giúp bạn nhé.");
+    }
+
+    public static Error ProviderNotConfiguredFor(string? assistantName)
+    {
+        var name = string.IsNullOrWhiteSpace(assistantName) ? "Trợ lý AI" : assistantName.Trim();
+        return Error.ServiceUnavailable(
+            ProviderNotConfigured.Code,
+            $"{name} hiện chưa sẵn sàng cấu hình trên máy chủ. Bạn vui lòng gửi ticket hỗ trợ hoặc liên hệ nhân viên cơ sở để được hỗ trợ nhé.");
+    }
 
     public static readonly Error EmptyMessage =
         Error.Validation(

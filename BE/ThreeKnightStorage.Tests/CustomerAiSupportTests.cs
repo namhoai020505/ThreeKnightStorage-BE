@@ -974,6 +974,83 @@ public class CustomerAiSupportTests
         Assert.Equal(9, greeting.Quota.RemainingToday);
     }
 
+    [Fact]
+    public async Task CustomAssistantNameAndBrandName_PropagateToGreetingSystemPromptAndQuotaMessages()
+    {
+        await using var db = CreateDb();
+        await SeedLiveCatalogDataAsync(db);
+
+        string? capturedSystemInstruction = null;
+        var geminiMock = new Mock<IGeminiClient>();
+        geminiMock.SetupGet(g => g.IsConfigured).Returns(true);
+        geminiMock.Setup(g => g.GenerateTextAsync(It.IsAny<GeminiGenerateRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<GeminiGenerateRequest, CancellationToken>((req, _) => capturedSystemInstruction = req.SystemInstruction)
+            .ReturnsAsync(new GeminiGenerateResult("Xin chào từ AI hỗ trợ!", "STOP"));
+
+        var catalog = new CustomerCatalogService(db);
+        var brandingOptions = Options.Create(new BrandingSettings { BrandName = "Alpha Vault" });
+        var aiOptions = Options.Create(new AiSupportSettings
+        {
+            AssistantName = "AI hỗ trợ",
+            AssistantNameEn = "Alpha Helper",
+            GuestDailyLimit = 1,
+            AuthenticatedDailyLimit = 2,
+            MaxRequestsPerMinute = 20,
+            MaxRequestsPerHour = 100
+        });
+
+        var knowledge = new AiSupportKnowledgeProvider(
+            db,
+            catalog,
+            Options.Create(new ReservationSettings()),
+            Options.Create(new RentalSettings()),
+            brandingOptions);
+
+        var service = new CustomerAiSupportService(
+            geminiMock.Object,
+            knowledge,
+            catalog,
+            new MemoryCache(new MemoryCacheOptions()),
+            aiOptions,
+            Options.Create(new GeminiSettings { ApiKey = "AIzaTestKey1234567890" }),
+            NullLogger<CustomerAiSupportService>.Instance,
+            brandingOptions);
+
+        // 1. Greeting & ScopeNotice use custom AssistantName + BrandName
+        var viGreeting = await service.GetGreetingAsync("vi", clientIdentifier: "ip:10.20.0.1");
+        Assert.Equal("AI hỗ trợ", viGreeting.AssistantName);
+        Assert.Contains("AI hỗ trợ của Alpha Vault", viGreeting.Greeting);
+        Assert.Contains("AI hỗ trợ", viGreeting.ScopeNotice);
+        Assert.Contains("Alpha Vault", viGreeting.ScopeNotice);
+        Assert.DoesNotContain("Kỵ sĩ hỗ trợ", viGreeting.Greeting);
+
+        var enGreeting = await service.GetGreetingAsync("en", clientIdentifier: "ip:10.20.0.1");
+        Assert.Equal("Alpha Helper", enGreeting.AssistantName);
+        Assert.Contains("Alpha Helper at Alpha Vault", enGreeting.Greeting);
+
+        // 2. System prompt & knowledge snapshot use custom AssistantName + BrandName
+        await service.ChatAsync(new AiSupportChatRequest { Message = "Giá kho bao nhiêu?" }, "ip:10.20.0.1");
+        Assert.NotNull(capturedSystemInstruction);
+        Assert.Contains("AI hỗ trợ", capturedSystemInstruction!);
+        Assert.Contains("Alpha Vault", capturedSystemInstruction!);
+        Assert.DoesNotContain("Kỵ sĩ hỗ trợ", capturedSystemInstruction!);
+
+        // 3. Guest login prompt uses custom AssistantName + BrandName
+        var guestPrompt = await service.ChatAsync(new AiSupportChatRequest { Message = "Câu hỏi thứ 2" }, "ip:10.20.0.1");
+        Assert.True(guestPrompt.LoginRequired);
+        Assert.Contains("AI hỗ trợ", guestPrompt.Reply);
+        Assert.Contains("Alpha Vault", guestPrompt.Reply);
+        Assert.DoesNotContain("Kỵ sĩ hỗ trợ", guestPrompt.Reply);
+
+        // 4. Authenticated daily limit error uses custom AssistantName
+        await service.ChatAsync(new AiSupportChatRequest { Message = "Auth 1" }, "user:55");
+        await service.ChatAsync(new AiSupportChatRequest { Message = "Auth 2" }, "user:55");
+        var limitEx = await Assert.ThrowsAsync<AppTooManyRequestsException>(() =>
+            service.ChatAsync(new AiSupportChatRequest { Message = "Auth 3" }, "user:55"));
+        Assert.Contains("AI hỗ trợ", limitEx.Error.Description);
+        Assert.DoesNotContain("Kỵ sĩ hỗ trợ", limitEx.Error.Description);
+    }
+
     private sealed class StubHttpMessageHandler(
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {

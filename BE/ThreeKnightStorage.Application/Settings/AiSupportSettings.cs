@@ -8,6 +8,7 @@ public sealed class AiSupportSettings
 
     public bool Enabled { get; set; } = true;
     public string AssistantName { get; set; } = AiSupportConstants.DefaultAssistantNameVi;
+    public string AssistantNameEn { get; set; } = string.Empty;
     public int MaxMessageLength { get; set; } = AiSupportConstants.DefaultMaxMessageLength;
     public int MaxHistoryTurns { get; set; } = AiSupportConstants.DefaultMaxHistoryTurns;
     public int MaxHistoryMessageLength { get; set; } = AiSupportConstants.DefaultMaxHistoryMessageLength;
@@ -21,7 +22,11 @@ public sealed class AiSupportSettings
     public string GetEffectiveAssistantName(string language)
     {
         if (string.Equals(language, AiSupportConstants.Languages.English, StringComparison.OrdinalIgnoreCase))
-            return AiSupportConstants.DefaultAssistantNameEn;
+        {
+            return string.IsNullOrWhiteSpace(AssistantNameEn)
+                ? AiSupportConstants.DefaultAssistantNameEn
+                : AssistantNameEn.Trim();
+        }
 
         return string.IsNullOrWhiteSpace(AssistantName)
             ? AiSupportConstants.DefaultAssistantNameVi
