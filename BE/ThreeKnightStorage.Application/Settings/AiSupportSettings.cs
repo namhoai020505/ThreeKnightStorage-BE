@@ -14,6 +14,9 @@ public sealed class AiSupportSettings
     public int MaxRequestsPerMinute { get; set; } = AiSupportConstants.DefaultMaxRequestsPerMinute;
     public int MaxRequestsPerHour { get; set; } = AiSupportConstants.DefaultMaxRequestsPerHour;
     public int RateLimitWindowMinutes { get; set; } = AiSupportConstants.DefaultRateLimitWindowMinutes;
+    public int GuestDailyLimit { get; set; } = AiSupportConstants.DefaultGuestDailyLimit;
+    public int AuthenticatedDailyLimit { get; set; } = AiSupportConstants.DefaultAuthenticatedDailyLimit;
+    public string DailyQuotaTimezone { get; set; } = AiSupportConstants.DefaultDailyQuotaTimezone;
 
     public string GetEffectiveAssistantName(string language)
     {
@@ -42,4 +45,15 @@ public sealed class AiSupportSettings
 
     public int GetEffectiveRateLimitWindowMinutes() =>
         RateLimitWindowMinutes > 0 ? RateLimitWindowMinutes : AiSupportConstants.DefaultRateLimitWindowMinutes;
+
+    public int GetEffectiveGuestDailyLimit() =>
+        GuestDailyLimit > 0 ? GuestDailyLimit : AiSupportConstants.DefaultGuestDailyLimit;
+
+    public int GetEffectiveAuthenticatedDailyLimit() =>
+        AuthenticatedDailyLimit > 0 ? AuthenticatedDailyLimit : AiSupportConstants.DefaultAuthenticatedDailyLimit;
+
+    public string GetEffectiveDailyQuotaTimezone() =>
+        string.IsNullOrWhiteSpace(DailyQuotaTimezone)
+            ? AiSupportConstants.DefaultDailyQuotaTimezone
+            : DailyQuotaTimezone.Trim();
 }

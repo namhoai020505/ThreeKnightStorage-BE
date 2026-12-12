@@ -241,10 +241,11 @@ public sealed class PayOsGateway : IPayOsGateway
             ? PayOsConstants.DefaultBaseUrl
             : _config.BaseUrl.Trim().TrimEnd('/');
 
-    private static string NormalizeDescription(string description)
+    private string NormalizeDescription(string description)
     {
+        var maxLen = Math.Max(1, _config.MaxDescriptionLength > 0 ? _config.MaxDescriptionLength : PayOsConstants.MaxDescriptionLength);
         var trimmed = string.IsNullOrWhiteSpace(description) ? "Thanh toan" : description.Trim();
-        return trimmed.Length <= 25 ? trimmed : trimmed[..25];
+        return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
     }
 
     private static string ComputeHmacSha256Hex(string data, string secretKey)

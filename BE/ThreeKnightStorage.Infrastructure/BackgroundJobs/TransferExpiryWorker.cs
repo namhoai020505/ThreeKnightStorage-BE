@@ -125,8 +125,9 @@ public sealed class TransferExpiryWorker : BackgroundService
             }
         }
 
-        // 3. Stalled in-transit transfers past 48h after MoveOutDate (warn destination facility manager)
-        var inTransitCutoff = today.AddDays(-2);
+        // 3. Stalled in-transit transfers past configured alert days after MoveOutDate (warn destination facility manager)
+        var inTransitAlertDays = Math.Max(1, _rentalSettings.TransferInTransitAlertDays);
+        var inTransitCutoff = today.AddDays(-inTransitAlertDays);
         var stalledTransfers = await db.UnitTransferRequests
             .Include(t => t.ToUnit)
             .Include(t => t.Agreement)

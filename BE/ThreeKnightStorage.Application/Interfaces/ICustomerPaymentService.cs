@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Payments;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Application.Interfaces;
 
@@ -49,8 +50,8 @@ public interface ICustomerPaymentService
 
     Task<PagedResult<PaymentHistoryDto>> GetMyPaymentHistoryPagedAsync(
         long customerId,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default);
 
     Task<List<UnpaidInvoiceDto>> GetMyUnpaidInvoicesAsync(

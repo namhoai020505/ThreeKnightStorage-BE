@@ -825,7 +825,7 @@ public class AuthService : IAuthService
             .FirstOrDefaultAsync(cancellationToken);
 
         var lastLoginAt = lastLogin?.OccurredAt ?? user.LastLoginAt;
-        var lastLoginIp = lastLogin?.IpAddress ?? "127.0.0.1";
+        var lastLoginIp = lastLogin?.IpAddress ?? SecurityConstants.DefaultFallbackIpAddress;
 
         return new CustomerProfileDto(
             UserId: user.Id,
@@ -905,7 +905,7 @@ public class AuthService : IAuthService
             .Include(a => a.Invoices)
             .Where(a => a.CustomerId == userId
                         && (a.Status == RentalAgreementStatusConstants.Overdue
-                            || a.Status == "defaulted"
+                            || a.Status == RentalAgreementStatusConstants.Defaulted
                             || a.Invoices.Any(i =>
                                 (i.Status == InvoiceStatusConstants.Overdue
                                  || ((i.Status == InvoiceStatusConstants.Open || i.Status == InvoiceStatusConstants.PartiallyPaid) && i.DueDate < utcToday))

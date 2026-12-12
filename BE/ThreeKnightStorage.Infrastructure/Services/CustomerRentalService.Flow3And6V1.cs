@@ -152,7 +152,7 @@ public partial class CustomerRentalService
                 Reason: mo.Reason,
                 CreatedAt: mo.CreatedAt,
                 MoveOutRequestId: mo.Id,
-                MoveOutQrToken: _qrTokenService?.IssueToken("move_out", agreement.ReservationId > 0 ? agreement.ReservationId : null, agreement.Id, customerId, agreement.FacilityId, TimeSpan.FromDays(14))
+                MoveOutQrToken: _qrTokenService?.IssueToken(QrTokenPurposeConstants.MoveOut, agreement.ReservationId > 0 ? agreement.ReservationId : null, agreement.Id, customerId, agreement.FacilityId, TimeSpan.FromDays(Math.Max(1, _rentalSettings.MoveOutQrTtlDays)))
             );
         }
 
@@ -233,8 +233,8 @@ public partial class CustomerRentalService
     public async Task<PagedResult<AccessEventDto>> GetAccessLogsAsync(
         long customerId,
         long agreementId,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         var agreement = await _dbContext.RentalAgreements
@@ -248,8 +248,8 @@ public partial class CustomerRentalService
         if (agreement.CustomerId != customerId)
             throw AppException.FromError(RentalErrors.AccessForbidden);
 
-        var safePage = Math.Max(1, page);
-        var safeSize = Math.Clamp(pageSize, 1, 100);
+        var safePage = Math.Max(PaginationConstants.DefaultPageNumber, page);
+        var safeSize = Math.Clamp(pageSize, PaginationConstants.MinPageSize, PaginationConstants.MaxPageSize);
 
         var query = _dbContext.AccessEvents
             .AsNoTracking()
@@ -291,7 +291,7 @@ public partial class CustomerRentalService
                 .FirstOrDefaultAsync(ap =>
                     ap.Id == requestedAccessPointId.Value &&
                     ap.FacilityId == facilityId &&
-                    ap.Status == "active", cancellationToken);
+                    ap.Status == AccessPointStatusConstants.Active, cancellationToken);
 
             if (requested == null)
                 throw AppException.FromError(RentalErrors.AccessPointNotFound);
@@ -300,7 +300,7 @@ public partial class CustomerRentalService
         }
 
         return await _dbContext.AccessPoints
-            .Where(ap => ap.FacilityId == facilityId && ap.Status == "active")
+            .Where(ap => ap.FacilityId == facilityId && ap.Status == AccessPointStatusConstants.Active)
             .OrderBy(ap => ap.AccessPointType == "unit_controller" || ap.AccessPointType == "smart_lock" ? 0 : 1)
             .ThenBy(ap => ap.Id)
             .FirstOrDefaultAsync(cancellationToken);
@@ -488,7 +488,8 @@ public partial class CustomerRentalService
             var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveDate.DayNumber);
             if (remainingDays > 0 && agreement.MonthlyRateSnapshot > 0)
             {
-                var rawUnused = Math.Round((agreement.MonthlyRateSnapshot / 30m) * remainingDays, 0, MidpointRounding.AwayFromZero);
+                var daysPerMonth = _rentalSettings.DaysPerBillingMonth > 0m ? _rentalSettings.DaysPerBillingMonth : BillingConstants.DaysPerBillingMonth;
+                var rawUnused = Math.Round((agreement.MonthlyRateSnapshot / daysPerMonth) * remainingDays, 0, MidpointRounding.AwayFromZero);
                 var policyResult = await EvaluateEarlyMoveOutPolicyAsync(agreement, rawUnused, cancellationToken);
                 estimatedUnusedRentRefund = policyResult.UnusedRentRefund;
                 earlyTerminationFee = policyResult.EarlyTerminationFee;
@@ -738,7 +739,7 @@ public partial class CustomerRentalService
             CustomerId = customerId,
             BillingPeriod = $"{PaymentConstants.RenewalInvoicePrefix}{renewal.Id}",
             IssueDate = today,
-            DueDate = today.AddDays(3),
+            DueDate = today.AddDays(Math.Max(1, _rentalSettings.RenewalInvoiceDueDays)),
             Currency = PaymentConstants.CurrencyVnd,
             SubtotalAmount = baseRent + overdueDebtTotal,
             DiscountAmount = promoDiscount,

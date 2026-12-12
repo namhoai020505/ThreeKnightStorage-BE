@@ -18,6 +18,7 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
     private readonly IReservationHoldExpiryService _holdExpiryService;
     private readonly IRealtimeNotifier? _realtimeNotifier;
     private readonly RentalSettings _rentalSettings;
+    private readonly StorageLifecycleWorkerSettings _lifecycleSettings;
     private readonly ILogger<StorageLifecycleService> _logger;
 
     public StorageLifecycleService(
@@ -25,12 +26,14 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
         IReservationHoldExpiryService? holdExpiryService = null,
         IRealtimeNotifier? realtimeNotifier = null,
         IOptions<RentalSettings>? rentalOptions = null,
-        ILogger<StorageLifecycleService>? logger = null)
+        ILogger<StorageLifecycleService>? logger = null,
+        IOptions<StorageLifecycleWorkerSettings>? lifecycleOptions = null)
     {
         _db = db;
         _holdExpiryService = holdExpiryService ?? new ReservationHoldExpiryService(db);
         _realtimeNotifier = realtimeNotifier;
         _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
+        _lifecycleSettings = lifecycleOptions?.Value ?? new StorageLifecycleWorkerSettings();
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<StorageLifecycleService>.Instance;
     }
 
@@ -129,11 +132,13 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
 
                 if (!paidUpfrontMultipleMonths)
                 {
+                    var endDateCutoffDays = Math.Max(0, _lifecycleSettings.RecurringInvoiceEndDateCutoffDays);
+                    var invoiceLeadDays = Math.Max(0, _lifecycleSettings.RecurringInvoiceLeadDays);
                     for (var k = 1; k <= 24; k++)
                     {
                         var cycleDueDate = ag.StartDate.AddMonths(k);
-                        if (cycleDueDate > ag.EndDate.AddDays(-15)) break;
-                        if (cycleDueDate.DayNumber - localToday.DayNumber > 7) break;
+                        if (cycleDueDate > ag.EndDate.AddDays(-endDateCutoffDays)) break;
+                        if (cycleDueDate.DayNumber - localToday.DayNumber > invoiceLeadDays) break;
 
                         var monthPeriod = $"AUTO-MTH-{cycleDueDate:yyyyMMdd}";
                         var hasMonthInvoice = ag.Invoices.Any(i =>
@@ -198,8 +203,9 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
                 }
             }
 
-            // T-7 .. T-0 (inclusive): generate reminder + auto renewal invoice if customer has not requested move-out
-            if (daysToEnd >= 0 && daysToEnd <= 7 && ag.MoveOutRequest == null)
+            // T-N .. T-0 (inclusive): generate reminder + auto renewal invoice if customer has not requested move-out
+            var expiringSoonDays = Math.Max(0, _lifecycleSettings.ExpiringSoonThresholdDays);
+            if (daysToEnd >= 0 && daysToEnd <= expiringSoonDays && ag.MoveOutRequest == null)
             {
                 if (ag.Status == RentalAgreementStatusConstants.Active)
                 {
@@ -628,7 +634,7 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
             .FirstOrDefaultAsync(cancellationToken);
 
         int graceDays = 0;
-        int defaultAfterDays = 30;
+        int defaultAfterDays = Math.Max(1, _lifecycleSettings.DefaultOverdueToDefaultedDays);
         if (!string.IsNullOrWhiteSpace(policy?.Content))
         {
             try

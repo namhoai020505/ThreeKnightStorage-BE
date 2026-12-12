@@ -98,7 +98,8 @@ public class CustomerReservationService : ICustomerReservationService
         var nowOffset = DateTimeOffset.UtcNow;
         var tz = TimeZoneHelper.ResolveTimeZone(facility.Timezone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(nowOffset, tz).DateTime);
-        var holdUntil = nowOffset.AddMinutes(Math.Clamp(_reservationSettings.HoldDurationMinutes, 1, 15));
+        var maxHoldMinutes = Math.Max(1, _reservationSettings.MaxHoldDurationMinutes);
+        var holdUntil = nowOffset.AddMinutes(Math.Clamp(_reservationSettings.HoldDurationMinutes, 1, maxHoldMinutes));
 
         // SQL Server forbids READPAST under Serializable; ReadCommitted + explicit UPDLOCK/ROWLOCK/READPAST handles concurrent holds cleanly.
         IDbContextTransaction? transaction = _dbContext.Database.IsSqlServer()
@@ -384,12 +385,12 @@ public class CustomerReservationService : ICustomerReservationService
     public async Task<PagedResult<ReservationSummaryDto>> GetMyReservationsPagedAsync(
         long customerId,
         string? status = null,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        page = Math.Max(PaginationConstants.DefaultPageNumber, page);
+        pageSize = Math.Clamp(pageSize, PaginationConstants.MinPageSize, PaginationConstants.MaxPageSize);
 
         var query = BuildMyReservationsQuery(customerId, status);
         var totalCount = await query.CountAsync(cancellationToken);
@@ -435,12 +436,12 @@ public class CustomerReservationService : ICustomerReservationService
         if (reservation.Status == ReservationStatusConstants.Confirmed)
         {
             checkInQrToken = _qrTokenService?.IssueToken(
-                "checkin",
+                QrTokenPurposeConstants.CheckIn,
                 reservation.Id,
                 reservation.RentalAgreement?.Id,
                 reservation.CustomerId,
                 reservation.FacilityId,
-                TimeSpan.FromDays(90));
+                TimeSpan.FromDays(RentalPolicyConstants.DefaultCheckInQrTtlDays));
         }
 
         return new ReservationDetailDto

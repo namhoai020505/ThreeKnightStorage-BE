@@ -779,6 +779,201 @@ public class CustomerAiSupportTests
         Assert.Equal("Xin chào", payload.Data!.Reply);
     }
 
+    [Fact]
+    public async Task Controller_GetGreeting_SetsNoStoreAndForwardsClientIdentifier()
+    {
+        string? capturedClientId = null;
+        var serviceMock = new Mock<ICustomerAiSupportService>();
+        serviceMock.Setup(s => s.GetGreetingAsync("vi", It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .Callback<string?, CancellationToken, string?>((_, _, id) => capturedClientId = id)
+            .ReturnsAsync(new AiSupportGreetingDto(
+                AssistantName: "Kỵ sĩ hỗ trợ Three Knight Storage",
+                Greeting: "Chào bạn",
+                ScopeNotice: "Scope",
+                SuggestedPrompts: [],
+                Limits: new AiSupportLimitsDto(1000, 6, 1000, 10, 60, 9, 50),
+                SupportChannel: new AiSupportSupportChannelDto("/api/customer/support-tickets", "/api/customer/support-tickets/urgent-check-in", "/api/customer/compensation-claims", [], "note"),
+                IsAvailable: true,
+                Quota: new AiSupportQuotaDto(50, 0, 50, true, false, DateTimeOffset.UtcNow.AddHours(5))));
+
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "42")], "jwt"))
+        };
+
+        var controller = new CustomerAiSupportController(serviceMock.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = httpContext }
+        };
+
+        var result = Assert.IsType<OkObjectResult>(await controller.GetGreeting("vi"));
+
+        Assert.Equal("no-store", httpContext.Response.Headers.CacheControl.ToString());
+        Assert.Equal("user:42", capturedClientId);
+        var payload = Assert.IsType<ApiResponse<AiSupportGreetingDto>>(result.Value);
+        Assert.True(payload.Success);
+        Assert.Equal(50, payload.Data!.Quota!.DailyLimit);
+    }
+
+    [Fact]
+    public async Task Chat_GuestDailyLimit_Allows9Questions_AndPromptsLoginOn10th_WithoutCallingGemini()
+    {
+        var geminiCalls = 0;
+        var geminiMock = new Mock<IGeminiClient>();
+        geminiMock.SetupGet(g => g.IsConfigured).Returns(true);
+        geminiMock.Setup(g => g.GenerateTextAsync(It.IsAny<GeminiGenerateRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                geminiCalls++;
+                return new GeminiGenerateResult($"Trả lời #{geminiCalls}", "STOP");
+            });
+
+        var knowledgeMock = new Mock<IAiSupportKnowledgeProvider>();
+        knowledgeMock.Setup(k => k.BuildSnapshotAsync(It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiSupportKnowledgeSnapshot("ctx", [AiSupportConstants.GroundingSources.OfficialSwpWorkflows], 1, true));
+
+        var catalogMock = new Mock<ICustomerCatalogService>();
+        catalogMock.Setup(c => c.GetFacilitiesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new FacilitySummaryDto { Id = 1, Name = "Hub 1" }]);
+
+        var service = new CustomerAiSupportService(
+            geminiMock.Object,
+            knowledgeMock.Object,
+            catalogMock.Object,
+            new MemoryCache(new MemoryCacheOptions()),
+            Options.Create(new AiSupportSettings
+            {
+                MaxRequestsPerMinute = 20,
+                MaxRequestsPerHour = 100,
+                GuestDailyLimit = 9,
+                AuthenticatedDailyLimit = 50
+            }),
+            Options.Create(new GeminiSettings { ApiKey = "AIzaTestKey1234567890" }),
+            NullLogger<CustomerAiSupportService>.Instance);
+
+        // Questions 1..9 succeed normally for guest
+        for (var i = 1; i <= 9; i++)
+        {
+            var resp = await service.ChatAsync(new AiSupportChatRequest { Message = $"Câu hỏi {i}" }, "ip:10.10.0.1");
+            Assert.False(resp.LoginRequired);
+            Assert.NotNull(resp.Quota);
+            Assert.Equal(9, resp.Quota!.DailyLimit);
+            Assert.Equal(i, resp.Quota.UsedToday);
+            Assert.Equal(9 - i, resp.Quota.RemainingToday);
+            Assert.False(resp.Quota.IsAuthenticated);
+            Assert.False(resp.Quota.LoginRequired);
+        }
+
+        Assert.Equal(9, geminiCalls);
+
+        // Question 10 returns friendly sign-in suggestion without calling Gemini
+        var tenth = await service.ChatAsync(new AiSupportChatRequest { Message = "Câu hỏi thứ 10" }, "ip:10.10.0.1");
+        Assert.True(tenth.LoginRequired);
+        Assert.Equal(AiSupportConstants.SuggestedActions.SignIn, tenth.SuggestedAction);
+        Assert.Contains("9", tenth.Reply);
+        Assert.Contains("50", tenth.Reply);
+        Assert.Contains("đăng nhập", tenth.Reply, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(tenth.Quota);
+        Assert.Equal(0, tenth.Quota!.RemainingToday);
+        Assert.True(tenth.Quota.LoginRequired);
+        Assert.Equal(9, geminiCalls); // Zero extra Gemini call on 10th message
+
+        // Greeting reflects exhausted guest quota
+        var guestGreeting = await service.GetGreetingAsync("vi", clientIdentifier: "ip:10.10.0.1");
+        Assert.Equal(9, guestGreeting.Limits.GuestDailyLimit);
+        Assert.Equal(50, guestGreeting.Limits.AuthenticatedDailyLimit);
+        Assert.Equal(0, guestGreeting.Quota!.RemainingToday);
+        Assert.True(guestGreeting.Quota.LoginRequired);
+
+        // After logging in, authenticated user immediately gets full 50/day quota
+        var authResp = await service.ChatAsync(new AiSupportChatRequest { Message = "Hỏi sau khi đăng nhập" }, "user:100");
+        Assert.False(authResp.LoginRequired);
+        Assert.True(authResp.Quota!.IsAuthenticated);
+        Assert.Equal(50, authResp.Quota.DailyLimit);
+        Assert.Equal(1, authResp.Quota.UsedToday);
+        Assert.Equal(49, authResp.Quota.RemainingToday);
+        Assert.Equal(10, geminiCalls);
+    }
+
+    [Fact]
+    public async Task Chat_AuthenticatedDailyLimit_BlocksAfterConfiguredLimit_WithDailyLimitExceeded()
+    {
+        var geminiCalls = 0;
+        var geminiMock = new Mock<IGeminiClient>();
+        geminiMock.SetupGet(g => g.IsConfigured).Returns(true);
+        geminiMock.Setup(g => g.GenerateTextAsync(It.IsAny<GeminiGenerateRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                geminiCalls++;
+                return new GeminiGenerateResult($"OK {geminiCalls}", "STOP");
+            });
+
+        var knowledgeMock = new Mock<IAiSupportKnowledgeProvider>();
+        knowledgeMock.Setup(k => k.BuildSnapshotAsync(It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiSupportKnowledgeSnapshot("ctx", [AiSupportConstants.GroundingSources.OfficialSwpWorkflows], 1, true));
+
+        var service = new CustomerAiSupportService(
+            geminiMock.Object,
+            knowledgeMock.Object,
+            Mock.Of<ICustomerCatalogService>(),
+            new MemoryCache(new MemoryCacheOptions()),
+            Options.Create(new AiSupportSettings
+            {
+                MaxRequestsPerMinute = 20,
+                MaxRequestsPerHour = 100,
+                GuestDailyLimit = 9,
+                AuthenticatedDailyLimit = 3
+            }),
+            Options.Create(new GeminiSettings { ApiKey = "AIzaTestKey1234567890" }),
+            NullLogger<CustomerAiSupportService>.Instance);
+
+        for (var i = 1; i <= 3; i++)
+        {
+            var resp = await service.ChatAsync(new AiSupportChatRequest { Message = $"Auth Q{i}" }, "user:77");
+            Assert.Equal(3 - i, resp.Quota!.RemainingToday);
+        }
+
+        var ex = await Assert.ThrowsAsync<AppTooManyRequestsException>(() =>
+            service.ChatAsync(new AiSupportChatRequest { Message = "Auth Q4" }, "user:77"));
+
+        Assert.Equal("AiSupport.DailyLimitExceeded", ex.Error.Code);
+        Assert.Contains("3", ex.Error.Description);
+        Assert.Equal(3, geminiCalls);
+    }
+
+    [Fact]
+    public async Task Chat_WhenGeminiFails_RefundsDailyQuotaSlot()
+    {
+        var geminiMock = new Mock<IGeminiClient>();
+        geminiMock.SetupGet(g => g.IsConfigured).Returns(true);
+        geminiMock.Setup(g => g.GenerateTextAsync(It.IsAny<GeminiGenerateRequest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(AppException.FromError(AiSupportErrors.ProviderUnavailable));
+
+        var knowledgeMock = new Mock<IAiSupportKnowledgeProvider>();
+        knowledgeMock.Setup(k => k.BuildSnapshotAsync(It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiSupportKnowledgeSnapshot("ctx", [AiSupportConstants.GroundingSources.OfficialSwpWorkflows], 1, true));
+
+        var catalogMock = new Mock<ICustomerCatalogService>();
+        catalogMock.Setup(c => c.GetFacilitiesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        var service = new CustomerAiSupportService(
+            geminiMock.Object,
+            knowledgeMock.Object,
+            catalogMock.Object,
+            new MemoryCache(new MemoryCacheOptions()),
+            Options.Create(new AiSupportSettings { GuestDailyLimit = 9 }),
+            Options.Create(new GeminiSettings { ApiKey = "AIzaTestKey1234567890" }),
+            NullLogger<CustomerAiSupportService>.Instance);
+
+        await Assert.ThrowsAsync<AppServiceUnavailableException>(() =>
+            service.ChatAsync(new AiSupportChatRequest { Message = "Hỏi khi provider lỗi" }, "ip:10.10.0.2"));
+
+        var greeting = await service.GetGreetingAsync("vi", clientIdentifier: "ip:10.10.0.2");
+        Assert.Equal(0, greeting.Quota!.UsedToday);
+        Assert.Equal(9, greeting.Quota.RemainingToday);
+    }
+
     private sealed class StubHttpMessageHandler(
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {

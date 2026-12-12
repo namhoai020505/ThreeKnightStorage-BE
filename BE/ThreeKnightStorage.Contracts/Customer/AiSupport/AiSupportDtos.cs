@@ -24,12 +24,22 @@ public sealed class AiSupportHistoryItemDto
     public string Content { get; set; } = string.Empty;
 }
 
+public sealed record AiSupportQuotaDto(
+    int DailyLimit,
+    int UsedToday,
+    int RemainingToday,
+    bool IsAuthenticated,
+    bool LoginRequired,
+    DateTimeOffset ResetsAt);
+
 public sealed record AiSupportLimitsDto(
     int MaxMessageLength,
     int MaxHistoryTurns,
     int MaxHistoryMessageLength,
     int MaxRequestsPerMinute,
-    int MaxRequestsPerHour);
+    int MaxRequestsPerHour,
+    int GuestDailyLimit = AiSupportConstants.DefaultGuestDailyLimit,
+    int AuthenticatedDailyLimit = AiSupportConstants.DefaultAuthenticatedDailyLimit);
 
 public sealed record AiSupportSupportChannelDto(
     string SupportTicketEndpoint,
@@ -45,7 +55,8 @@ public sealed record AiSupportGreetingDto(
     IReadOnlyList<string> SuggestedPrompts,
     AiSupportLimitsDto Limits,
     AiSupportSupportChannelDto SupportChannel,
-    bool IsAvailable);
+    bool IsAvailable,
+    AiSupportQuotaDto? Quota = null);
 
 public sealed record AiSupportChatResponseDto(
     string Reply,
@@ -54,4 +65,6 @@ public sealed record AiSupportChatResponseDto(
     string? SuggestedAction,
     bool SensitiveInputDetected,
     IReadOnlyList<string> GroundingSources,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    bool LoginRequired = false,
+    AiSupportQuotaDto? Quota = null);

@@ -1033,7 +1033,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
             .Where(a => a.FacilityId == facilityId &&
 
-                        (a.Status == RentalAgreementStatusConstants.Active || a.Status == RentalAgreementStatusConstants.ExpiringSoon || a.Status == RentalAgreementStatusConstants.Overdue || a.Status == RentalAgreementStatusConstants.CheckoutPending || a.Status == "defaulted") &&
+                        (a.Status == RentalAgreementStatusConstants.Active || a.Status == RentalAgreementStatusConstants.ExpiringSoon || a.Status == RentalAgreementStatusConstants.Overdue || a.Status == RentalAgreementStatusConstants.CheckoutPending || a.Status == RentalAgreementStatusConstants.Defaulted) &&
 
                         !existingAgreementIds.Contains(a.Id))
 
@@ -1073,7 +1073,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 var policy = await _dbContext.PolicyVersions
                     .AsNoTracking()
-                    .Where(p => p.PolicyType == "overdue")
+                    .Where(p => p.PolicyType == OperationsConstants.PolicyTypeOverdue)
                     .OrderByDescending(p => p.ValidFrom)
                     .FirstOrDefaultAsync(cancellationToken);
                 int policyGraceDays = 0;

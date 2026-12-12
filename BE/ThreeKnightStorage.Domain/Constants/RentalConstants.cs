@@ -7,6 +7,7 @@ public static class RentalAgreementStatusConstants
     public const string Active = "active";
     public const string ExpiringSoon = "expiring_soon";
     public const string Overdue = "overdue";
+    public const string Defaulted = "defaulted";
     public const string MoveOutScheduled = "move_out_scheduled";
     public const string CheckoutPending = "checkout_pending";
     public const string Terminated = "terminated";
@@ -96,10 +97,19 @@ public static class AuthorizedMemberStatusConstants
 public static class InspectionStatusConstants
 {
     public const string Draft = "draft";
+    public const string Assigned = "assigned";
+    public const string Pending = "pending";
     public const string Completed = "completed";
+    public const string Inspected = "inspected";
     public const string Failed = "failed";
 
     public const string Passed = "completed";
+}
+
+public static class QrTokenPurposeConstants
+{
+    public const string CheckIn = "checkin";
+    public const string MoveOut = "move_out";
 }
 
 public static class InspectionTypeConstants
@@ -264,6 +274,23 @@ public static class RentalPolicyConstants
     public const int DefaultDowngradeVoucherValidityDays = 90;
     public const int DefaultRenewalHoldMinutes = 15;
     public const int DefaultCheckoutExpirySeconds = 900;
+    public const int DefaultCheckInQrTtlDays = 90;
+    public const int DefaultMoveOutQrTtlDays = 14;
+    public const int DefaultQrTokenTtlDays = 30;
+    public const int DefaultTransferInTransitAlertDays = 2;
+    public const int DefaultRenewalInvoiceDueDays = 3;
+    public const int DefaultDamageInvoiceDueDays = 7;
+    public const int DefaultInspectionTaskSlaHours = 24;
+    public const int DefaultUpcomingExpiringDays = 14;
+    public const int DefaultEscalationLookbackHours = 24;
+    public const int DefaultRecurringInvoiceLeadDays = 7;
+    public const int DefaultRecurringInvoiceEndDateCutoffDays = 15;
+    public const int DefaultExpiringSoonThresholdDays = 7;
+    public const int DefaultOverdueToDefaultedDays = 30;
+    public const int DefaultLifecycleWorkerIntervalSeconds = 60;
+    public const int DefaultMinLifecycleWorkerIntervalSeconds = 15;
+    public const int DefaultMinReservationWorkerIntervalSeconds = 10;
+    public const int DefaultMaxReservationHoldDurationMinutes = 60;
 }
 
 public static class RentalClaimTypes

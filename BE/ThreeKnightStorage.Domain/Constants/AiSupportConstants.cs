@@ -35,7 +35,13 @@ public static class AiSupportConstants
     public const int DefaultMaxRequestsPerMinute = 10;
     public const int DefaultMaxRequestsPerHour = 60;
     public const int DefaultRateLimitWindowMinutes = 60;
+    public const int DefaultGuestDailyLimit = 9;
+    public const int DefaultAuthenticatedDailyLimit = 50;
+    public const string DefaultDailyQuotaTimezone = TimezoneConstants.DefaultVietnam;
+    public const int PerMinuteWindowMinutes = 1;
     public const int MaxFacilitiesInContext = 20;
+    public const int MaxErrorMessageLogLength = 200;
+    public static readonly int[] RetryableFallbackStatusCodes = [404, 429, 503, 504];
 
     public const string OutOfScopeMarker = "[OUT_OF_SCOPE]";
     public const string SuggestTicketMarker = "[SUGGEST_TICKET]";
@@ -63,6 +69,14 @@ public static class AiSupportConstants
         public const string OpenUrgentCheckInTicket = "open_urgent_check_in_ticket";
         public const string OpenCompensationClaim = "open_compensation_claim";
         public const string BrowseFacilities = "browse_facilities";
+        public const string SignIn = "sign_in";
+    }
+
+    public static class ClientIdentifierPrefixes
+    {
+        public const string User = "user:";
+        public const string Ip = "ip:";
+        public const string AnonymousFallback = "ip:unknown";
     }
 
     public static class GroundingSources
@@ -79,6 +93,7 @@ public static class AiSupportConstants
     {
         public const string MinuteLimit = "AI_SUPPORT_MIN";
         public const string HourLimit = "AI_SUPPORT_HOUR";
+        public const string DailyQuota = "AI_SUPPORT_DAY";
     }
 
     public static readonly string[] PlaceholderKeyPrefixes =

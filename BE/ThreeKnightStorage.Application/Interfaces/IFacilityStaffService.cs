@@ -1,6 +1,7 @@
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Rentals;
 using ThreeKnightStorage.Contracts.Staff;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Application.Interfaces;
 
@@ -15,8 +16,8 @@ public interface IFacilityStaffService
         string? result = null,
         DateTimeOffset? from = null,
         DateTimeOffset? to = null,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default);
 
     Task<StaffAccessEventDto> RecordAccessEventAsync(

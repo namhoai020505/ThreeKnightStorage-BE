@@ -1333,12 +1333,12 @@ public partial class CustomerRentalService : ICustomerRentalService
             }
 
             var moveOutQrToken = _qrTokenService?.IssueToken(
-                "move_out",
+                QrTokenPurposeConstants.MoveOut,
                 agreement.ReservationId > 0 ? agreement.ReservationId : null,
                 agreement.Id,
                 customerId,
                 agreement.FacilityId,
-                TimeSpan.FromDays(14));
+                TimeSpan.FromDays(Math.Max(1, _rentalSettings.MoveOutQrTtlDays)));
 
             await NotifyMoveOutRequestedAsync(agreement, moveOut, cancellationToken);
 
@@ -1602,7 +1602,8 @@ public partial class CustomerRentalService : ICustomerRentalService
             var effectiveDeposit = targetDeposit ?? targetMonthlyRate.Value;
             var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveMoveOut.DayNumber);
 
-            diffRent = decimal.Round(Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / 30m, 0, MidpointRounding.AwayFromZero);
+            var daysPerMonth = _rentalSettings.DaysPerBillingMonth > 0m ? _rentalSettings.DaysPerBillingMonth : BillingConstants.DaysPerBillingMonth;
+            diffRent = decimal.Round(Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / daysPerMonth, 0, MidpointRounding.AwayFromZero);
             diffDeposit = Math.Max(0, effectiveDeposit - agreement.DepositBalance);
             transferType = ClassifyTransferType(targetMonthlyRate.Value, agreement.MonthlyRateSnapshot);
             isDowngrade = string.Equals(transferType, TransferTypeConstants.Downgrade, StringComparison.Ordinal);
@@ -2157,11 +2158,13 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
-        if (request.MoveOutDate != transfer.MoveOutDate && now > new DateTimeOffset(transfer.MoveOutDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
+        var moveOutLocalMidnight = transfer.MoveOutDate.ToDateTime(TimeOnly.MinValue);
+        if (request.MoveOutDate != transfer.MoveOutDate && now > new DateTimeOffset(moveOutLocalMidnight, tz.GetUtcOffset(moveOutLocalMidnight)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
 
             throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassedFor(transferLimits.TransferRescheduleCutoffHours));
 
-        if (request.MoveInDate != transfer.MoveInDate && now > new DateTimeOffset(transfer.MoveInDate.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
+        var moveInLocalMidnight = transfer.MoveInDate.ToDateTime(TimeOnly.MinValue);
+        if (request.MoveInDate != transfer.MoveInDate && now > new DateTimeOffset(moveInLocalMidnight, tz.GetUtcOffset(moveInLocalMidnight)).AddHours(-transferLimits.TransferRescheduleCutoffHours))
 
             throw AppException.FromError(RentalErrors.TransferRescheduleDeadlinePassedFor(transferLimits.TransferRescheduleCutoffHours));
 
@@ -3043,7 +3046,7 @@ public partial class CustomerRentalService : ICustomerRentalService
 
             var managerUsers = await _dbContext.StaffFacilityAssignments
 
-                .Where(sfa => sfa.FacilityId == facilityId && (sfa.AssignmentRole == "manager" || sfa.AssignmentRole == "facility_manager") && (sfa.EndsAt == null || sfa.EndsAt > now))
+                .Where(sfa => sfa.FacilityId == facilityId && (sfa.AssignmentRole == RoleConstants.LegacyManagerAssignmentAlias || sfa.AssignmentRole == RoleConstants.FacilityManager) && (sfa.EndsAt == null || sfa.EndsAt > now))
 
                 .Select(sfa => sfa.Employee.UserId)
 

@@ -1,12 +1,13 @@
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Facilities;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Application.Interfaces;
 
 public interface ICustomerCatalogService
 {
     Task<IReadOnlyList<FacilitySummaryDto>> GetFacilitiesAsync(CancellationToken cancellationToken = default);
-    Task<PagedResult<FacilitySummaryDto>> GetFacilitiesPagedAsync(string? city = null, string? search = null, int page = 1, int pageSize = 20, CancellationToken cancellationToken = default);
+    Task<PagedResult<FacilitySummaryDto>> GetFacilitiesPagedAsync(string? city = null, string? search = null, int page = PaginationConstants.DefaultPageNumber, int pageSize = PaginationConstants.DefaultPageSize, CancellationToken cancellationToken = default);
     Task<FacilityDetailDto?> GetFacilityAsync(long id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<UnitTypeDto>> GetUnitTypesAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AvailableUnitDto>> GetAvailableUnitsAsync(long? facilityId, long? unitTypeId, long? facilityAreaId, CancellationToken cancellationToken = default);

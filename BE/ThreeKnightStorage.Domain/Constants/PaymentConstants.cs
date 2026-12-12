@@ -22,6 +22,7 @@ public static class PaymentConstants
     public const string StatusSucceeded = "succeeded";
     public const string StatusFailed = "failed";
     public const string StatusCancelled = "cancelled";
+    public const string StatusExpired = "expired";
     public const string StatusPartiallyRefunded = "partially_refunded";
     public const string StatusRefunded = "refunded";
 }
@@ -40,6 +41,9 @@ public static class PayOsConstants
 {
     public const string DefaultBaseUrl = "https://api-merchant.payos.vn";
     public const string DefaultInvoicePrefix = "DH";
+    public const string DefaultQrImageBaseUrl = "https://img.vietqr.io/image";
+    public const string DefaultQrImageTemplate = "vietqr_pro";
+    public const int MaxDescriptionLength = 25;
     public const string SuccessCode = "00";
     public const string StatusPending = "PENDING";
     public const string StatusPaid = "PAID";

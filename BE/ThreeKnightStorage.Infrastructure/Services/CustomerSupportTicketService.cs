@@ -550,8 +550,8 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
         if (hasRecentInCooldown)
             throw AppException.FromError(TicketErrors.UrgentCheckInCooldownActiveFor(cooldownMinutes));
 
-        // Anti-spam 3: Enforce rolling 24-hour cap per customer.
-        var dailyCutoff = now.AddHours(-24);
+        // Anti-spam 3: Enforce rolling lookback cap per customer.
+        var dailyCutoff = now.AddHours(-Math.Max(1, _rentalSettings.CheckInEscalationLookbackHours));
         var sentLast24Hours = await _dbContext.SupportTickets
             .AsNoTracking()
             .CountAsync(t => t.CustomerId == customerId

@@ -25,6 +25,8 @@ public partial class FacilityStaffService : IFacilityStaffService
     private readonly INotificationService? _notificationService;
     private readonly NotificationSettings _notificationSettings;
     private readonly ShiftSwapSettings _shiftSwapSettings;
+    private readonly RentalSettings _rentalSettings;
+    private readonly BrandingSettings _brandingSettings;
 
     public FacilityStaffService(
         ThreeKnightStorageDbContext dbContext,
@@ -34,7 +36,9 @@ public partial class FacilityStaffService : IFacilityStaffService
         IEmailService? emailService = null,
         INotificationService? notificationService = null,
         IOptions<NotificationSettings>? notificationOptions = null,
-        IOptions<ShiftSwapSettings>? shiftSwapOptions = null)
+        IOptions<ShiftSwapSettings>? shiftSwapOptions = null,
+        IOptions<RentalSettings>? rentalOptions = null,
+        IOptions<BrandingSettings>? brandingOptions = null)
     {
         _dbContext = dbContext;
         _paymentSettings = paymentOptions?.Value ?? new PaymentSettings();
@@ -44,6 +48,8 @@ public partial class FacilityStaffService : IFacilityStaffService
         _notificationService = notificationService;
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
         _shiftSwapSettings = shiftSwapOptions?.Value ?? new ShiftSwapSettings();
+        _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
+        _brandingSettings = brandingOptions?.Value ?? new BrandingSettings();
     }
 
     private async Task DispatchStaffUserNotificationOrFallbackAsync(

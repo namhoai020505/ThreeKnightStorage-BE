@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using ThreeKnightStorage.Application.Settings;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
 
@@ -14,34 +16,63 @@ public static class PinProtectionHelper
     private const string EncryptedPrefix = "ENC:";
     private static readonly object SyncLock = new();
     private static byte[]? _key;
+    private static List<byte[]> _configuredLegacyKeys = [];
 
-    // Primary fallback key for non-production environments
-    private static readonly byte[] FallbackKeyPrimary = SHA256.HashData(
+    // Non-production fallback keys used strictly outside Production (local development & unit tests)
+    private static readonly byte[] DevFallbackKeyPrimary = SHA256.HashData(
         Encoding.UTF8.GetBytes("ThreeKnightStorage.KeypadPin.ProtectionSecretKey.v1.2026!"));
 
-    // Secondary dev fallback key
-    private static readonly byte[] FallbackKeySecondary = SHA256.HashData(
+    private static readonly byte[] DevFallbackKeySecondary = SHA256.HashData(
         Encoding.UTF8.GetBytes("ThreeKnightStorage.DevKeypadPin.ProtectionKey.2026!"));
 
-    // Legacy read-only decryption keys preserved for backward compatibility with pre-rebrand ENC: ciphertexts
-    private static readonly byte[] LegacyFallbackKeyPrimary = SHA256.HashData(
+    private static readonly byte[] DevLegacyKeyPrimary = SHA256.HashData(
         Encoding.UTF8.GetBytes("SelfStorageSystem.KeypadPin.ProtectionSecretKey.v1.2026!"));
 
-    private static readonly byte[] LegacyFallbackKeySecondary = SHA256.HashData(
+    private static readonly byte[] DevLegacyKeySecondary = SHA256.HashData(
         Encoding.UTF8.GetBytes("SelfStorageSystem.DevKeypadPin.ProtectionKey.2026!"));
+
+    /// <summary>
+    /// Configures the active encryption key and optional rotated legacy read-only decryption keys from SecuritySettings.
+    /// </summary>
+    public static void Configure(SecuritySettings? settings)
+    {
+        if (settings is null) return;
+
+        Initialize(settings.PinProtectionKey);
+
+        if (settings.LegacyPinProtectionKeys is { Length: > 0 })
+        {
+            var parsed = settings.LegacyPinProtectionKeys
+                .Where(k => !string.IsNullOrWhiteSpace(k) && k != SecurityConstants.PlaceholderSecretValue)
+                .Select(k => SHA256.HashData(Encoding.UTF8.GetBytes(k.Trim())))
+                .ToList();
+
+            lock (SyncLock)
+            {
+                _configuredLegacyKeys = parsed;
+            }
+        }
+    }
 
     /// <summary>
     /// Explicitly initializes the encryption key from configuration or environment.
     /// </summary>
     public static void Initialize(string? configuredKey)
     {
-        if (!string.IsNullOrWhiteSpace(configuredKey) && configuredKey != "__SET_VIA_ENVIRONMENT_OR_SECRETS__")
+        if (!string.IsNullOrWhiteSpace(configuredKey) && configuredKey != SecurityConstants.PlaceholderSecretValue)
         {
             lock (SyncLock)
             {
                 _key = SHA256.HashData(Encoding.UTF8.GetBytes(configuredKey.Trim()));
             }
         }
+    }
+
+    private static bool IsProductionEnvironment()
+    {
+        var env = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+                  ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+        return string.Equals(env, "Production", StringComparison.OrdinalIgnoreCase);
     }
 
     private static byte[] GetKey()
@@ -52,25 +83,22 @@ public static class PinProtectionHelper
         {
             if (_key != null) return _key;
 
-            var envKey = Environment.GetEnvironmentVariable("PIN_PROTECTION_KEY");
-            if (!string.IsNullOrWhiteSpace(envKey) && envKey != "__SET_VIA_ENVIRONMENT_OR_SECRETS__")
+            var envKey = Environment.GetEnvironmentVariable(SecurityConstants.PinProtectionKeyEnvVar);
+            if (!string.IsNullOrWhiteSpace(envKey) && envKey != SecurityConstants.PlaceholderSecretValue)
             {
                 _key = SHA256.HashData(Encoding.UTF8.GetBytes(envKey.Trim()));
                 return _key;
             }
 
-            var env = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
-                      ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
-
-            if (string.Equals(env, "Production", StringComparison.OrdinalIgnoreCase))
+            if (IsProductionEnvironment())
             {
                 throw new InvalidOperationException(
                     "PIN protection encryption key is missing or not configured for Production environment. " +
-                    "Set the PIN_PROTECTION_KEY environment variable or configure SecuritySettings:PinProtectionKey.");
+                    $"Set the {SecurityConstants.PinProtectionKeyEnvVar} environment variable or configure {SecuritySettings.SectionName}:PinProtectionKey.");
             }
 
             // Safe development / unit test fallback key for non-production environments
-            _key = FallbackKeyPrimary;
+            _key = DevFallbackKeyPrimary;
             return _key;
         }
     }
@@ -138,15 +166,22 @@ public static class PinProtectionHelper
             var cipherBytes = new byte[cipherLength];
             Buffer.BlockCopy(payload, 16, cipherBytes, 0, cipherLength);
 
-            // Candidate keys: active key first, followed by known fallback & legacy read-only keys
-            var candidateKeys = new List<byte[]>
+            // Candidate keys: active key first, followed by configured rotated keys; dev fallbacks only outside Production
+            var candidateKeys = new List<byte[]> { GetKey() };
+            lock (SyncLock)
             {
-                GetKey(),
-                FallbackKeyPrimary,
-                FallbackKeySecondary,
-                LegacyFallbackKeyPrimary,
-                LegacyFallbackKeySecondary
-            };
+                if (_configuredLegacyKeys.Count > 0)
+                {
+                    candidateKeys.AddRange(_configuredLegacyKeys);
+                }
+            }
+            if (!IsProductionEnvironment())
+            {
+                candidateKeys.Add(DevFallbackKeyPrimary);
+                candidateKeys.Add(DevFallbackKeySecondary);
+                candidateKeys.Add(DevLegacyKeyPrimary);
+                candidateKeys.Add(DevLegacyKeySecondary);
+            }
 
             foreach (var candidateKey in candidateKeys)
             {

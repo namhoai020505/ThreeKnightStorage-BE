@@ -29,6 +29,13 @@ public static class AiSupportErrors
             "AiSupport.RateLimitExceeded",
             $"Bạn vừa gửi khá nhiều câu hỏi trong thời gian ngắn. Cho Kỵ sĩ hỗ trợ nghỉ lấy hơi một chút rồi thử lại sau {Math.Max(1, retryAfterSeconds)} giây nhé!");
 
+    public static Error DailyLimitExceeded(int dailyLimit, string language = "vi") =>
+        Error.TooManyRequests(
+            "AiSupport.DailyLimitExceeded",
+            string.Equals(language, "en", StringComparison.OrdinalIgnoreCase)
+                ? $"You've reached today's limit of {dailyLimit} questions with Support Knight. Your daily quota resets at midnight (00:00), or you can submit a Support Ticket for direct staff help."
+                : $"Bạn đã dùng hết {dailyLimit} lượt hỏi Kỵ sĩ hỗ trợ trong hôm nay rồi nha! Lượt hỏi sẽ được làm mới vào 00:00 ngày mai, hoặc bạn có thể gửi Support Ticket để nhân viên hỗ trợ trực tiếp nhé.");
+
     public static readonly Error EmptyMessage =
         Error.Validation(
             "AiSupport.EmptyMessage",

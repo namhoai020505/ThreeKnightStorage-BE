@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Facilities;
+using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
 
@@ -20,8 +21,8 @@ public sealed class FacilitiesV1Controller(
     public async Task<IActionResult> GetFacilities(
         [FromQuery] string? city,
         [FromQuery] string? search,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int page = PaginationConstants.DefaultPageNumber,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken ct = default)
     {
         var result = await catalog.GetFacilitiesPagedAsync(city, search, page, pageSize, ct);

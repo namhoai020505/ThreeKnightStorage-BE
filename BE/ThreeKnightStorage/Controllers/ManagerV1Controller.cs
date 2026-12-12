@@ -4,12 +4,13 @@ using Microsoft.AspNetCore.Mvc;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Manager;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
 [Route("api/v1/manager")]
-[Authorize(Roles = "Manager")]
+[Authorize(Roles = RoleConstants.FacilityManagerOnly)]
 public sealed class ManagerV1Controller(IFacilityManagerService managerService) : ControllerBase
 {
     [HttpPost("agreements/{agreementId:long}/reassign-unit")]

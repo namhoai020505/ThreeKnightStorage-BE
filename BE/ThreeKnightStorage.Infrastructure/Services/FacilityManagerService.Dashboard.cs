@@ -94,8 +94,10 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-        // Daily schedule
-        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+        // Daily schedule (resolved via facility/default timezone instead of hardcoded UTC+7)
+        var tz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone(facility.Timezone ?? _rentalSettings.DefaultTimezone);
+        var localNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz);
+        var today = DateOnly.FromDateTime(localNow.DateTime);
         var todayCheckIns = await _dbContext.Reservations
             .CountAsync(r => r.FacilityId == facilityId && 
                              r.StartDate == today &&
@@ -108,7 +110,8 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-        var todayStart = new DateTimeOffset(today.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        var todayLocalStart = today.ToDateTime(TimeOnly.MinValue);
+        var todayStart = new DateTimeOffset(todayLocalStart, tz.GetUtcOffset(todayLocalStart));
         var todayEnd = todayStart.AddDays(1);
 
 

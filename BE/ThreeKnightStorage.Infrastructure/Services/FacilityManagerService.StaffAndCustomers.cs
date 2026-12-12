@@ -21,7 +21,6 @@ public partial class FacilityManagerService : IFacilityManagerService
     private static readonly HashSet<string> ValidStaffAssignmentRoles = new(StringComparer.OrdinalIgnoreCase)
     {
         RoleConstants.FacilityStaff,
-        "facility_staff",
         "maintenance_staff",
         "cleaning_staff",
         "security_staff",
@@ -72,7 +71,6 @@ public partial class FacilityManagerService : IFacilityManagerService
             .Include(sfa => sfa.Facility)
             .Where(sfa => sfa.FacilityId == targetFacilityId
                 && sfa.AssignmentRole != RoleConstants.FacilityManager
-                && sfa.AssignmentRole != "facility_manager"
                 && sfa.Employee.UserId != currentUserId
                 && !_dbContext.UserRoles.Any(ur => ur.UserId == sfa.Employee.UserId && (ur.Role.Code == RoleConstants.FacilityManager || ur.Role.Code == RoleConstants.SystemAdministrator))
                 && !_dbContext.StaffFacilityAssignments.Any(newer => newer.EmployeeId == sfa.EmployeeId
@@ -127,7 +125,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 EmploymentStatus = sfa.Employee.EmploymentStatus,
 
-                UserStatus = (sfa.Employee.User.Status == "active" && (sfa.EndsAt == null || sfa.EndsAt > now)) ? "active" : "inactive",
+                UserStatus = (sfa.Employee.User.Status == UserStatusConstants.Active && (sfa.EndsAt == null || sfa.EndsAt > now)) ? UserStatusConstants.Active : UserStatusConstants.Inactive,
 
                 FacilityId = sfa.FacilityId,
 
@@ -687,7 +685,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 TotalAgreements = cp.RentalAgreements.Count(a => a.FacilityId == targetFacilityId),
 
-                ActiveAgreements = cp.RentalAgreements.Count(a => a.FacilityId == targetFacilityId && (a.Status == "active" || a.Status == "expiring_soon")),
+                ActiveAgreements = cp.RentalAgreements.Count(a => a.FacilityId == targetFacilityId && (a.Status == RentalAgreementStatusConstants.Active || a.Status == RentalAgreementStatusConstants.ExpiringSoon)),
 
                 TotalReservations = cp.Reservations.Count(r => r.FacilityId == targetFacilityId),
 

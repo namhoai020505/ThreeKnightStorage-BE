@@ -2,7 +2,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ThreeKnightStorage.Application.Interfaces;
+using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Infrastructure.Persistence;
 using ThreeKnightStorage.Infrastructure.Services;
 
@@ -14,30 +16,32 @@ namespace ThreeKnightStorage.Infrastructure.BackgroundJobs;
 public sealed class StorageLifecycleBackgroundService : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IConfiguration _configuration;
+    private readonly StorageLifecycleWorkerSettings _workerSettings;
     private readonly ILogger<StorageLifecycleBackgroundService> _logger;
 
     public StorageLifecycleBackgroundService(
         IServiceScopeFactory scopeFactory,
         IConfiguration configuration,
-        ILogger<StorageLifecycleBackgroundService> logger)
+        ILogger<StorageLifecycleBackgroundService> logger,
+        IOptions<StorageLifecycleWorkerSettings>? workerOptions = null)
     {
         _scopeFactory = scopeFactory;
-        _configuration = configuration;
+        _workerSettings = workerOptions?.Value
+            ?? configuration.GetSection(StorageLifecycleWorkerSettings.SectionName).Get<StorageLifecycleWorkerSettings>()
+            ?? new StorageLifecycleWorkerSettings();
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var enabled = _configuration.GetValue<bool>("StorageLifecycleWorker:Enabled", true);
-        if (!enabled)
+        if (!_workerSettings.Enabled)
         {
             _logger.LogInformation("StorageLifecycleBackgroundService is disabled via configuration.");
             return;
         }
 
-        var intervalSeconds = _configuration.GetValue<int>("StorageLifecycleWorker:IntervalSeconds", 60);
-        var interval = TimeSpan.FromSeconds(Math.Max(15, intervalSeconds));
+        var minInterval = Math.Max(1, _workerSettings.MinIntervalSeconds);
+        var interval = TimeSpan.FromSeconds(Math.Max(minInterval, _workerSettings.IntervalSeconds));
 
         _logger.LogInformation("StorageLifecycleBackgroundService started (Interval: {IntervalSeconds}s).", interval.TotalSeconds);
 

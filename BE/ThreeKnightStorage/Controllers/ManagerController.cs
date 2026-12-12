@@ -504,8 +504,7 @@ public class ManagerController : ControllerBase
     private bool TryGetCurrentUser(out long userId, out bool isGlobalOperations)
     {
         isGlobalOperations = User.IsInRole(RoleConstants.BusinessOperationsManager) ||
-                             User.IsInRole("BusinessOperationsManager") ||
-                             User.IsInRole("business_operations_manager");
+                             User.IsInRole(RoleConstants.BusinessOperationsManagerClaimAlias);
         userId = 0;
         var claim = User.FindFirstValue(ClaimTypes.NameIdentifier);
         return !string.IsNullOrEmpty(claim) && long.TryParse(claim, out userId);
@@ -524,7 +523,7 @@ public class ManagerController : ControllerBase
         [FromQuery] long? facilityId,
         [FromQuery] string? search,
         [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
@@ -593,7 +592,7 @@ public class ManagerController : ControllerBase
         [FromQuery] long? facilityId,
         [FromQuery] string? search,
         [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
@@ -617,7 +616,7 @@ public class ManagerController : ControllerBase
         [FromQuery] string? status,
         [FromQuery] string? category,
         [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))
@@ -759,7 +758,7 @@ public class ManagerController : ControllerBase
         [FromQuery] long? facilityId,
         [FromQuery] string? status,
         [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetCurrentUser(out var userId, out var isSystemAdmin))

@@ -10,6 +10,7 @@ using ThreeKnightStorage.Contracts.Customer.AiSupport;
 using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Infrastructure.Common;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
 
@@ -66,6 +67,7 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
     private const string InternalPromptLeakSentinel = "SWP_AI_SYSTEM_GUARDRAIL_INTERNAL";
 
     private sealed record RateWindow(int Count, DateTimeOffset ExpiresAt);
+    private sealed record DailyQuotaReservation(bool Allowed, string DailyCacheKey, AiSupportQuotaDto Quota);
 
     private readonly IGeminiClient _geminiClient;
     private readonly IAiSupportKnowledgeProvider _knowledgeProvider;
@@ -95,7 +97,8 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
 
     public async Task<AiSupportGreetingDto> GetGreetingAsync(
         string? language = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? clientIdentifier = null)
     {
         var normalizedLang = NormalizeLanguage(language);
         var isEn = normalizedLang == AiSupportConstants.Languages.English;
@@ -139,6 +142,8 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
             ? "For incidents, account/payment checks, or requests requiring staff action, please sign in and submit a Support Ticket via the official ticket page."
             : "Khi gặp sự cố thực tế, cần kiểm tra giao dịch hoặc cần nhân viên xử lý, vui lòng đăng nhập và gửi Support Ticket tại kênh hỗ trợ chính thức.";
 
+        var quota = GetQuotaSnapshot(clientIdentifier);
+
         return new AiSupportGreetingDto(
             AssistantName: _aiSettings.GetEffectiveAssistantName(normalizedLang),
             Greeting: greeting,
@@ -149,14 +154,17 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
                 MaxHistoryTurns: _aiSettings.GetEffectiveMaxHistoryTurns(),
                 MaxHistoryMessageLength: _aiSettings.GetEffectiveMaxHistoryMessageLength(),
                 MaxRequestsPerMinute: _aiSettings.GetEffectiveMaxRequestsPerMinute(),
-                MaxRequestsPerHour: _aiSettings.GetEffectiveMaxRequestsPerHour()),
+                MaxRequestsPerHour: _aiSettings.GetEffectiveMaxRequestsPerHour(),
+                GuestDailyLimit: _aiSettings.GetEffectiveGuestDailyLimit(),
+                AuthenticatedDailyLimit: _aiSettings.GetEffectiveAuthenticatedDailyLimit()),
             SupportChannel: new AiSupportSupportChannelDto(
                 SupportTicketEndpoint: $"/{TicketConstants.CustomerSupportTicketsRoute}",
                 UrgentCheckInEndpoint: $"/{TicketConstants.CustomerSupportTicketsRoute}/urgent-check-in",
                 CompensationClaimEndpoint: "/api/customer/compensation-claims",
                 TicketCategories: TicketCategoryConstants.All,
                 GuidanceNote: supportNote),
-            IsAvailable: _aiSettings.Enabled && _geminiClient.IsConfigured);
+            IsAvailable: _aiSettings.Enabled && _geminiClient.IsConfigured,
+            Quota: quota);
     }
 
     public async Task<AiSupportChatResponseDto> ChatAsync(
@@ -184,31 +192,69 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
                 SuggestedAction: null,
                 SensitiveInputDetected: true,
                 GroundingSources: Array.Empty<string>(),
-                GeneratedAt: DateTimeOffset.UtcNow);
+                GeneratedAt: DateTimeOffset.UtcNow,
+                LoginRequired: false,
+                Quota: GetQuotaSnapshot(clientIdentifier));
+        }
+
+        var dailyReservation = TryReserveDailyQuota(clientIdentifier, normalizedLang);
+        if (!dailyReservation.Allowed)
+        {
+            // Guest exceeded free daily allowance (e.g., 10th question after 9 free questions):
+            // return a friendly assistant reply suggesting sign-in without spending Gemini tokens.
+            _logger.LogInformation(
+                "Guest AI support daily limit reached; prompting sign-in (Limit={DailyLimit}, Used={UsedToday}).",
+                dailyReservation.Quota.DailyLimit,
+                dailyReservation.Quota.UsedToday);
+
+            return new AiSupportChatResponseDto(
+                Reply: BuildGuestLoginPromptReply(
+                    normalizedLang,
+                    dailyReservation.Quota.DailyLimit,
+                    _aiSettings.GetEffectiveAuthenticatedDailyLimit()),
+                OutOfScope: false,
+                SuggestSupportTicket: false,
+                SuggestedAction: AiSupportConstants.SuggestedActions.SignIn,
+                SensitiveInputDetected: false,
+                GroundingSources: Array.Empty<string>(),
+                GeneratedAt: DateTimeOffset.UtcNow,
+                LoginRequired: true,
+                Quota: dailyReservation.Quota);
         }
 
         if (!_geminiClient.IsConfigured)
         {
+            RefundDailyQuota(dailyReservation.DailyCacheKey, dailyReservation.Quota.ResetsAt);
             throw AppException.FromError(AiSupportErrors.ProviderNotConfigured);
         }
 
         var sw = Stopwatch.StartNew();
-        var snapshot = await _knowledgeProvider.BuildSnapshotAsync(request.FacilityId, cancellationToken);
-        var systemInstruction = BuildSystemInstruction(snapshot, normalizedLang);
-
-        var turns = new List<GeminiConversationTurn>(sanitizedHistory.Count + 1);
-        foreach (var item in sanitizedHistory)
+        AiSupportKnowledgeSnapshot snapshot;
+        GeminiGenerateResult result;
+        try
         {
-            var geminiRole = item.Role == AiSupportConstants.ConversationRoles.Assistant
-                ? AiSupportConstants.ConversationRoles.GeminiModel
-                : AiSupportConstants.ConversationRoles.User;
-            turns.Add(new GeminiConversationTurn(geminiRole, item.Text));
-        }
-        turns.Add(new GeminiConversationTurn(AiSupportConstants.ConversationRoles.User, normalizedMessage));
+            snapshot = await _knowledgeProvider.BuildSnapshotAsync(request.FacilityId, cancellationToken);
+            var systemInstruction = BuildSystemInstruction(snapshot, normalizedLang);
 
-        var result = await _geminiClient.GenerateTextAsync(
-            new GeminiGenerateRequest(systemInstruction, turns),
-            cancellationToken);
+            var turns = new List<GeminiConversationTurn>(sanitizedHistory.Count + 1);
+            foreach (var item in sanitizedHistory)
+            {
+                var geminiRole = item.Role == AiSupportConstants.ConversationRoles.Assistant
+                    ? AiSupportConstants.ConversationRoles.GeminiModel
+                    : AiSupportConstants.ConversationRoles.User;
+                turns.Add(new GeminiConversationTurn(geminiRole, item.Text));
+            }
+            turns.Add(new GeminiConversationTurn(AiSupportConstants.ConversationRoles.User, normalizedMessage));
+
+            result = await _geminiClient.GenerateTextAsync(
+                new GeminiGenerateRequest(systemInstruction, turns),
+                cancellationToken);
+        }
+        catch
+        {
+            RefundDailyQuota(dailyReservation.DailyCacheKey, dailyReservation.Quota.ResetsAt);
+            throw;
+        }
         sw.Stop();
 
         var (cleanReply, outOfScope, modelSuggestedTicket) = ParseAndSanitizeReply(result.Text, normalizedLang);
@@ -231,7 +277,9 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
             SuggestedAction: suggestedAction,
             SensitiveInputDetected: false,
             GroundingSources: snapshot.GroundingSources,
-            GeneratedAt: DateTimeOffset.UtcNow);
+            GeneratedAt: DateTimeOffset.UtcNow,
+            LoginRequired: false,
+            Quota: dailyReservation.Quota);
     }
 
     private string ValidateAndNormalizeRequest(
@@ -295,16 +343,14 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
 
     private void EnforceRateLimits(string clientIdentifier)
     {
-        var normalizedClient = string.IsNullOrWhiteSpace(clientIdentifier)
-            ? "anonymous"
-            : clientIdentifier.Trim().ToLowerInvariant();
+        var normalizedClient = NormalizeClientIdentifier(clientIdentifier);
 
         var minuteKey = $"{AiSupportConstants.CacheKeyPrefixes.MinuteLimit}:{normalizedClient}";
         var hourKey = $"{AiSupportConstants.CacheKeyPrefixes.HourLimit}:{normalizedClient}";
         var maxPerMinute = _aiSettings.GetEffectiveMaxRequestsPerMinute();
         var maxPerHour = _aiSettings.GetEffectiveMaxRequestsPerHour();
         var hourWindow = TimeSpan.FromMinutes(_aiSettings.GetEffectiveRateLimitWindowMinutes());
-        var minuteWindow = TimeSpan.FromMinutes(1);
+        var minuteWindow = TimeSpan.FromMinutes(AiSupportConstants.PerMinuteWindowMinutes);
         var now = DateTimeOffset.UtcNow;
 
         lock (RateLimitSync)
@@ -325,6 +371,136 @@ public sealed class CustomerAiSupportService : ICustomerAiSupportService
             IncrementWindowUnsafe(hourKey, hourWindow, now);
         }
     }
+
+    private AiSupportQuotaDto GetQuotaSnapshot(string? clientIdentifier)
+    {
+        var normalizedClient = NormalizeClientIdentifier(clientIdentifier);
+        var isAuthenticated = IsAuthenticatedClient(normalizedClient);
+        var dailyLimit = isAuthenticated
+            ? _aiSettings.GetEffectiveAuthenticatedDailyLimit()
+            : _aiSettings.GetEffectiveGuestDailyLimit();
+        var now = DateTimeOffset.UtcNow;
+        var (dateKey, resetsAtUtc) = ResolveDailyQuotaWindow(now);
+        var dailyKey = $"{AiSupportConstants.CacheKeyPrefixes.DailyQuota}:{dateKey}:{normalizedClient}";
+
+        int usedToday;
+        lock (RateLimitSync)
+        {
+            usedToday = TryGetActiveWindow(dailyKey, now, out var existing) ? existing.Count : 0;
+        }
+
+        var remaining = Math.Max(0, dailyLimit - usedToday);
+        var loginRequired = !isAuthenticated && usedToday >= dailyLimit;
+
+        return new AiSupportQuotaDto(
+            DailyLimit: dailyLimit,
+            UsedToday: usedToday,
+            RemainingToday: remaining,
+            IsAuthenticated: isAuthenticated,
+            LoginRequired: loginRequired,
+            ResetsAt: resetsAtUtc);
+    }
+
+    private DailyQuotaReservation TryReserveDailyQuota(string clientIdentifier, string normalizedLang)
+    {
+        var normalizedClient = NormalizeClientIdentifier(clientIdentifier);
+        var isAuthenticated = IsAuthenticatedClient(normalizedClient);
+        var dailyLimit = isAuthenticated
+            ? _aiSettings.GetEffectiveAuthenticatedDailyLimit()
+            : _aiSettings.GetEffectiveGuestDailyLimit();
+        var now = DateTimeOffset.UtcNow;
+        var (dateKey, resetsAtUtc) = ResolveDailyQuotaWindow(now);
+        var dailyKey = $"{AiSupportConstants.CacheKeyPrefixes.DailyQuota}:{dateKey}:{normalizedClient}";
+
+        lock (RateLimitSync)
+        {
+            var currentUsed = TryGetActiveWindow(dailyKey, now, out var existing) ? existing.Count : 0;
+            if (currentUsed >= dailyLimit)
+            {
+                if (isAuthenticated)
+                {
+                    throw AppException.FromError(AiSupportErrors.DailyLimitExceeded(dailyLimit, normalizedLang));
+                }
+
+                return new DailyQuotaReservation(
+                    Allowed: false,
+                    DailyCacheKey: dailyKey,
+                    Quota: new AiSupportQuotaDto(
+                        DailyLimit: dailyLimit,
+                        UsedToday: currentUsed,
+                        RemainingToday: 0,
+                        IsAuthenticated: false,
+                        LoginRequired: true,
+                        ResetsAt: resetsAtUtc));
+            }
+
+            var newUsed = currentUsed + 1;
+            var ttl = resetsAtUtc - now;
+            if (ttl < TimeSpan.FromMinutes(1))
+            {
+                ttl = TimeSpan.FromMinutes(1);
+            }
+
+            _cache.Set(dailyKey, new RateWindow(newUsed, resetsAtUtc), ttl);
+
+            return new DailyQuotaReservation(
+                Allowed: true,
+                DailyCacheKey: dailyKey,
+                Quota: new AiSupportQuotaDto(
+                    DailyLimit: dailyLimit,
+                    UsedToday: newUsed,
+                    RemainingToday: Math.Max(0, dailyLimit - newUsed),
+                    IsAuthenticated: isAuthenticated,
+                    LoginRequired: false,
+                    ResetsAt: resetsAtUtc));
+        }
+    }
+
+    private void RefundDailyQuota(string dailyKey, DateTimeOffset resetsAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(dailyKey)) return;
+
+        var now = DateTimeOffset.UtcNow;
+        lock (RateLimitSync)
+        {
+            if (_cache.TryGetValue<RateWindow>(dailyKey, out var existing) && existing is not null && existing.ExpiresAt > now)
+            {
+                var nextCount = Math.Max(0, existing.Count - 1);
+                var remainingTtl = existing.ExpiresAt - now;
+                if (nextCount == 0 || remainingTtl <= TimeSpan.Zero)
+                {
+                    _cache.Remove(dailyKey);
+                }
+                else
+                {
+                    _cache.Set(dailyKey, new RateWindow(nextCount, resetsAtUtc), remainingTtl);
+                }
+            }
+        }
+    }
+
+    private (string DateKey, DateTimeOffset ResetsAtUtc) ResolveDailyQuotaWindow(DateTimeOffset nowUtc)
+    {
+        var tz = TimeZoneHelper.ResolveTimeZone(_aiSettings.GetEffectiveDailyQuotaTimezone());
+        var localNow = TimeZoneInfo.ConvertTime(nowUtc, tz);
+        var nextMidnightLocal = localNow.Date.AddDays(1);
+        var resetsAtUtc = TimeZoneHelper.LocalToUtcSafe(nextMidnightLocal, tz);
+        return (localNow.ToString("yyyyMMdd"), resetsAtUtc);
+    }
+
+    private static string NormalizeClientIdentifier(string? clientIdentifier) =>
+        string.IsNullOrWhiteSpace(clientIdentifier)
+            ? AiSupportConstants.ClientIdentifierPrefixes.AnonymousFallback
+            : clientIdentifier.Trim().ToLowerInvariant();
+
+    private static bool IsAuthenticatedClient(string normalizedClient) =>
+        normalizedClient.StartsWith(AiSupportConstants.ClientIdentifierPrefixes.User, StringComparison.OrdinalIgnoreCase) &&
+        normalizedClient.Length > AiSupportConstants.ClientIdentifierPrefixes.User.Length;
+
+    private static string BuildGuestLoginPromptReply(string language, int guestDailyLimit, int authenticatedDailyLimit) =>
+        language == AiSupportConstants.Languages.English
+            ? $"You've used all **{guestDailyLimit} free guest questions** for today! Please **sign in to your Three Knight Storage account** to continue chatting with Support Knight and unlock up to **{authenticatedDailyLimit} questions/day**."
+            : $"Bạn đã dùng hết **{guestDailyLimit} lượt hỏi miễn phí** dành cho khách chưa đăng nhập hôm nay rồi nha! Hãy **đăng nhập tài khoản Three Knight Storage** để tiếp tục trò chuyện cùng Kỵ sĩ hỗ trợ với hạn mức lên đến **{authenticatedDailyLimit} lượt hỏi/ngày** nhé.";
 
     private bool TryGetActiveWindow(string key, DateTimeOffset now, out RateWindow window)
     {
