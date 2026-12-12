@@ -5,6 +5,7 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Common;
+using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Filters;
 using ThreeKnightStorage.Infrastructure.Extensions;
 using ThreeKnightStorage.Middlewares;
@@ -69,8 +70,19 @@ builder.WebHost.ConfigureKestrel(options =>
     options.AddServerHeader = false;
 });
 
+var brandingSettings = builder.Configuration
+    .GetSection(BrandingSettings.SectionName)
+    .Get<BrandingSettings>() ?? new BrandingSettings();
+
+var securitySettings = builder.Configuration
+    .GetSection(SecuritySettings.SectionName)
+    .Get<SecuritySettings>() ?? new SecuritySettings();
+
 // Ensure wwwroot directory exists so StaticFiles and WebRootPath are properly initialized
-var wwwRootPath = Path.Combine(builder.Environment.ContentRootPath, "wwwroot");
+var webRootFolder = string.IsNullOrWhiteSpace(brandingSettings.WebRootFolder)
+    ? InfrastructureConstants.DefaultWebRootFolder
+    : brandingSettings.WebRootFolder.Trim();
+var wwwRootPath = Path.Combine(builder.Environment.ContentRootPath, webRootFolder);
 if (!Directory.Exists(wwwRootPath))
 {
     Directory.CreateDirectory(wwwRootPath);
@@ -111,11 +123,11 @@ builder.Services.AddScoped<ThreeKnightStorage.Application.Interfaces.IRealtimeNo
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
-    options.SwaggerDoc("v1", new OpenApiInfo
+    options.SwaggerDoc(InfrastructureConstants.DefaultSwaggerDocumentName, new OpenApiInfo
     {
-        Title = "Three Knight Storage API",
-        Version = "v1",
-        Description = "Three Knight Storage Backend API (Clean Architecture)"
+        Title = brandingSettings.ApiTitle,
+        Version = InfrastructureConstants.DefaultSwaggerDocumentName,
+        Description = brandingSettings.ApiDescription
     });
     options.OperationFilter<PayOsWebhookSwaggerOperationFilter>();
 
@@ -162,9 +174,14 @@ builder.Services.AddCors(options =>
                           return true;
                       if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
                       {
-                          return uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase)
-                              || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-                              || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+                          var matchesSuffix = corsSettings.AllowedOriginHostSuffixes.Any(suffix =>
+                              !string.IsNullOrWhiteSpace(suffix) &&
+                              uri.Host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+                          var matchesLocal = corsSettings.AllowLocalhostInConfiguredMode &&
+                              corsSettings.AllowedLocalHosts.Any(host =>
+                                  !string.IsNullOrWhiteSpace(host) &&
+                                  uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase));
+                          return matchesSuffix || matchesLocal;
                       }
                       return false;
                   })
@@ -178,8 +195,9 @@ builder.Services.AddCors(options =>
             {
                 if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
                 {
-                    return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-                        || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+                    return corsSettings.AllowedLocalHosts.Any(host =>
+                        !string.IsNullOrWhiteSpace(host) &&
+                        uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase));
                 }
                 return false;
             })
@@ -220,9 +238,10 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
         var jwtSettings = jwtOptions.Value
             ?? throw new InvalidOperationException("Configuration 'JwtSettings' is not defined in appsettings.json.");
 
-        if (string.IsNullOrWhiteSpace(jwtSettings.Secret) || jwtSettings.Secret.Length < 32)
+        var minKeyLen = Math.Max(SecurityConstants.MinSigningKeyLength, securitySettings.MinSigningKeyLength);
+        if (string.IsNullOrWhiteSpace(jwtSettings.Secret) || jwtSettings.Secret.Length < minKeyLen)
         {
-            throw new InvalidOperationException("JwtSettings:Secret must be configured and at least 32 characters long.");
+            throw new InvalidOperationException($"JwtSettings:Secret must be configured and at least {minKeyLen} characters long.");
         }
 
         options.RequireHttpsMetadata = false;
@@ -311,7 +330,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI(c =>
     {
-        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Three Knight Storage API v1");
+        c.SwaggerEndpoint(InfrastructureConstants.SwaggerEndpointPath, brandingSettings.SwaggerEndpointName);
     });
     app.MapGet("/", () => Results.Redirect("/swagger"));
 }
@@ -322,7 +341,10 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
-app.MapHub<ThreeKnightStorage.Hubs.NotificationHub>("/hubs/notifications");
+var notificationHubPath = string.IsNullOrWhiteSpace(brandingSettings.NotificationHubPath)
+    ? InfrastructureConstants.NotificationHubPath
+    : brandingSettings.NotificationHubPath;
+app.MapHub<ThreeKnightStorage.Hubs.NotificationHub>(notificationHubPath);
 
 if (seedRequested)
 {

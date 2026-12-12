@@ -32,6 +32,16 @@ public class RentalSettings
     public int CheckoutExpirySeconds { get; set; } = RentalPolicyConstants.DefaultCheckoutExpirySeconds;
     public int CheckInEscalationCooldownMinutes { get; set; } = TicketConstants.DefaultCheckInEscalationCooldownMinutes;
     public int CheckInEscalationMaxPerDay { get; set; } = TicketConstants.DefaultCheckInEscalationMaxPerDay;
+    public int CheckInEscalationLookbackHours { get; set; } = RentalPolicyConstants.DefaultEscalationLookbackHours;
+    public int CheckInQrTtlDays { get; set; } = RentalPolicyConstants.DefaultCheckInQrTtlDays;
+    public int MoveOutQrTtlDays { get; set; } = RentalPolicyConstants.DefaultMoveOutQrTtlDays;
+    public int DefaultQrTokenTtlDays { get; set; } = RentalPolicyConstants.DefaultQrTokenTtlDays;
+    public int TransferInTransitAlertDays { get; set; } = RentalPolicyConstants.DefaultTransferInTransitAlertDays;
+    public int RenewalInvoiceDueDays { get; set; } = RentalPolicyConstants.DefaultRenewalInvoiceDueDays;
+    public int DamageInvoiceDueDays { get; set; } = RentalPolicyConstants.DefaultDamageInvoiceDueDays;
+    public int InspectionTaskSlaHours { get; set; } = RentalPolicyConstants.DefaultInspectionTaskSlaHours;
+    public int UpcomingExpiringDays { get; set; } = RentalPolicyConstants.DefaultUpcomingExpiringDays;
+    public decimal DaysPerBillingMonth { get; set; } = BillingConstants.DaysPerBillingMonth;
 
     /// <summary>
     /// When true, rejects access credential requests outside facility business hours (07:00 - 21:00).

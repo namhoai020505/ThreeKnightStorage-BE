@@ -179,7 +179,7 @@ public sealed class GeminiHttpClient : IGeminiClient
     }
 
     private static bool IsFallbackEligibleStatus(int statusCode) =>
-        statusCode is 404 or 429 or 503 or 504;
+        AiSupportConstants.RetryableFallbackStatusCodes.Contains(statusCode);
 
     private string BuildGenerateContentEndpoint(string modelName)
     {
@@ -275,9 +275,9 @@ public sealed class GeminiHttpClient : IGeminiClient
                     {
                         message = message.Replace(trimmedKey, "[REDACTED]", StringComparison.Ordinal);
                     }
-                    if (message.Length > 200)
+                    if (message.Length > AiSupportConstants.MaxErrorMessageLogLength)
                     {
-                        message = message[..200] + "...";
+                        message = message[..AiSupportConstants.MaxErrorMessageLogLength] + "...";
                     }
                 }
 

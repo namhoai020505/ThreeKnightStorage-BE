@@ -412,7 +412,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
                 Notes = "Manager tạo ticket và giao việc trực tiếp.",
 
-                DueAt = now.AddHours(24)
+                DueAt = now.AddHours(Math.Max(1, _rentalSettings.InspectionTaskSlaHours))
 
             };
 
@@ -616,10 +616,11 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         var existingTask = await _dbContext.StaffTasks
             .FirstOrDefaultAsync(t => t.TicketId == ticket.Id, cancellationToken);
+        var taskSlaHours = Math.Max(1, _rentalSettings.InspectionTaskSlaHours);
         if (existingTask != null)
         {
             existingTask.AssignedEmployeeId = request.EmployeeId;
-            existingTask.DueAt = request.DueAt ?? existingTask.DueAt ?? now.AddHours(24);
+            existingTask.DueAt = request.DueAt ?? existingTask.DueAt ?? now.AddHours(taskSlaHours);
             existingTask.Title = $"[Sự cố #{ticket.TicketNo}] {ticket.Subject}";
             existingTask.FacilityId = ticket.FacilityId;
             existingTask.Status = "todo";
@@ -637,7 +638,7 @@ public partial class FacilityManagerService : IFacilityManagerService
                 Title = $"[Sự cố #{ticket.TicketNo}] {ticket.Subject}",
                 Status = "todo",
                 CreatedBy = currentUserId,
-                DueAt = request.DueAt ?? now.AddHours(24),
+                DueAt = request.DueAt ?? now.AddHours(taskSlaHours),
                 ProgressPercent = 0,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -1137,7 +1138,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         var today = DateOnly.FromDateTime(now.DateTime);
 
-        var upcomingThreshold = today.AddDays(14);
+        var upcomingThreshold = today.AddDays(Math.Max(1, _rentalSettings.UpcomingExpiringDays));
 
 
 
@@ -1165,7 +1166,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
         return agreements.Select(a =>
         {
-            var activeAllocation = a.UnitAllocations.FirstOrDefault(ua => ua.Status == "active")
+            var activeAllocation = a.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
                 ?? a.UnitAllocations.OrderByDescending(ua => ua.Id).FirstOrDefault();
 
             var latestInspection = a.Inspections
@@ -1197,14 +1198,14 @@ public partial class FacilityManagerService : IFacilityManagerService
                 notes = latestInspection.Summary;
 
                 var rawInspStatus = (latestInspection.Status ?? string.Empty).ToLowerInvariant();
-                if (rawInspStatus == "assigned" || rawInspStatus == "pending" || rawInspStatus == InspectionStatusConstants.Draft)
+                if (rawInspStatus == InspectionStatusConstants.Assigned || rawInspStatus == InspectionStatusConstants.Pending || rawInspStatus == InspectionStatusConstants.Draft)
                 {
-                    inspectionStatus = "assigned";
+                    inspectionStatus = InspectionStatusConstants.Assigned;
                     postInspectionStatus = "inspecting";
                 }
-                else if (rawInspStatus == "completed" || rawInspStatus == "inspected")
+                else if (rawInspStatus == InspectionStatusConstants.Completed || rawInspStatus == InspectionStatusConstants.Inspected)
                 {
-                    inspectionStatus = "inspected";
+                    inspectionStatus = InspectionStatusConstants.Inspected;
                     var dmg = latestInspection.InspectionItems.Sum(ii => ii.ChargeAmount);
                     damageCost = dmg;
 
@@ -1219,10 +1220,10 @@ public partial class FacilityManagerService : IFacilityManagerService
                         if (!string.IsNullOrWhiteSpace(bNote)) notes = bNote;
 
                         var rStatus = (latestRefund.Status ?? string.Empty).ToLowerInvariant();
-                        if (rStatus == "completed" || rStatus == "refunded" || a.Status == RentalAgreementStatusConstants.Completed)
+                        if (rStatus == InspectionStatusConstants.Completed || rStatus == PaymentConstants.StatusRefunded || a.Status == RentalAgreementStatusConstants.Completed)
                         {
-                            inspectionStatus = "completed";
-                            postInspectionStatus = "refunded";
+                            inspectionStatus = InspectionStatusConstants.Completed;
+                            postInspectionStatus = PaymentConstants.StatusRefunded;
                         }
                         else if (rStatus == RefundStatusConstants.PendingManagerPayout.ToLowerInvariant()
                               || rStatus == RefundStatusConstants.PendingCounterPayout.ToLowerInvariant()
@@ -1346,7 +1347,7 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-        var activeAlloc = agreement.UnitAllocations.FirstOrDefault(ua => ua.Status == "active")
+        var activeAlloc = agreement.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
 
             ?? agreement.UnitAllocations.OrderByDescending(ua => ua.Id).FirstOrDefault();
 

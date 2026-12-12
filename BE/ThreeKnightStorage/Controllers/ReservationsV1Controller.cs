@@ -4,12 +4,13 @@ using Microsoft.AspNetCore.Mvc;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Reservations;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
 [Route("api/v1/reservations")]
-[Authorize(Roles = "Customer")]
+[Authorize(Roles = RoleConstants.CustomerOnly)]
 public sealed class ReservationsV1Controller(ICustomerReservationService reservationService) : ControllerBase
 {
     [HttpPost]
@@ -33,8 +34,8 @@ public sealed class ReservationsV1Controller(ICustomerReservationService reserva
     [ProducesResponseType(typeof(ApiResponse<PagedResult<ReservationSummaryDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetMyReservations(
         [FromQuery] string? status,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int page = PaginationConstants.DefaultPageNumber,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken ct = default)
     {
         if (!TryGetCustomerId(out var customerId))

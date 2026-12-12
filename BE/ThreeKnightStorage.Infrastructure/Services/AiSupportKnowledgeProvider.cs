@@ -113,7 +113,8 @@ public sealed class AiSupportKnowledgeProvider(
         string? rentalTermsContent,
         string? rentalTermsVersion)
     {
-        var holdMinutes = Math.Clamp(_reservationSettings.HoldDurationMinutes, 1, 15);
+        var maxHoldMinutes = Math.Max(1, _reservationSettings.MaxHoldDurationMinutes);
+        var holdMinutes = Math.Clamp(_reservationSettings.HoldDurationMinutes, 1, maxHoldMinutes);
         var minMonths = Math.Max(1, _reservationSettings.MinDurationMonths);
         var maxMonths = Math.Max(minMonths, _reservationSettings.MaxDurationMonths);
         var minRenewal = Math.Max(1, _rentalSettings.MinRenewalMonths);

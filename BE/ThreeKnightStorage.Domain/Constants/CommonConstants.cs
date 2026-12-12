@@ -58,3 +58,41 @@ public static class FeeRuleTypeConstants
     public const string CleaningFee = "cleaning_fee";
     public const string Other = "other";
 }
+
+public static class SecurityConstants
+{
+    public const int MinSigningKeyLength = 32;
+    public const string PinProtectionKeyEnvVar = "PIN_PROTECTION_KEY";
+    public const string PlaceholderSecretValue = "__SET_VIA_ENVIRONMENT_OR_SECRETS__";
+    public const string DefaultFallbackIpAddress = "127.0.0.1";
+}
+
+public static class PaginationConstants
+{
+    public const int DefaultPageNumber = 1;
+    public const int DefaultPageSize = 20;
+    public const int MinPageSize = 1;
+    public const int MaxPageSize = 100;
+}
+
+public static class BillingConstants
+{
+    public const decimal DaysPerBillingMonth = 30m;
+}
+
+public static class InfrastructureConstants
+{
+    public const string DefaultWebRootFolder = "wwwroot";
+    public const string NotificationHubPath = "/hubs/notifications";
+    public const string SwaggerEndpointPath = "/swagger/v1/swagger.json";
+    public const string DefaultSwaggerDocumentName = "v1";
+    public const string DefaultApiTitle = "Three Knight Storage API";
+    public const string DefaultApiDescription = "Three Knight Storage Backend API (Clean Architecture)";
+    public const string DefaultApiVersionLabel = "Three Knight Storage API v1";
+}
+
+public static class AccessPointStatusConstants
+{
+    public const string Active = "active";
+    public const string Inactive = "inactive";
+}

@@ -11,7 +11,7 @@ using ThreeKnightStorage.Domain.Constants;
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
-[Authorize(Roles = "Customer")]
+[Authorize(Roles = RoleConstants.CustomerOnly)]
 public sealed class RentalsV1Controller(
     ICustomerRentalService rentalService,
     ICustomerStoredItemService storedItemService,
@@ -106,8 +106,8 @@ public sealed class RentalsV1Controller(
     [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetAccessLogs(
         long agreementId,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int page = PaginationConstants.DefaultPageNumber,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken ct = default)
     {
         if (!TryGetCustomerId(out var customerId))

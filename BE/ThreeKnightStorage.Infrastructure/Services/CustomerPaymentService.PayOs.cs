@@ -465,7 +465,7 @@ public partial class CustomerPaymentService
         return candidates.FirstOrDefault(p => TryReadPayOsMetadata(p.Metadata, out var meta) && meta.OrderCode == orderCode);
     }
 
-    private static CheckoutResponse BuildPayOsCheckoutResponse(
+    private CheckoutResponse BuildPayOsCheckoutResponse(
         long paymentId,
         long reservationId,
         long invoiceId,
@@ -507,12 +507,19 @@ public partial class CustomerPaymentService
         };
     }
 
-    private static string BuildVietQrImgFallback(string? bin, string? accountNumber, string? accountName, decimal amount, string? description)
+    private string BuildVietQrImgFallback(string? bin, string? accountNumber, string? accountName, decimal amount, string? description)
     {
         if (string.IsNullOrWhiteSpace(bin) || string.IsNullOrWhiteSpace(accountNumber))
             return string.Empty;
 
-        var url = $"https://img.vietqr.io/image/{Uri.EscapeDataString(bin)}-{Uri.EscapeDataString(accountNumber)}-vietqr_pro.png?amount={((long)amount).ToString(CultureInfo.InvariantCulture)}";
+        var baseUrl = string.IsNullOrWhiteSpace(_payOsConfig.QrImageBaseUrl)
+            ? PayOsConstants.DefaultQrImageBaseUrl
+            : _payOsConfig.QrImageBaseUrl.TrimEnd('/');
+        var template = string.IsNullOrWhiteSpace(_payOsConfig.QrImageTemplate)
+            ? PayOsConstants.DefaultQrImageTemplate
+            : _payOsConfig.QrImageTemplate.Trim();
+
+        var url = $"{baseUrl}/{Uri.EscapeDataString(bin)}-{Uri.EscapeDataString(accountNumber)}-{Uri.EscapeDataString(template)}.png?amount={((long)amount).ToString(CultureInfo.InvariantCulture)}";
         if (!string.IsNullOrWhiteSpace(description))
             url += $"&addInfo={Uri.EscapeDataString(description)}";
         if (!string.IsNullOrWhiteSpace(accountName))

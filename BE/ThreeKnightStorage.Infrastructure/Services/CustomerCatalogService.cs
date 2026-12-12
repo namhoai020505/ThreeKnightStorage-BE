@@ -29,12 +29,12 @@ public sealed class CustomerCatalogService(ThreeKnightStorageDbContext db) : ICu
     public async Task<PagedResult<FacilitySummaryDto>> GetFacilitiesPagedAsync(
         string? city = null,
         string? search = null,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        page = Math.Max(PaginationConstants.DefaultPageNumber, page);
+        pageSize = Math.Clamp(pageSize, PaginationConstants.MinPageSize, PaginationConstants.MaxPageSize);
         var now = DateTimeOffset.UtcNow;
 
         var query = db.Facilities

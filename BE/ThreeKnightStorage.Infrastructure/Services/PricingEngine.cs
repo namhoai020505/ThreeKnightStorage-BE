@@ -86,7 +86,7 @@ public sealed class PricingEngine(
                     Math.Round(baseMonthlyRate * promotion.DiscountValue / 100m, 0, MidpointRounding.AwayFromZero),
                 PromotionDiscountTypeConstants.Fixed => promotion.DiscountValue,
                 PromotionDiscountTypeConstants.FreeDays =>
-                    Math.Round(baseMonthlyRate * promotion.DiscountValue / 30m, 0, MidpointRounding.AwayFromZero),
+                    Math.Round(baseMonthlyRate * promotion.DiscountValue / BillingConstants.DaysPerBillingMonth, 0, MidpointRounding.AwayFromZero),
                 _ => 0m
             };
 

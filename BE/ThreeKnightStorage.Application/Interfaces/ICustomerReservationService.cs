@@ -1,5 +1,6 @@
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Reservations;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Application.Interfaces;
 
@@ -27,8 +28,8 @@ public interface ICustomerReservationService
     Task<PagedResult<ReservationSummaryDto>> GetMyReservationsPagedAsync(
         long customerId,
         string? status = null,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default);
 
     /// <summary>

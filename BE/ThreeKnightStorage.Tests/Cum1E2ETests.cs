@@ -226,8 +226,10 @@ public class Cum1E2ETests(Cum1WebFactory factory) : IClassFixture<Cum1WebFactory
         Assert.Equal("synced", pinChanged.SyncStatus);
 
         // 6. Flow 3: Early Move-out with bank info -> Staff inspect with damage > deposit -> negative deposit debt alert
+        var vnTz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone(TimezoneConstants.DefaultVietnam);
+        var vnToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, vnTz).DateTime);
         var moveOutResp = await client.PostAsJsonAsync($"/api/v1/rentals/{checkedIn.AgreementId}/move-out",
-            new RequestMoveOutRequest(DateOnly.FromDateTime(DateTime.UtcNow), "E2E early move-out", "MB Bank", "0901234567", "NGUYEN VAN CUM1"));
+            new RequestMoveOutRequest(vnToday, "E2E early move-out", "MB Bank", "0901234567", "NGUYEN VAN CUM1"));
         moveOutResp.EnsureSuccessStatusCode();
         var moveOut = (await moveOutResp.Content.ReadFromJsonAsync<ApiResponse<MoveOutResponseDto>>(JsonOpts))!.Data!;
 

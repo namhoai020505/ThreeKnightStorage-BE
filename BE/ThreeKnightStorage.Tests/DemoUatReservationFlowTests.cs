@@ -214,12 +214,18 @@ public class DemoUatReservationFlowTests
         }),
         NullLogger<CustomerPaymentService>.Instance);
 
+    private static DateOnly VietnamToday()
+    {
+        var vnTz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone(TimezoneConstants.DefaultVietnam);
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, vnTz).DateTime);
+    }
+
     private static CreateReservationRequest Request(long unitId) => new()
     {
         FacilityId = 1,
         UnitTypeId = 1,
         StorageUnitId = unitId,
-        StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+        StartDate = VietnamToday(),
         DurationMonths = 1
     };
 

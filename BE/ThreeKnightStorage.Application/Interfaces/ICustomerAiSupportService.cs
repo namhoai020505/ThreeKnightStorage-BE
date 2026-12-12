@@ -6,7 +6,8 @@ public interface ICustomerAiSupportService
 {
     Task<AiSupportGreetingDto> GetGreetingAsync(
         string? language = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? clientIdentifier = null);
 
     Task<AiSupportChatResponseDto> ChatAsync(
         AiSupportChatRequest request,

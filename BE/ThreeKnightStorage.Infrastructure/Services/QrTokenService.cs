@@ -2,7 +2,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using ThreeKnightStorage.Application.Interfaces;
+using ThreeKnightStorage.Application.Settings;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
 
@@ -10,35 +13,45 @@ public sealed class QrTokenService : IQrTokenService
 {
     private const string VersionPrefix = "v1";
     private readonly byte[] _signingKey;
+    private readonly int _defaultTtlDays;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public QrTokenService(IConfiguration configuration)
+    public QrTokenService(IConfiguration configuration, IOptions<RentalSettings>? rentalOptions = null)
     {
-        var rawKey = configuration["SecuritySettings:QrSigningKey"]
+        var securitySettings = configuration.GetSection(SecuritySettings.SectionName).Get<SecuritySettings>() ?? new SecuritySettings();
+        var minKeyLen = Math.Max(SecurityConstants.MinSigningKeyLength, securitySettings.MinSigningKeyLength);
+        var candidateQrKey = !string.IsNullOrWhiteSpace(securitySettings.QrSigningKey)
+            ? securitySettings.QrSigningKey
+            : configuration["SecuritySettings:QrSigningKey"];
+        var rawKey = (!string.IsNullOrWhiteSpace(candidateQrKey) && candidateQrKey != SecurityConstants.PlaceholderSecretValue
+                ? candidateQrKey
+                : null)
             ?? configuration["JwtSettings:Secret"]
             ?? throw new InvalidOperationException("SecuritySettings:QrSigningKey or JwtSettings:Secret must be configured.");
 
-        if (rawKey.Length < 32)
-            throw new InvalidOperationException("QR signing key must be at least 32 characters long.");
+        if (rawKey.Length < minKeyLen)
+            throw new InvalidOperationException($"QR signing key must be at least {minKeyLen} characters long.");
 
         _signingKey = Encoding.UTF8.GetBytes(rawKey);
+        _defaultTtlDays = Math.Max(1, rentalOptions?.Value?.DefaultQrTokenTtlDays ?? RentalPolicyConstants.DefaultQrTokenTtlDays);
     }
 
-    public QrTokenService(string signingSecret)
+    public QrTokenService(string signingSecret, int defaultTtlDays = RentalPolicyConstants.DefaultQrTokenTtlDays)
     {
-        if (string.IsNullOrWhiteSpace(signingSecret) || signingSecret.Length < 32)
-            throw new ArgumentException("QR signing key must be at least 32 characters long.", nameof(signingSecret));
+        if (string.IsNullOrWhiteSpace(signingSecret) || signingSecret.Length < SecurityConstants.MinSigningKeyLength)
+            throw new ArgumentException($"QR signing key must be at least {SecurityConstants.MinSigningKeyLength} characters long.", nameof(signingSecret));
         _signingKey = Encoding.UTF8.GetBytes(signingSecret);
+        _defaultTtlDays = Math.Max(1, defaultTtlDays);
     }
 
     public string IssueToken(string typ, long? rsvId, long? agrId, long customerId, long facilityId, TimeSpan? ttl = null)
     {
         var now = DateTimeOffset.UtcNow;
-        var exp = now.Add(ttl ?? TimeSpan.FromDays(30));
+        var exp = now.Add(ttl ?? TimeSpan.FromDays(_defaultTtlDays));
 
         var payload = new QrTokenPayload(
             typ.Trim().ToLowerInvariant(),

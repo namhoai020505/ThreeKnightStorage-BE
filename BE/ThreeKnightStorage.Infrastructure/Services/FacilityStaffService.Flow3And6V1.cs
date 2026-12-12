@@ -19,14 +19,14 @@ public partial class FacilityStaffService
         string? result = null,
         DateTimeOffset? from = null,
         DateTimeOffset? to = null,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         var targetFacilityId = await EnsureStrictFacilityAccessAsync(employeeUserId, facilityId, cancellationToken);
 
-        var safePage = Math.Max(1, page);
-        var safeSize = Math.Clamp(pageSize, 1, 100);
+        var safePage = Math.Max(PaginationConstants.DefaultPageNumber, page);
+        var safeSize = Math.Clamp(pageSize, PaginationConstants.MinPageSize, PaginationConstants.MaxPageSize);
 
         var query = _dbContext.AccessEvents
             .AsNoTracking()
@@ -695,7 +695,7 @@ public partial class FacilityStaffService
                 {
                     await _emailService.SendEmailAsync(
                         agreement.Customer.User.Email,
-                        $"[Three Knight Storage] CẢNH BÁO CÔNG NỢ TRẢ KHO - Hợp đồng #{agreement.AgreementNo}",
+                        $"[{_brandingSettings.BrandName}] CẢNH BÁO CÔNG NỢ TRẢ KHO - Hợp đồng #{agreement.AgreementNo}",
                         $"<h3>Kính gửi {agreement.Customer.FullName},</h3>" +
                         $"<p>Biên bản nghiệm thu trả kho cho hợp đồng <strong>{agreement.AgreementNo}</strong> (Ô kho <strong>{unit.UnitCode}</strong>) đã ghi nhận chi phí thiệt hại vượt quá số dư tiền cọc.</p>" +
                         $"<p><strong>Số tiền nợ thiếu hụt cần thanh toán ngay: {extraPenalty:N0} VND</strong> (Số dư tiền cọc hiện tại: {agreement.DepositBalance:N0} VND).</p>" +

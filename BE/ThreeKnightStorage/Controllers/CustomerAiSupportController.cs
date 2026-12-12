@@ -23,7 +23,10 @@ public sealed class CustomerAiSupportController(ICustomerAiSupportService aiSupp
         [FromQuery] string? language = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await aiSupportService.GetGreetingAsync(language, cancellationToken);
+        Response.Headers.CacheControl = "no-store";
+
+        var clientIdentifier = ResolveClientIdentifier();
+        var result = await aiSupportService.GetGreetingAsync(language, cancellationToken, clientIdentifier);
         return Ok(ApiResponse<AiSupportGreetingDto>.Ok(result, "AI support greeting retrieved successfully."));
     }
 
@@ -49,7 +52,7 @@ public sealed class CustomerAiSupportController(ICustomerAiSupportService aiSupp
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!string.IsNullOrWhiteSpace(userId))
         {
-            return $"user:{userId.Trim()}";
+            return $"{AiSupportConstants.ClientIdentifierPrefixes.User}{userId.Trim()}";
         }
 
         var forwarded = Request.Headers["X-Forwarded-For"].FirstOrDefault();
@@ -58,7 +61,7 @@ public sealed class CustomerAiSupportController(ICustomerAiSupportService aiSupp
             var firstIp = forwarded.Split(',')[0].Trim();
             if (!string.IsNullOrWhiteSpace(firstIp))
             {
-                return $"ip:{firstIp}";
+                return $"{AiSupportConstants.ClientIdentifierPrefixes.Ip}{firstIp}";
             }
         }
 
@@ -66,9 +69,9 @@ public sealed class CustomerAiSupportController(ICustomerAiSupportService aiSupp
         if (ip is not null)
         {
             var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : ip.ToString();
-            return $"ip:{normalized}";
+            return $"{AiSupportConstants.ClientIdentifierPrefixes.Ip}{normalized}";
         }
 
-        return "ip:unknown";
+        return AiSupportConstants.ClientIdentifierPrefixes.AnonymousFallback;
     }
 }

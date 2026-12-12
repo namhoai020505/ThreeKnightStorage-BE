@@ -4,6 +4,7 @@ using ThreeKnightStorage.Application.DTOs;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Media;
+using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
 
@@ -37,7 +38,7 @@ public class MediaService : IMediaService
         ValidateImageFile(file);
 
         var webRoot = string.IsNullOrWhiteSpace(_mediaSettings.WebRootPath)
-            ? Path.Combine(AppContext.BaseDirectory, "wwwroot")
+            ? Path.Combine(AppContext.BaseDirectory, InfrastructureConstants.DefaultWebRootFolder)
             : _mediaSettings.WebRootPath;
 
         var dateFolder = DateTime.UtcNow.ToString("yyyyMMdd");

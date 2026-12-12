@@ -1,3 +1,5 @@
+using ThreeKnightStorage.Domain.Constants;
+
 namespace ThreeKnightStorage.Application.Settings;
 
 public class ReservationSettings
@@ -8,6 +10,11 @@ public class ReservationSettings
     /// Temporary unit reservation hold duration in minutes (Default: 15 minutes as per BR-RSV-01).
     /// </summary>
     public int HoldDurationMinutes { get; set; } = 15;
+
+    /// <summary>
+    /// Upper cap on HoldDurationMinutes when clamping runtime configuration.
+    /// </summary>
+    public int MaxHoldDurationMinutes { get; set; } = RentalPolicyConstants.DefaultMaxReservationHoldDurationMinutes;
 
     /// <summary>
     /// Minimum rental duration in months (BR-RSV-02).
@@ -28,4 +35,9 @@ public class ReservationSettings
     /// Background worker execution interval in seconds for cleaning expired reservations.
     /// </summary>
     public int ExpiryCheckIntervalSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Minimum allowed background sweep interval in seconds.
+    /// </summary>
+    public int MinExpiryCheckIntervalSeconds { get; set; } = RentalPolicyConstants.DefaultMinReservationWorkerIntervalSeconds;
 }

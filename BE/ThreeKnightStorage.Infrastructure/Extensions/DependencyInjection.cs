@@ -48,6 +48,10 @@ public static class DependencyInjection
         services.Configure<NotificationSettings>(configuration.GetSection(NotificationSettings.SectionName));
         services.Configure<ShiftSwapSettings>(configuration.GetSection(ShiftSwapSettings.SectionName));
         services.Configure<OperationsAnalyticsSettings>(configuration.GetSection(OperationsAnalyticsSettings.SectionName));
+        services.Configure<SecuritySettings>(configuration.GetSection(SecuritySettings.SectionName));
+        services.Configure<BrandingSettings>(configuration.GetSection(BrandingSettings.SectionName));
+        services.Configure<PricingDefaultsSettings>(configuration.GetSection(PricingDefaultsSettings.SectionName));
+        services.Configure<StorageLifecycleWorkerSettings>(configuration.GetSection(StorageLifecycleWorkerSettings.SectionName));
         services.Configure<AiSupportSettings>(configuration.GetSection(AiSupportSettings.SectionName));
         services.AddScoped(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsSnapshot<AiSupportSettings>>().Value);
         services.Configure<GeminiSettings>(configuration.GetSection(GeminiSettings.SectionName));
@@ -64,8 +68,13 @@ public static class DependencyInjection
             }
         });
 
-        var pinProtectionKey = configuration["PIN_PROTECTION_KEY"] ?? configuration["SecuritySettings:PinProtectionKey"];
-        PinProtectionHelper.Initialize(pinProtectionKey);
+        var securitySettings = configuration.GetSection(SecuritySettings.SectionName).Get<SecuritySettings>() ?? new SecuritySettings();
+        var envPinKey = configuration[SecurityConstants.PinProtectionKeyEnvVar];
+        if (!string.IsNullOrWhiteSpace(envPinKey))
+        {
+            securitySettings.PinProtectionKey = envPinKey;
+        }
+        PinProtectionHelper.Configure(securitySettings);
 
         services.AddScoped<IJwtTokenService, JwtTokenService>();
         services.AddScoped<IEmailService, EmailService>();

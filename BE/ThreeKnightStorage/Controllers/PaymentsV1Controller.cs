@@ -4,11 +4,12 @@ using Microsoft.AspNetCore.Mvc;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Customer.Payments;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
-[Authorize(Roles = "Customer")]
+[Authorize(Roles = RoleConstants.CustomerOnly)]
 public sealed class PaymentsV1Controller(ICustomerPaymentService paymentService) : ControllerBase
 {
     [HttpPost("api/v1/payments/checkout")]
@@ -41,8 +42,8 @@ public sealed class PaymentsV1Controller(ICustomerPaymentService paymentService)
     [HttpGet("api/v1/payments/my-history")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<PaymentHistoryDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetMyPaymentHistory(
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int page = PaginationConstants.DefaultPageNumber,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken ct = default)
     {
         if (!TryGetCustomerId(out var customerId))

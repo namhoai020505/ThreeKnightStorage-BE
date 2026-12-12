@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Contracts.Manager;
 
@@ -39,7 +40,7 @@ public class ManagerCreateStaffRequest
     [Phone]
     public string? PhoneNumber { get; set; }
 
-    public string AssignmentRole { get; set; } = "facility_staff";
+    public string AssignmentRole { get; set; } = RoleConstants.FacilityStaff;
 
     public DateOnly? HireDate { get; set; }
 }

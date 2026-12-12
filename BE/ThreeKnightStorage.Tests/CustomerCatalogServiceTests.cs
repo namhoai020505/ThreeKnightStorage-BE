@@ -21,7 +21,8 @@ public class CustomerCatalogServiceTests
     public async Task GetAvailableUnitsAndFacilityCatalog_ExcludesUnitsWithoutPublishedFacilityRate()
     {
         await using var db = CreateInMemoryDbContext();
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var vnTz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone(TimezoneConstants.DefaultVietnam);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, vnTz).DateTime);
 
         db.Facilities.Add(new Facility
         {

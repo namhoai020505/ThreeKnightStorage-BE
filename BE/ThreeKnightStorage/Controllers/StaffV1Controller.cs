@@ -4,12 +4,13 @@ using Microsoft.AspNetCore.Mvc;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Staff;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
 [Route("api/v1/staff")]
-[Authorize(Roles = "Staff,Manager")]
+[Authorize(Roles = RoleConstants.StaffOrManagerDisplay)]
 public sealed class StaffV1Controller(IFacilityStaffService staffService) : ControllerBase
 {
     [HttpGet("my-facility")]
@@ -167,8 +168,8 @@ public sealed class StaffV1Controller(IFacilityStaffService staffService) : Cont
         [FromQuery] string? result,
         [FromQuery] DateTimeOffset? from,
         [FromQuery] DateTimeOffset? to,
-        [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 20,
+        [FromQuery] int page = PaginationConstants.DefaultPageNumber,
+        [FromQuery] int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken ct = default)
     {
         if (!TryGetEmployeeId(out var empId))

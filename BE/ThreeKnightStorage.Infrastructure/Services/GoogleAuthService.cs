@@ -97,8 +97,8 @@ public class GoogleAuthService : IGoogleAuthService
             var validationSettings = new GoogleJsonWebSignature.ValidationSettings
             {
                 Audience = allowedAudiences.ToList(),
-                IssuedAtClockTolerance = TimeSpan.FromMinutes(10),
-                ExpirationTimeClockTolerance = TimeSpan.FromMinutes(10)
+                IssuedAtClockTolerance = TimeSpan.FromMinutes(Math.Max(0, _googleAuthSettings.IssuedAtClockToleranceMinutes)),
+                ExpirationTimeClockTolerance = TimeSpan.FromMinutes(Math.Max(0, _googleAuthSettings.ExpirationTimeClockToleranceMinutes))
             };
 
             var payload = await GoogleJsonWebSignature.ValidateAsync(idToken, validationSettings);

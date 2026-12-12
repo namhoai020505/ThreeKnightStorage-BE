@@ -1072,7 +1072,7 @@ public partial class FacilityManagerService : IFacilityManagerService
             ? transferReq.RequestedFacilityId
             : transferReq.FromUnit.FacilityId;
 
-        if (decision == "approved")
+        if (decision == ProposalStatusConstants.Approved)
         {
             if (transferReq.TotalPaidAmount > 0m && !transferReq.CustomerAcceptedAt.HasValue)
                 throw AppException.FromError(ManagerErrors.TransferNotAcceptedByCustomer);

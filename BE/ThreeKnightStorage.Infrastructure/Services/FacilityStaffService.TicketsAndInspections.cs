@@ -59,9 +59,9 @@ public partial class FacilityStaffService : IFacilityStaffService
         if (!string.IsNullOrWhiteSpace(status))
         {
             var st = status.Trim().ToLowerInvariant();
-            if (st == "completed" || st == "resolved")
+            if (st == InspectionStatusConstants.Completed || st == TicketStatusConstants.Resolved)
             {
-                query = query.Where(t => t.Status.ToLower() == "completed" || t.Status.ToLower() == "resolved" || t.Status.ToLower() == "closed");
+                query = query.Where(t => t.Status.ToLower() == InspectionStatusConstants.Completed || t.Status.ToLower() == TicketStatusConstants.Resolved || t.Status.ToLower() == TicketStatusConstants.Closed);
             }
             else
             {
@@ -401,7 +401,7 @@ public partial class FacilityStaffService : IFacilityStaffService
             {
                 var today = DateOnly.FromDateTime(DateTime.UtcNow);
                 var existingTransfer = await _dbContext.UnitTransferRequests
-                    .FirstOrDefaultAsync(tr => tr.AgreementId == ticket.AgreementId.Value && tr.Status == "pending", cancellationToken);
+                    .FirstOrDefaultAsync(tr => tr.AgreementId == ticket.AgreementId.Value && tr.Status == TransferRequestStatusConstants.Pending, cancellationToken);
                 if (existingTransfer == null)
                 {
                     var unitTypeId = ticket.StorageUnit?.UnitTypeId ?? 1;
@@ -701,7 +701,7 @@ public partial class FacilityStaffService : IFacilityStaffService
                 DepositAmount = deposit,
                 Status = itemStatus,
                 InspectionType = insp?.InspectionType ?? InspectionTypeConstants.CheckOut,
-                OverallCondition = insp?.OverallCondition ?? (itemStatus == "completed" ? OverallConditionConstants.Good : OverallConditionConstants.Acceptable),
+                OverallCondition = insp?.OverallCondition ?? (itemStatus == InspectionStatusConstants.Completed ? OverallConditionConstants.Good : OverallConditionConstants.Acceptable),
                 Summary = insp?.Summary,
                 InspectedAt = insp?.InspectedAt,
                 ScheduledAt = m.RequestedMoveOutDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
@@ -1130,7 +1130,7 @@ public partial class FacilityStaffService : IFacilityStaffService
                 CustomerId = agreement.CustomerId,
                 BillingPeriod = $"PEN-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..4].ToUpper()}",
                 IssueDate = DateOnly.FromDateTime(now.DateTime),
-                DueDate = DateOnly.FromDateTime(now.AddDays(7).DateTime),
+                DueDate = DateOnly.FromDateTime(now.AddDays(Math.Max(1, _rentalSettings.DamageInvoiceDueDays)).DateTime),
                 Currency = PaymentConstants.CurrencyVnd,
                 SubtotalAmount = extraPenalty,
                 TaxAmount = 0m,

@@ -34,6 +34,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
     private readonly IPayOsGateway? _payOsGateway;
     private readonly INotificationService? _notificationService;
     private readonly NotificationSettings _notificationSettings;
+    private readonly BrandingSettings _brandingSettings;
 
     public CustomerPaymentService(
         ThreeKnightStorageDbContext dbContext,
@@ -45,7 +46,8 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         IRealtimeNotifier? realtimeNotifier = null,
         IPayOsGateway? payOsGateway = null,
         INotificationService? notificationService = null,
-        IOptions<NotificationSettings>? notificationOptions = null)
+        IOptions<NotificationSettings>? notificationOptions = null,
+        IOptions<BrandingSettings>? brandingOptions = null)
     {
         _dbContext = dbContext;
         _emailService = emailService;
@@ -60,6 +62,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         _payOsGateway = payOsGateway;
         _notificationService = notificationService;
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+        _brandingSettings = brandingOptions?.Value ?? new BrandingSettings();
     }
 
     public async Task<CheckoutResponse> CreateCheckoutAsync(
@@ -112,7 +115,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                     CustomerId = customerId,
                     BillingPeriod = renewalPeriod,
                     IssueDate = todayRnw,
-                    DueDate = todayRnw.AddDays(3),
+                    DueDate = todayRnw.AddDays(Math.Max(1, _rentalSettings.RenewalInvoiceDueDays)),
                     Currency = PaymentConstants.CurrencyVnd,
                     SubtotalAmount = amount,
                     DiscountAmount = 0m,
@@ -330,12 +333,12 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         if (reservation?.Status == ReservationStatusConstants.Confirmed)
         {
             checkInQrToken = _qrTokenService?.IssueToken(
-                "checkin",
+                QrTokenPurposeConstants.CheckIn,
                 reservation.Id,
                 reservation.RentalAgreement?.Id,
                 customerId,
                 reservation.FacilityId,
-                TimeSpan.FromDays(90));
+                TimeSpan.FromDays(Math.Max(1, _rentalSettings.CheckInQrTtlDays)));
         }
 
         return new PaymentStatusDto
@@ -543,7 +546,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             var status = r.Status switch
             {
                 _ when string.Equals(r.Status, RenewalStatusConstants.PendingPayment, StringComparison.OrdinalIgnoreCase) =>
-                    now - r.CreatedAt > TimeSpan.FromMinutes(_rentalSettings.RenewalHoldMinutes) ? "expired" : PaymentConstants.StatusPending,
+                    now - r.CreatedAt > TimeSpan.FromMinutes(_rentalSettings.RenewalHoldMinutes) ? PaymentConstants.StatusExpired : PaymentConstants.StatusPending,
                 _ when string.Equals(r.Status, RenewalStatusConstants.Paid, StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(r.Status, RenewalStatusConstants.Approved, StringComparison.OrdinalIgnoreCase) => PaymentConstants.StatusSucceeded,
                 _ when string.Equals(r.Status, RenewalStatusConstants.Cancelled, StringComparison.OrdinalIgnoreCase) => PaymentConstants.StatusCancelled,
@@ -575,12 +578,12 @@ public partial class CustomerPaymentService : ICustomerPaymentService
 
     public async Task<PagedResult<PaymentHistoryDto>> GetMyPaymentHistoryPagedAsync(
         long customerId,
-        int page = 1,
-        int pageSize = 20,
+        int page = PaginationConstants.DefaultPageNumber,
+        int pageSize = PaginationConstants.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 100);
+        page = Math.Max(PaginationConstants.DefaultPageNumber, page);
+        pageSize = Math.Clamp(pageSize, PaginationConstants.MinPageSize, PaginationConstants.MaxPageSize);
         var all = await GetMyPaymentHistoryAsync(customerId, cancellationToken);
         var items = all.Skip((page - 1) * pageSize).Take(pageSize).ToList();
         return new PagedResult<PaymentHistoryDto>(items, all.Count, page, pageSize);
@@ -1786,7 +1789,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         if (_realtimeNotifier != null)
         {
             var qrToken = reservation != null
-                ? _qrTokenService?.IssueToken("checkin", reservation.Id, agreement?.Id, reservation.CustomerId, reservation.FacilityId, TimeSpan.FromDays(90))
+                ? _qrTokenService?.IssueToken(QrTokenPurposeConstants.CheckIn, reservation.Id, agreement?.Id, reservation.CustomerId, reservation.FacilityId, TimeSpan.FromDays(Math.Max(1, _rentalSettings.CheckInQrTtlDays)))
                 : null;
 
             await _realtimeNotifier.SendPaymentSucceededAsync(payment.CustomerId, new
@@ -1866,7 +1869,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             try
             {
                 var customerName = customer?.FullName ?? "Valued Customer";
-                var subject = $"[Three Knight Storage] Reservation Confirmed - Code: {reservation.ReservationCode}";
+                var subject = $"[{_brandingSettings.BrandName}] Reservation Confirmed - Code: {reservation.ReservationCode}";
                 var body = $@"
                     <h3>Dear {customerName},</h3>
                     <p>Thank you for completing your payment for your storage unit reservation!</p>
@@ -1879,7 +1882,7 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                         <li><strong>Start Date:</strong> {reservation.StartDate:yyyy-MM-dd}</li>
                     </ul>
                     <p><strong>Check-In Instructions:</strong> Please present your national ID/Passport and your Reservation Code on your mobile app when visiting our facility for handover as per BR-RSV-04.</p>
-                    <p>Best regards,<br/>Three Knight Storage Support Team</p>";
+                    <p>Best regards,<br/>{_brandingSettings.SupportTeamName}</p>";
 
                 await _emailService.SendEmailAsync(customerEmail, subject, body, cancellationToken);
             }
@@ -1946,13 +1949,13 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             try
             {
                 var customerName = customer?.FullName ?? "Valued Customer";
-                var subject = $"[Three Knight Storage] Payment Recorded for Reservation {reservation.ReservationCode} (Action Required)";
+                var subject = $"[{_brandingSettings.BrandName}] Payment Recorded for Reservation {reservation.ReservationCode} (Action Required)";
                 var body = $@"
                     <h3>Dear {customerName},</h3>
                     <p>We have successfully received your payment of <strong>{payment.Amount:N0} VND</strong> via {payment.Provider}.</p>
                     <p>However, the temporary hold period for reservation <strong>{reservation.ReservationCode}</strong> had expired before the transaction was confirmed, and the unit was released back to inventory per BR-RSV-01.</p>
                     <p>Our Customer Support team will reach out to you within 24 business hours to reassign an equivalent available storage unit or provide a full 100% refund.</p>
-                    <p>Best regards,<br/>Three Knight Storage Support Team</p>";
+                    <p>Best regards,<br/>{_brandingSettings.SupportTeamName}</p>";
 
                 await _emailService.SendEmailAsync(userEmail, subject, body, ct);
             }

@@ -1,3 +1,5 @@
+using ThreeKnightStorage.Domain.Constants;
+
 namespace ThreeKnightStorage.Application.Settings;
 
 public class PaymentSettings
@@ -31,10 +33,13 @@ public class PayOsConfig
     public string ClientId { get; set; } = string.Empty;
     public string ApiKey { get; set; } = string.Empty;
     public string ChecksumKey { get; set; } = string.Empty;
-    public string BaseUrl { get; set; } = "https://api-merchant.payos.vn";
+    public string BaseUrl { get; set; } = PayOsConstants.DefaultBaseUrl;
     public string ReturnUrl { get; set; } = "http://localhost:5174/checkout";
     public string CancelUrl { get; set; } = "http://localhost:5174/checkout";
-    public string InvoicePrefix { get; set; } = "DH";
+    public string InvoicePrefix { get; set; } = PayOsConstants.DefaultInvoicePrefix;
+    public string QrImageBaseUrl { get; set; } = PayOsConstants.DefaultQrImageBaseUrl;
+    public string QrImageTemplate { get; set; } = PayOsConstants.DefaultQrImageTemplate;
+    public int MaxDescriptionLength { get; set; } = PayOsConstants.MaxDescriptionLength;
 
     public bool IsConfigured =>
         IsRealSetting(ClientId) &&

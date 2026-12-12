@@ -203,7 +203,7 @@ public partial class FacilityStaffService : IFacilityStaffService
         }
 
         var normalizedStatus = request.Status?.Trim().ToLowerInvariant();
-        if (normalizedStatus == "completed" || normalizedStatus == "resolved")
+        if (normalizedStatus == InspectionStatusConstants.Completed || normalizedStatus == TicketStatusConstants.Resolved)
         {
             normalizedStatus = "done";
         }

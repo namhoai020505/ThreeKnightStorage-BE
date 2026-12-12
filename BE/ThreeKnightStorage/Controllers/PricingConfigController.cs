@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
@@ -9,8 +11,12 @@ using ThreeKnightStorage.Infrastructure.Persistence;
 namespace ThreeKnightStorage.Controllers;
 
 [ApiController]
-public sealed class PricingConfigController(ThreeKnightStorageDbContext dbContext) : ControllerBase
+public sealed class PricingConfigController(
+    ThreeKnightStorageDbContext dbContext,
+    IOptions<PricingDefaultsSettings>? pricingDefaultsOptions = null) : ControllerBase
 {
+    private readonly PricingDefaultsSettings _pricingDefaults = pricingDefaultsOptions?.Value ?? new PricingDefaultsSettings();
+
     public sealed record UpdatePricingConfigRequest(decimal PricePerSquareMeter);
     public sealed record UpsertStorageCategoryRequest(string Name, decimal SurchargeAmount, bool IsActive = true);
 
@@ -22,26 +28,39 @@ public sealed class PricingConfigController(ThreeKnightStorageDbContext dbContex
         var config = await dbContext.PricingConfigs.OrderBy(x => x.Id).FirstOrDefaultAsync(ct);
         if (config == null)
         {
-            config = new PricingConfig { PricePerSquareMeter = 100m, UpdatedAt = DateTimeOffset.UtcNow };
-            dbContext.PricingConfigs.Add(config);
-            await dbContext.SaveChangesAsync(ct);
+            config = new PricingConfig
+            {
+                PricePerSquareMeter = Math.Max(0m, _pricingDefaults.DefaultPricePerSquareMeter),
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            if (_pricingDefaults.AutoSeedWhenEmpty)
+            {
+                dbContext.PricingConfigs.Add(config);
+                await dbContext.SaveChangesAsync(ct);
+            }
         }
 
         var categories = await dbContext.StorageCategories.OrderBy(x => x.Id).ToListAsync(ct);
-        if (categories.Count == 0)
+        if (categories.Count == 0 && _pricingDefaults.AutoSeedWhenEmpty && _pricingDefaults.DefaultCategories.Count > 0)
         {
-            var defaultCategories = new List<StorageCategory>
+            var now = DateTimeOffset.UtcNow;
+            var defaultCategories = _pricingDefaults.DefaultCategories
+                .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+                .Select(c => new StorageCategory
+                {
+                    Name = c.Name.Trim(),
+                    SurchargeAmount = Math.Max(0m, c.SurchargeAmount),
+                    IsActive = c.IsActive,
+                    CreatedAt = now
+                })
+                .ToList();
+
+            if (defaultCategories.Count > 0)
             {
-                new() { Name = "Kho hàng khô", SurchargeAmount = 0m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
-                new() { Name = "Kho mát điều hòa", SurchargeAmount = 500m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
-                new() { Name = "Kho lạnh / Thủy hải sản", SurchargeAmount = 1000m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
-                new() { Name = "Kho hóa chất", SurchargeAmount = 2000m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
-                new() { Name = "Kho sưởi ấm", SurchargeAmount = 800m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow },
-                new() { Name = "Kho tài liệu / Hồ sơ", SurchargeAmount = 300m, IsActive = true, CreatedAt = DateTimeOffset.UtcNow }
-            };
-            dbContext.StorageCategories.AddRange(defaultCategories);
-            await dbContext.SaveChangesAsync(ct);
-            categories = defaultCategories;
+                dbContext.StorageCategories.AddRange(defaultCategories);
+                await dbContext.SaveChangesAsync(ct);
+                categories = defaultCategories;
+            }
         }
 
         return Ok(ApiResponse<object>.Ok(new

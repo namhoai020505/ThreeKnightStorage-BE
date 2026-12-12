@@ -555,6 +555,5 @@ public sealed class OperationsController(
 
     private bool IsBusinessOperationsManager() =>
         User.IsInRole(RoleConstants.BusinessOperationsManager) ||
-        User.IsInRole("BusinessOperationsManager") ||
-        User.IsInRole("business_operations_manager");
+        User.IsInRole(RoleConstants.BusinessOperationsManagerClaimAlias);
 }

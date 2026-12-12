@@ -21,7 +21,8 @@ public class ReservationHoldExpiryWorker(
             logger.LogInformation("ReservationHoldExpiryWorker started (Interval: {Interval}s, Max hold: {Hold}m per BR-RSV-01)",
                 _settings.ExpiryCheckIntervalSeconds, _settings.HoldDurationMinutes);
 
-            var interval = TimeSpan.FromSeconds(Math.Max(10, _settings.ExpiryCheckIntervalSeconds));
+            var minInterval = Math.Max(1, _settings.MinExpiryCheckIntervalSeconds);
+            var interval = TimeSpan.FromSeconds(Math.Max(minInterval, _settings.ExpiryCheckIntervalSeconds));
 
             while (!stoppingToken.IsCancellationRequested)
             {
