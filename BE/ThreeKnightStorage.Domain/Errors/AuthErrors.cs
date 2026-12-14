@@ -66,6 +66,12 @@ public static class AuthErrors
     public static readonly Error UserTokenInvalid =
         Error.Unauthorized("Auth.UserTokenInvalid", "Cannot authenticate user identity from token.");
 
+    public static readonly Error EncryptionKeyExpired =
+        Error.Conflict("Auth.EncryptionKeyExpired", "Khóa mã hóa phiên đăng nhập đã được làm mới. Vui lòng thử lại.");
+
+    public static readonly Error InvalidEncryptedPayload =
+        Error.Validation("Auth.InvalidEncryptedPayload", "Dữ liệu mật khẩu mã hóa không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.");
+
     // ── Dynamic OTP throttle errors (require runtime values) ───────────────
     public static Error OtpLockedOut(long remainingMinutes) =>
         Error.TooManyRequests("Auth.OtpLockedOut",

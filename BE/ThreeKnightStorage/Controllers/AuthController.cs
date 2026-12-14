@@ -15,16 +15,35 @@ public class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;
     private readonly OtpSettings _otpSettings;
+    private readonly IAuthPayloadCryptoService? _payloadCryptoService;
     private readonly ILogger<AuthController> _logger;
 
     public AuthController(
         IAuthService authService,
         ILogger<AuthController> logger,
-        IOptions<OtpSettings>? otpOptions = null)
+        IOptions<OtpSettings>? otpOptions = null,
+        IAuthPayloadCryptoService? payloadCryptoService = null)
     {
         _authService = authService;
         _logger = logger;
         _otpSettings = otpOptions?.Value ?? new OtpSettings();
+        _payloadCryptoService = payloadCryptoService;
+    }
+
+    /// <summary>
+    /// Retrieve the RSA-OAEP public key used by the frontend to encrypt password fields before submission.
+    /// </summary>
+    [HttpGet("public-key")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<AuthPublicKeyResponse>), StatusCodes.Status200OK)]
+    public IActionResult GetPublicKey()
+    {
+        Response.Headers.CacheControl = "no-store";
+
+        var response = _payloadCryptoService?.GetPublicKey()
+            ?? new AuthPublicKeyResponse(false, string.Empty, string.Empty, string.Empty);
+
+        return Ok(ApiResponse<AuthPublicKeyResponse>.Ok(response, "Auth public encryption key retrieved successfully."));
     }
 
     /// <summary>
@@ -49,6 +68,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request, CancellationToken cancellationToken)
     {
+        Response.Headers.CacheControl = "no-store";
         var response = await _authService.VerifyOtpAsync(request, cancellationToken);
         return Ok(ApiResponse<AuthResponse>.Ok(response, "OTP verification successful. Your account has been activated."));
     }
@@ -75,6 +95,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request, CancellationToken cancellationToken)
     {
+        Response.Headers.CacheControl = "no-store";
         var response = await _authService.LoginAsync(request, cancellationToken, GetClientIp(), GetUserAgent());
         return Ok(ApiResponse<AuthResponse>.Ok(response, "Login successful."));
     }
@@ -88,6 +109,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GoogleLogin([FromBody] GoogleLoginRequest request, CancellationToken cancellationToken)
     {
+        Response.Headers.CacheControl = "no-store";
         var response = await _authService.GoogleLoginAsync(request, cancellationToken, GetClientIp(), GetUserAgent());
         return Ok(ApiResponse<AuthResponse>.Ok(response, "Google login successful."));
     }
@@ -102,6 +124,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetCurrentUser(CancellationToken cancellationToken)
     {
+        Response.Headers.CacheControl = "no-store";
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrEmpty(userIdClaim) || !long.TryParse(userIdClaim, out var userId))
         {

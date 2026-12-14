@@ -1,13 +1,13 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Application.Settings;
-using ThreeKnightStorage.Domain.Entities;
-
 using ThreeKnightStorage.Domain.Constants;
+using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Enums;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
@@ -19,16 +19,26 @@ public class JwtTokenService : IJwtTokenService
     public JwtTokenService(IOptions<JwtSettings> jwtOptions)
     {
         _jwtSettings = jwtOptions.Value;
-        if (string.IsNullOrWhiteSpace(_jwtSettings.Secret) || _jwtSettings.Secret.Length < 32)
+        if (string.IsNullOrWhiteSpace(_jwtSettings.Secret) || _jwtSettings.Secret.Length < SecurityConstants.MinSigningKeyLength)
         {
-            throw new InvalidOperationException("JwtSettings:Secret must be configured and at least 32 characters long.");
+            throw new InvalidOperationException($"JwtSettings:Secret must be configured and at least {SecurityConstants.MinSigningKeyLength} characters long.");
         }
+    }
+
+    public static byte[] ResolveEncryptionKeyBytes(JwtSettings settings)
+    {
+        var seed = !string.IsNullOrWhiteSpace(settings.EncryptionKey) &&
+                   settings.EncryptionKey != SecurityConstants.PlaceholderSecretValue
+            ? settings.EncryptionKey.Trim()
+            : $"jwe-enc-v1:{settings.Secret}";
+
+        return SHA256.HashData(Encoding.UTF8.GetBytes(seed));
     }
 
     public string GenerateToken(User user, IEnumerable<string> roles, string? fullName = null)
     {
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
-        var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
+        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
 
         var claims = new List<Claim>
         {
@@ -52,17 +62,32 @@ public class JwtTokenService : IJwtTokenService
             }
         }
 
-        var expires = DateTime.UtcNow.AddMinutes(_jwtSettings.AccessTokenMinutes > 0 ? _jwtSettings.AccessTokenMinutes : AuthConstants.DefaultAccessTokenMinutes);
+        var now = DateTime.UtcNow;
+        var expires = now.AddMinutes(_jwtSettings.AccessTokenMinutes > 0
+            ? _jwtSettings.AccessTokenMinutes
+            : AuthConstants.DefaultAccessTokenMinutes);
 
-        var token = new JwtSecurityToken(
-            issuer: _jwtSettings.Issuer,
-            audience: _jwtSettings.Audience,
-            claims: claims,
-            notBefore: DateTime.UtcNow,
-            expires: expires,
-            signingCredentials: credentials
-        );
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = _jwtSettings.Issuer,
+            Audience = _jwtSettings.Audience,
+            Subject = new ClaimsIdentity(claims),
+            NotBefore = now,
+            IssuedAt = now,
+            Expires = expires,
+            SigningCredentials = signingCredentials
+        };
 
-        return new JwtSecurityTokenHandler().WriteToken(token);
+        if (_jwtSettings.EncryptToken)
+        {
+            var encryptionKey = new SymmetricSecurityKey(ResolveEncryptionKeyBytes(_jwtSettings));
+            descriptor.EncryptingCredentials = new EncryptingCredentials(
+                encryptionKey,
+                SecurityAlgorithms.Aes256KW,
+                SecurityAlgorithms.Aes256CbcHmacSha512);
+        }
+
+        var handler = new JwtSecurityTokenHandler();
+        return handler.CreateEncodedJwt(descriptor);
     }
 }

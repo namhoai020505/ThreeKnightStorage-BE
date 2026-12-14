@@ -250,6 +250,8 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
         {
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.Secret)),
+            TokenDecryptionKey = new SymmetricSecurityKey(
+                ThreeKnightStorage.Infrastructure.Services.JwtTokenService.ResolveEncryptionKeyBytes(jwtSettings)),
             ValidateIssuer = !string.IsNullOrWhiteSpace(jwtSettings.Issuer),
             ValidIssuer = jwtSettings.Issuer,
             ValidateAudience = !string.IsNullOrWhiteSpace(jwtSettings.Audience),
