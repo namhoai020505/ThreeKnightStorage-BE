@@ -130,7 +130,8 @@ public sealed class ResetPasswordRequestValidator : AbstractValidator<ResetPassw
             .NotEmpty().WithMessage("Vui lòng xác nhận lại mật khẩu mới.")
             .Equal(x => x.NewPassword)
             .When(x => string.IsNullOrEmpty(x.NewPassword) ||
-                       !x.NewPassword.StartsWith(SecurityConstants.EncryptedPasswordPrefix, StringComparison.Ordinal))
+                       (!x.NewPassword.StartsWith(SecurityConstants.EncryptedPasswordPrefix, StringComparison.Ordinal) &&
+                        !x.NewPassword.StartsWith(SecurityConstants.EncryptedPasswordV2Prefix, StringComparison.Ordinal)))
             .WithMessage("Mật khẩu xác nhận không khớp với mật khẩu mới.");
     }
 }

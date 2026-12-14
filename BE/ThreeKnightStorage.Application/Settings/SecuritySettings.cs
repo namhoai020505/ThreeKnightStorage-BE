@@ -12,6 +12,7 @@ public sealed class SecuritySettings
     public int MinSigningKeyLength { get; set; } = SecurityConstants.MinSigningKeyLength;
     public string DefaultFallbackIpAddress { get; set; } = SecurityConstants.DefaultFallbackIpAddress;
     public bool EnableAuthPayloadEncryption { get; set; } = true;
+    public string AuthEncryptionKeySeed { get; set; } = string.Empty;
     public string AuthEncryptionPrivateKeyPem { get; set; } = string.Empty;
     public int AuthPayloadMaxAgeSeconds { get; set; } = SecurityConstants.DefaultAuthPayloadMaxAgeSeconds;
     public bool MaskIdentityNumberInAuthResponse { get; set; } = true;
