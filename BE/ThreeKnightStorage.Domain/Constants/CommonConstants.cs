@@ -65,6 +65,11 @@ public static class SecurityConstants
     public const string PinProtectionKeyEnvVar = "PIN_PROTECTION_KEY";
     public const string PlaceholderSecretValue = "__SET_VIA_ENVIRONMENT_OR_SECRETS__";
     public const string DefaultFallbackIpAddress = "127.0.0.1";
+    public const int AuthRsaKeySizeBits = 2048;
+    public const int DefaultAuthPayloadMaxAgeSeconds = 300;
+    public const string EncryptedPasswordPrefix = "enc:v1:";
+    public const string AuthPublicKeyAlgorithm = "RSA-OAEP-256";
+    public const int IdentityNumberVisibleSuffixLength = 4;
 }
 
 public static class PaginationConstants

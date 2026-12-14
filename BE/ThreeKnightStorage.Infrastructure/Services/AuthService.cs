@@ -23,6 +23,8 @@ public class AuthService : IAuthService
     private readonly IGoogleAuthService _googleAuthService;
     private readonly OtpSettings _otpSettings;
     private readonly JwtSettings _jwtSettings;
+    private readonly SecuritySettings _securitySettings;
+    private readonly IAuthPayloadCryptoService? _payloadCryptoService;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
@@ -33,7 +35,9 @@ public class AuthService : IAuthService
         IGoogleAuthService googleAuthService,
         IOptions<OtpSettings> otpOptions,
         IOptions<JwtSettings> jwtOptions,
-        ILogger<AuthService> logger)
+        ILogger<AuthService> logger,
+        IAuthPayloadCryptoService? payloadCryptoService = null,
+        IOptions<SecuritySettings>? securityOptions = null)
     {
         _dbContext = dbContext;
         _jwtTokenService = jwtTokenService;
@@ -42,12 +46,15 @@ public class AuthService : IAuthService
         _googleAuthService = googleAuthService;
         _otpSettings = otpOptions.Value;
         _jwtSettings = jwtOptions.Value;
+        _securitySettings = securityOptions?.Value ?? new SecuritySettings();
+        _payloadCryptoService = payloadCryptoService;
         _logger = logger;
     }
 
     public async Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default, string? ipAddress = null, string? userAgent = null)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var plainPassword = DecryptIncomingPassword(request.Password);
 
         var user = await _dbContext.Users
             .Include(u => u.CustomerProfile)
@@ -65,7 +72,7 @@ public class AuthService : IAuthService
         bool isPasswordValid = false;
         try
         {
-            isPasswordValid = BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash);
+            isPasswordValid = BCrypt.Net.BCrypt.Verify(plainPassword, user.PasswordHash);
         }
         catch
         {
@@ -123,8 +130,14 @@ public class AuthService : IAuthService
             }
         }
 
+        var plainPassword = DecryptIncomingPassword(request.Password);
+        if (string.IsNullOrEmpty(plainPassword) || plainPassword.Length < AdminConstants.MinPasswordLength)
+        {
+            throw AppException.FromError(AuthErrors.PasswordTooShort);
+        }
+
         var now = DateTimeOffset.UtcNow;
-        var hashedPassword = BCrypt.Net.BCrypt.HashPassword(request.Password);
+        var hashedPassword = BCrypt.Net.BCrypt.HashPassword(plainPassword);
 
         if (existingUser != null)
         {
@@ -577,7 +590,11 @@ public class AuthService : IAuthService
 
     public async Task ChangePasswordAsync(long userId, ChangePasswordRequest request, CancellationToken cancellationToken = default)
     {
-        ValidateNewPasswordFormat(request.NewPassword, request.ConfirmNewPassword);
+        var currentPassword = DecryptIncomingPassword(request.CurrentPassword);
+        var newPassword = DecryptIncomingPassword(request.NewPassword);
+        var confirmNewPassword = DecryptIncomingPassword(request.ConfirmNewPassword);
+
+        ValidateNewPasswordFormat(newPassword, confirmNewPassword);
 
         var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
         if (user == null)
@@ -585,17 +602,17 @@ public class AuthService : IAuthService
             throw AppException.FromError(AuthErrors.UserNotFound);
         }
 
-        if (!TryVerifyPasswordHash(request.CurrentPassword, user.PasswordHash))
+        if (!TryVerifyPasswordHash(currentPassword, user.PasswordHash))
         {
             throw AppException.FromError(AuthErrors.CurrentPasswordIncorrect);
         }
 
-        if (TryVerifyPasswordHash(request.NewPassword, user.PasswordHash))
+        if (TryVerifyPasswordHash(newPassword, user.PasswordHash))
         {
             throw AppException.FromError(AuthErrors.NewPasswordSameAsOld);
         }
 
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
@@ -667,9 +684,11 @@ public class AuthService : IAuthService
         string? ipAddress = null)
     {
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var newPassword = DecryptIncomingPassword(request.NewPassword);
+        var confirmNewPassword = DecryptIncomingPassword(request.ConfirmNewPassword);
 
         // Validate new password format before consuming/counting OTP attempts.
-        ValidateNewPasswordFormat(request.NewPassword, request.ConfirmNewPassword);
+        ValidateNewPasswordFormat(newPassword, confirmNewPassword);
 
         if (_otpService.IsLockedOut(normalizedEmail, OtpConstants.Purposes.ForgotPassword))
         {
@@ -703,13 +722,13 @@ public class AuthService : IAuthService
             throw AppException.FromError(AuthErrors.OtpInvalidOrExpired);
         }
 
-        if (TryVerifyPasswordHash(request.NewPassword, user.PasswordHash))
+        if (TryVerifyPasswordHash(newPassword, user.PasswordHash))
         {
             throw AppException.FromError(AuthErrors.NewPasswordSameAsOld);
         }
 
         var now = DateTimeOffset.UtcNow;
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
         user.UpdatedAt = now;
 
         var primaryRole = user.UserRoleUsers
@@ -989,13 +1008,17 @@ public class AuthService : IAuthService
             ? await GetOverdueRentSummaryAsync(user.Id, cancellationToken)
             : (HasOverdue: false, TotalAmount: 0m, AgreementCount: 0);
 
+        var identityNumber = _securitySettings.MaskIdentityNumberInAuthResponse
+            ? MaskIdentityNumber(user.CustomerProfile?.IdentityNumber)
+            : user.CustomerProfile?.IdentityNumber;
+
         return new AuthUserDto
         {
             Id = user.Id,
             Email = user.Email,
             FullName = fullName,
             PhoneNumber = user.PhoneNumber,
-            IdentityNumber = user.CustomerProfile?.IdentityNumber,
+            IdentityNumber = identityNumber,
             Address = user.CustomerProfile?.Address,
             EditsUsedThisMonth = editsUsed,
             RemainingEditsThisMonth = Math.Max(0, 2 - editsUsed),
@@ -1010,6 +1033,24 @@ public class AuthService : IAuthService
             AssignedFacilityIds = assignedFacilityIds,
             Status = user.Status
         };
+    }
+
+    private string DecryptIncomingPassword(string rawPassword) =>
+        _payloadCryptoService is null
+            ? rawPassword
+            : _payloadCryptoService.DecryptPassword(rawPassword);
+
+    internal static string? MaskIdentityNumber(string? identityNumber)
+    {
+        if (string.IsNullOrWhiteSpace(identityNumber))
+            return null;
+
+        var trimmed = identityNumber.Trim();
+        var visible = SecurityConstants.IdentityNumberVisibleSuffixLength;
+        if (trimmed.Length <= visible)
+            return new string('*', trimmed.Length);
+
+        return string.Concat(new string('*', trimmed.Length - visible), trimmed[^visible..]);
     }
 
     private static List<string> ExtractRawRoles(User user)

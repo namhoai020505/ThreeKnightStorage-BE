@@ -76,6 +76,7 @@ public static class DependencyInjection
         }
         PinProtectionHelper.Configure(securitySettings);
 
+        services.AddSingleton<IAuthPayloadCryptoService, AuthPayloadCryptoService>();
         services.AddScoped<IJwtTokenService, JwtTokenService>();
         services.AddScoped<IEmailService, EmailService>();
         services.AddScoped<IOtpService, OtpService>();

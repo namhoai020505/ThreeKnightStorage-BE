@@ -119,6 +119,8 @@ public sealed class ResetPasswordRequestValidator : AbstractValidator<ResetPassw
         RuleFor(x => x.ConfirmNewPassword)
             .NotEmpty().WithMessage("Vui lòng xác nhận lại mật khẩu mới.")
             .Equal(x => x.NewPassword)
+            .When(x => string.IsNullOrEmpty(x.NewPassword) ||
+                       !x.NewPassword.StartsWith(SecurityConstants.EncryptedPasswordPrefix, StringComparison.Ordinal))
             .WithMessage("Mật khẩu xác nhận không khớp với mật khẩu mới.");
     }
 }
