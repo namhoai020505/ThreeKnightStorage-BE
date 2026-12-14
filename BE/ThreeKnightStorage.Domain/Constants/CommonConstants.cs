@@ -68,7 +68,10 @@ public static class SecurityConstants
     public const int AuthRsaKeySizeBits = 2048;
     public const int DefaultAuthPayloadMaxAgeSeconds = 300;
     public const string EncryptedPasswordPrefix = "enc:v1:";
+    public const string EncryptedPasswordV2Prefix = "enc:v2:";
     public const string AuthPublicKeyAlgorithm = "RSA-OAEP-256";
+    public const string AuthPublicKeyV2Algorithm = "ECDH-P256-AES-256-GCM";
+    public const string AuthHkdfInfoV2 = "threeknight.auth.v2";
     public const int IdentityNumberVisibleSuffixLength = 4;
 }
 
