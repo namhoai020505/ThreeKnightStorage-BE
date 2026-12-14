@@ -25,6 +25,13 @@ public static class AuthErrors
     public static readonly Error IdentityNumberAlreadyInUse =
         Error.Conflict("Auth.IdentityNumberAlreadyInUse", "Số CCCD này đã được đăng ký cho một tài khoản khác.");
 
+    public static Error InvalidIdentityNumberFormat(string? detail = null) =>
+        Error.Validation(
+            "Auth.InvalidIdentityNumberFormat",
+            string.IsNullOrWhiteSpace(detail)
+                ? "Số CCCD không đúng định dạng 12 chữ số hợp lệ theo quy định."
+                : detail);
+
     public static readonly Error AccountAlreadyActivated =
         Error.Conflict("Auth.AccountAlreadyActivated", "Your account is already activated. Please log in.");
 

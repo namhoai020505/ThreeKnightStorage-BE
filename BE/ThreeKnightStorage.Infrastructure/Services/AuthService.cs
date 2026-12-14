@@ -5,6 +5,7 @@ using ThreeKnightStorage.Application.DTOs;
 using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Auth;
+using ThreeKnightStorage.Domain.Common;
 using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Enums;
@@ -120,14 +121,16 @@ public class AuthService : IAuthService
         var normalizedIdentity = request.IdentityNumber?.Trim() ?? string.Empty;
         var normalizedPhone = request.PhoneNumber?.Trim() ?? string.Empty;
 
-        if (!string.IsNullOrWhiteSpace(normalizedIdentity))
+        if (!VietnamCccdValidator.TryValidate(normalizedIdentity, out var cccdValidation))
         {
-            var cccdConflict = await _dbContext.CustomerProfiles
-                .AnyAsync(cp => cp.IdentityNumber == normalizedIdentity && (existingUser == null || cp.UserId != existingUser.Id), cancellationToken);
-            if (cccdConflict)
-            {
-                throw AppException.FromError(AuthErrors.IdentityNumberAlreadyInUse);
-            }
+            throw AppException.FromError(AuthErrors.InvalidIdentityNumberFormat(cccdValidation.ErrorMessage));
+        }
+
+        var cccdConflict = await _dbContext.CustomerProfiles
+            .AnyAsync(cp => cp.IdentityNumber == normalizedIdentity && (existingUser == null || cp.UserId != existingUser.Id), cancellationToken);
+        if (cccdConflict)
+        {
+            throw AppException.FromError(AuthErrors.IdentityNumberAlreadyInUse);
         }
 
         var plainPassword = DecryptIncomingPassword(request.Password);
@@ -527,6 +530,11 @@ public class AuthService : IAuthService
             }
             else
             {
+                if (!VietnamCccdValidator.TryValidate(trimmedCccd, out var cccdValidation))
+                {
+                    throw AppException.FromError(AuthErrors.InvalidIdentityNumberFormat(cccdValidation.ErrorMessage));
+                }
+
                 var cccdConflict = await _dbContext.CustomerProfiles
                     .AnyAsync(cp => cp.IdentityNumber == trimmedCccd && cp.UserId != userId, cancellationToken);
                 if (cccdConflict)

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Contracts.Auth;
 
@@ -20,7 +21,7 @@ public class RegisterRequest
     [Phone(ErrorMessage = "Invalid phone number format.")]
     public string PhoneNumber { get; set; } = string.Empty;
 
-    [Required(ErrorMessage = "Identity number (CCCD) is required.")]
-    [RegularExpression(@"^\d{9,12}$", ErrorMessage = "Identity number (CCCD) must be 9 to 12 digits.")]
+    [Required(ErrorMessage = "Vui lòng nhập số CCCD (12 chữ số).")]
+    [RegularExpression(VietnamCccdConstants.RegexPattern, ErrorMessage = "Số CCCD phải gồm đúng 12 chữ số (0–9).")]
     public string IdentityNumber { get; set; } = string.Empty;
 }

@@ -246,7 +246,7 @@ public sealed class AiSupportKnowledgeProvider(
     {
         sb.AppendLine("## 5. QUY TRÌNH NGHIỆP VỤ CHÍNH THỨC (CHỈ HƯỚNG DẪN, KHÔNG THỰC HIỆN THAY KHÁCH)");
         sb.AppendLine("1. Cách thuê kho:");
-        sb.AppendLine("   - Bước 1: Đăng ký tài khoản (Họ tên, SĐT, CCCD 9-12 chữ số, Email, Mật khẩu) và xác thực mã OTP gửi về email (hoặc đăng nhập Google).");
+        sb.AppendLine("   - Bước 1: Đăng ký tài khoản (Họ tên, SĐT, CCCD 12 chữ số hợp lệ theo chuẩn 63 tỉnh/thành, Email, Mật khẩu) và xác thực mã OTP gửi về email (hoặc đăng nhập Google).");
         sb.AppendLine("   - Bước 2: Xem cơ sở, chọn loại kho, ngày bắt đầu và số tháng thuê; dùng chức năng xem báo giá trực tuyến để kiểm tra tổng tiền thuê, tiền cọc, phí đặt chỗ, khuyến mãi (nếu có) và VAT.");
         sb.AppendLine("   - Bước 3: Tạo đơn đặt chỗ để giữ ô kho tạm thời và thanh toán online qua VietQR / PayOS / SePay trong thời gian giữ chỗ.");
         sb.AppendLine("   - Bước 4: Sau khi thanh toán thành công, đơn chuyển trạng thái xác nhận và hệ thống cấp mã QR Check-in.");

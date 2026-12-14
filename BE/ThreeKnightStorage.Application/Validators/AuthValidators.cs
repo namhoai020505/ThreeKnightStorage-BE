@@ -1,6 +1,7 @@
 using FluentValidation;
 using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Auth;
+using ThreeKnightStorage.Domain.Common;
 using ThreeKnightStorage.Domain.Constants;
 
 namespace ThreeKnightStorage.Application.Validators;
@@ -27,8 +28,17 @@ public sealed class RegisterRequestValidator : AbstractValidator<RegisterRequest
             .MaximumLength(20).WithMessage("Phone number cannot exceed 20 characters.");
 
         RuleFor(x => x.IdentityNumber)
-            .NotEmpty().WithMessage("Identity number (CCCD) is required.")
-            .Matches(@"^\d{9,12}$").WithMessage("Identity number (CCCD) must be 9 to 12 numeric digits.");
+            .NotEmpty().WithMessage("Vui lòng nhập số CCCD (12 chữ số).")
+            .Custom((identityNumber, context) =>
+            {
+                if (string.IsNullOrWhiteSpace(identityNumber))
+                    return;
+
+                if (!VietnamCccdValidator.TryValidate(identityNumber, out var result))
+                {
+                    context.AddFailure(result.ErrorMessage ?? "Số CCCD không đúng định dạng 12 chữ số hợp lệ.");
+                }
+            });
     }
 }
 
