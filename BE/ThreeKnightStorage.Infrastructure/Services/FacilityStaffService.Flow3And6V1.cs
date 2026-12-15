@@ -352,8 +352,12 @@ public partial class FacilityStaffService
 
             decimal totalDamage = 0m;
             bool hasNonZeroRepairDamage = false;
+            var fallbackPhotoUrl = request.PhotoUrls?.FirstOrDefault() ?? request.EvidenceUrls?.FirstOrDefault();
+            var explicitDamageCost = request.HasDamage == false
+                ? 0m
+                : Math.Max(0m, request.DamageCost ?? 0m);
 
-            if (request.DamageItems != null && request.DamageItems.Count > 0)
+            if (request.HasDamage != false && request.DamageItems != null && request.DamageItems.Count > 0)
             {
                 foreach (var di in request.DamageItems)
                 {
@@ -372,10 +376,31 @@ public partial class FacilityStaffService
                         ItemName = string.IsNullOrWhiteSpace(di.ItemName) ? "Inspection Item" : Truncate(di.ItemName, 150)!,
                         Condition = NormalizeInspectionItemCondition(di.Condition, charge),
                         Notes = Truncate(di.Notes, 255),
-                        PhotoUrl = Truncate(di.PhotoUrl, 255),
+                        PhotoUrl = Truncate(string.IsNullOrWhiteSpace(di.PhotoUrl) ? fallbackPhotoUrl : di.PhotoUrl, 255),
                         ChargeAmount = charge
                     });
                 }
+
+                if (explicitDamageCost > 0m && explicitDamageCost != totalDamage)
+                {
+                    totalDamage = explicitDamageCost;
+                    if (normalizedOverall is OverallConditionConstants.Damaged or OverallConditionConstants.Unsafe)
+                        hasNonZeroRepairDamage = true;
+                }
+            }
+            else if (request.HasDamage != false && explicitDamageCost > 0m)
+            {
+                totalDamage = explicitDamageCost;
+                hasNonZeroRepairDamage = true;
+                _dbContext.InspectionItems.Add(new InspectionItem
+                {
+                    InspectionId = inspection.Id,
+                    ItemName = "Hư hại tổng hợp khi trả kho",
+                    Condition = InspectionItemConditionConstants.Damaged,
+                    Notes = Truncate(request.Summary, 255),
+                    PhotoUrl = Truncate(fallbackPhotoUrl, 255),
+                    ChargeAmount = explicitDamageCost
+                });
             }
             else if (request.InspectionItems != null && request.InspectionItems.Count > 0)
             {

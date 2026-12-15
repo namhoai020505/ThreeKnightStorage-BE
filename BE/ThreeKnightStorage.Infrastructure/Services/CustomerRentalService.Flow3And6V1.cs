@@ -463,6 +463,16 @@ public partial class CustomerRentalService
         var tz = TimeZoneHelper.ResolveTimeZone(facilityTzStr, _rentalSettings.DefaultTimezone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).DateTime);
 
+        if (requestedMoveOutDate.HasValue)
+        {
+            if (requestedMoveOutDate.Value < today)
+                throw AppException.FromError(RentalErrors.InvalidMoveOutDate);
+
+            var maxAllowedMoveOutDate = agreement.EndDate >= today ? agreement.EndDate : today;
+            if (requestedMoveOutDate.Value > maxAllowedMoveOutDate)
+                throw AppException.FromError(RentalErrors.MoveOutDateExceedsEndDate(agreement.EndDate, today));
+        }
+
         var originalDeposit = agreement.DepositSnapshot > 0 ? agreement.DepositSnapshot : agreement.DepositBalance;
         var depositBalance = agreement.DepositBalance;
         var estimatedCleaning = 0m;

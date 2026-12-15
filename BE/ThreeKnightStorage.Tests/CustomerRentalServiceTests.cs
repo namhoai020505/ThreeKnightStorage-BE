@@ -1608,4 +1608,93 @@ public class CustomerRentalServiceTests
         Assert.Contains(vietnameseHolder, savedMoveOut.Reason);
         Assert.Contains(vietnameseBank, savedMoveOut.Reason);
     }
+
+    [Fact]
+    public async Task RequestMoveOutAsync_AndRefundPreview_RejectDateBeyondAgreementEndDate()
+    {
+        using var dbContext = CreateInMemoryDbContext();
+        long customerId = 1002;
+        long agreementId = 305;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var endDate = today.AddDays(3);
+
+        await dbContext.RentalAgreements.AddAsync(new RentalAgreement
+        {
+            Id = agreementId,
+            AgreementNo = "AGR-305",
+            CustomerId = customerId,
+            FacilityId = 1,
+            Status = RentalAgreementStatusConstants.ExpiringSoon,
+            StartDate = today.AddDays(-27),
+            EndDate = endDate,
+            MonthlyRateSnapshot = 900000,
+            DepositSnapshot = 900000,
+            DepositBalance = 900000,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = CreateService(dbContext);
+        var invalidDate = endDate.AddDays(10);
+
+        var moveOutEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            service.RequestMoveOutAsync(
+                customerId,
+                agreementId,
+                new RequestMoveOutRequest(invalidDate, "Quá hạn", "Vietcombank", "123456", "NGUYEN VAN A"),
+                CancellationToken.None));
+        Assert.Equal("Rental.MoveOutDateExceedsEndDate", moveOutEx.Error.Code);
+
+        var previewEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            service.GetRefundPreviewAsync(customerId, agreementId, invalidDate, CancellationToken.None));
+        Assert.Equal("Rental.MoveOutDateExceedsEndDate", previewEx.Error.Code);
+    }
+
+    [Fact]
+    public async Task RequestMoveOutAsync_WhenAlreadyRequested_UpdatesExistingRequestInPlace()
+    {
+        using var dbContext = CreateInMemoryDbContext();
+        long customerId = 1003;
+        long agreementId = 306;
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var endDate = today.AddDays(5);
+
+        await dbContext.RentalAgreements.AddAsync(new RentalAgreement
+        {
+            Id = agreementId,
+            AgreementNo = "AGR-306",
+            CustomerId = customerId,
+            FacilityId = 1,
+            Status = RentalAgreementStatusConstants.Active,
+            StartDate = today.AddDays(-25),
+            EndDate = endDate,
+            MonthlyRateSnapshot = 900000,
+            DepositSnapshot = 900000,
+            DepositBalance = 900000,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+
+        var service = CreateService(dbContext);
+
+        var first = await service.RequestMoveOutAsync(
+            customerId,
+            agreementId,
+            new RequestMoveOutRequest(today.AddDays(4), "Lần 1", "VCB", "111111", "KHACH A"),
+            CancellationToken.None);
+
+        var updated = await service.RequestMoveOutAsync(
+            customerId,
+            agreementId,
+            new RequestMoveOutRequest(today.AddDays(1), "Sửa ngày trả sớm", "TCB", "222222", "KHACH A"),
+            CancellationToken.None);
+
+        Assert.Equal(first.Id, updated.Id);
+        Assert.Equal(today.AddDays(1), updated.RequestedMoveOutDate);
+        Assert.Equal("TCB", updated.BankName);
+        Assert.Equal("222222", updated.BankAccountNo);
+        Assert.Equal(1, await dbContext.MoveOutRequests.CountAsync(m => m.AgreementId == agreementId));
+    }
 }

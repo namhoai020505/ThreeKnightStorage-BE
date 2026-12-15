@@ -131,6 +131,10 @@ public class StaffSubmitInspectionReportRequest
         get => PhotoUrls;
         set => PhotoUrls = value;
     }
+
+    public long? MoveOutRequestId { get; set; }
+
+    public long? AgreementId { get; set; }
 }
 
 public class StaffInspectionResultDto
@@ -153,6 +157,8 @@ public class StaffAssignedInspectionDto
 {
     public long Id { get; set; }
     public long InspectionId => Id;
+    public long? MoveOutRequestId { get; set; }
+    public bool HasExistingInspection { get; set; }
     public long AgreementId { get; set; }
     public string AgreementNo { get; set; } = string.Empty;
     public long FacilityId { get; set; }

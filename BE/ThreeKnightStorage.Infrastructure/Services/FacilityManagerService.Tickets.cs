@@ -1857,97 +1857,54 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
         var txRef = !string.IsNullOrWhiteSpace(request.TransactionReference)
-
             ? request.TransactionReference.Trim()
-
             : (!string.IsNullOrWhiteSpace(request.TransactionRef)
-
                 ? request.TransactionRef.Trim()
-
                 : $"FT{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
+        if (txRef.Length > 255)
+            txRef = txRef[..255];
 
-
-
-        var proofImg = !string.IsNullOrWhiteSpace(request.ProofImageUrl)
-
+        var rawProofImg = !string.IsNullOrWhiteSpace(request.ProofImageUrl)
             ? request.ProofImageUrl.Trim()
-
             : request.ProofUrl?.Trim();
-
-
+        var proofImg = !string.IsNullOrWhiteSpace(rawProofImg) && !rawProofImg.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            ? rawProofImg
+            : null;
 
         var noteText = !string.IsNullOrWhiteSpace(request.Note)
-
             ? request.Note.Trim()
-
             : request.Notes?.Trim();
 
-
-
         refund.Status = RefundStatusConstants.Completed;
-
         refund.Provider = RefundPayoutMethodConstants.BankTransfer;
-
         refund.ProviderRefundId = txRef;
-
         refund.RefundedAt = now;
-
         refund.UpdatedAt = now;
 
-
-
-        var approvalReason = System.Text.Json.JsonSerializer.Serialize(new
-
-        {
-
-            payoutMethod = RefundPayoutMethodConstants.BankTransfer,
-
-            transactionRef = txRef,
-
-            proofImageUrl = proofImg,
-
-            note = noteText
-
-        });
-
-
+        var approvalReason = BuildBoundedRefundApprovalReason(
+            RefundPayoutMethodConstants.BankTransfer,
+            txRef,
+            proofImg,
+            noteText);
 
         if (refund.RefundApproval == null)
-
         {
-
             refund.RefundApproval = new RefundApproval
-
             {
-
                 RefundId = refund.Id,
-
-                Decision = "completed",
-
+                Decision = ApprovalDecisionConstants.Approved,
                 DecidedBy = currentUserId,
-
                 Reason = approvalReason,
-
                 DecidedAt = now
-
             };
-
             _dbContext.RefundApprovals.Add(refund.RefundApproval);
-
         }
-
         else
-
         {
-
-            refund.RefundApproval.Decision = "completed";
-
+            refund.RefundApproval.Decision = ApprovalDecisionConstants.Approved;
             refund.RefundApproval.DecidedBy = currentUserId;
-
             refund.RefundApproval.Reason = approvalReason;
-
             refund.RefundApproval.DecidedAt = now;
-
         }
 
 
@@ -2052,8 +2009,47 @@ public partial class FacilityManagerService : IFacilityManagerService
             ProcessedAt = now,
 
             Message = "Đã xác nhận hoàn tất chuyển khoản tiền cọc cho khách hàng."
+        };
+    }
 
+    private static string BuildBoundedRefundApprovalReason(
+        string payoutMethod,
+        string? transactionRef,
+        string? proofImageUrl,
+        string? note)
+    {
+        var opts = new System.Text.Json.JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
+        string Serialize(string? img, string? n) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            payoutMethod,
+            transactionRef,
+            proofImageUrl = img,
+            note = n
+        }, opts);
+
+        var full = Serialize(proofImageUrl, note);
+        if (full.Length <= 255) return full;
+
+        var withoutNote = Serialize(proofImageUrl, null);
+        if (withoutNote.Length <= 255)
+        {
+            if (!string.IsNullOrEmpty(note))
+            {
+                var maxNoteLen = Math.Max(0, 255 - withoutNote.Length - 2);
+                if (maxNoteLen > 3)
+                {
+                    var trimmed = Serialize(proofImageUrl, note[..Math.Min(note.Length, maxNoteLen)]);
+                    if (trimmed.Length <= 255) return trimmed;
+                }
+            }
+            return withoutNote;
+        }
+
+        var minimal = Serialize(null, null);
+        return minimal.Length <= 255 ? minimal : $"payout:{payoutMethod}|ref:{transactionRef}"[..Math.Min(255, $"payout:{payoutMethod}|ref:{transactionRef}".Length)];
     }
 }
