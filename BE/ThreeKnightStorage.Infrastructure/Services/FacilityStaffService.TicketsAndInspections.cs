@@ -658,10 +658,16 @@ public partial class FacilityStaffService : IFacilityStaffService
             .Include(i => i.Agreement).ThenInclude(a => a!.Customer).ThenInclude(c => c.User)
             .Include(i => i.Agreement).ThenInclude(a => a!.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
             .Include(i => i.InspectionItems)
-            .Where(i => i.FacilityId == targetFacilityId);
+            .Where(i => i.FacilityId == targetFacilityId
+                     && i.InspectionType != InspectionTypeConstants.CheckIn);
 
         var inspections = await inspectionQuery.OrderByDescending(i => i.CreatedAt).ToListAsync(cancellationToken);
-        var inspectionByAgreement = inspections.Where(i => i.AgreementId.HasValue).GroupBy(i => i.AgreementId!.Value).ToDictionary(g => g.Key, g => g.First());
+        var inspectionByAgreement = inspections
+            .Where(i => i.AgreementId.HasValue
+                     && (string.Equals(i.InspectionType, InspectionTypeConstants.CheckOut, StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(i.InspectionType, "move_out", StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(i => i.AgreementId!.Value)
+            .ToDictionary(g => g.Key, g => g.First());
 
         var result = new List<StaffAssignedInspectionDto>();
 
@@ -689,6 +695,8 @@ public partial class FacilityStaffService : IFacilityStaffService
             result.Add(new StaffAssignedInspectionDto
             {
                 Id = insp?.Id ?? m.Id,
+                MoveOutRequestId = m.Id,
+                HasExistingInspection = insp != null,
                 AgreementId = m.AgreementId,
                 AgreementNo = m.Agreement.AgreementNo ?? string.Empty,
                 FacilityId = m.Agreement.FacilityId,
@@ -735,6 +743,8 @@ public partial class FacilityStaffService : IFacilityStaffService
             result.Add(new StaffAssignedInspectionDto
             {
                 Id = insp.Id,
+                MoveOutRequestId = null,
+                HasExistingInspection = true,
                 AgreementId = insp.AgreementId ?? 0,
                 AgreementNo = insp.Agreement?.AgreementNo ?? string.Empty,
                 FacilityId = insp.FacilityId,
@@ -786,25 +796,88 @@ public partial class FacilityStaffService : IFacilityStaffService
     {
         await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        var inspection = await _dbContext.Inspections
-            .Include(i => i.Agreement)
-                .ThenInclude(a => a!.Customer)
-            .Include(i => i.Agreement)
-                .ThenInclude(a => a!.UnitAllocations)
-                    .ThenInclude(ua => ua.StorageUnit)
-            .Include(i => i.Agreement)
-                .ThenInclude(a => a!.MoveOutRequest)
-            .FirstOrDefaultAsync(i => i.Id == inspectionId, cancellationToken);
+        Inspection? inspection = null;
+
+        if (request.MoveOutRequestId.HasValue)
+        {
+            var moveOutByReq = await _dbContext.MoveOutRequests
+                .Include(m => m.Agreement).ThenInclude(a => a.Customer)
+                .Include(m => m.Agreement).ThenInclude(a => a.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
+                .FirstOrDefaultAsync(m => m.Id == request.MoveOutRequestId.Value, cancellationToken);
+
+            if (moveOutByReq != null)
+            {
+                inspection = await _dbContext.Inspections
+                    .Include(i => i.InspectionItems)
+                    .Include(i => i.Agreement).ThenInclude(a => a!.Customer)
+                    .Include(i => i.Agreement).ThenInclude(a => a!.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
+                    .Include(i => i.Agreement).ThenInclude(a => a!.MoveOutRequest)
+                    .Where(i => i.AgreementId == moveOutByReq.AgreementId
+                             && (i.InspectionType == InspectionTypeConstants.CheckOut || i.InspectionType == "move_out"))
+                    .OrderByDescending(i => i.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (inspection == null)
+                {
+                    var agr = moveOutByReq.Agreement;
+                    var alloc = agr.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
+                        ?? agr.UnitAllocations.OrderByDescending(ua => ua.Id).FirstOrDefault();
+                    var storageUnitId = alloc?.StorageUnitId ?? throw AppException.FromError(StaffErrors.UnitNotFound);
+
+                    await EnsureStrictFacilityAccessAsync(employeeUserId, agr.FacilityId, cancellationToken);
+
+                    inspection = new Inspection
+                    {
+                        AgreementId = agr.Id,
+                        FacilityId = agr.FacilityId,
+                        StorageUnitId = storageUnitId,
+                        InspectedBy = employeeUserId,
+                        InspectionType = InspectionTypeConstants.CheckOut,
+                        Status = InspectionStatusConstants.Draft,
+                        OverallCondition = OverallConditionConstants.Good,
+                        Summary = "Tự động khởi tạo từ yêu cầu trả kho",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Agreement = agr
+                    };
+                    _dbContext.Inspections.Add(inspection);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+            }
+        }
 
         if (inspection == null)
         {
+            var directQuery = _dbContext.Inspections
+                .Include(i => i.Agreement)
+                    .ThenInclude(a => a!.Customer)
+                .Include(i => i.Agreement)
+                    .ThenInclude(a => a!.UnitAllocations)
+                        .ThenInclude(ua => ua.StorageUnit)
+                .Include(i => i.Agreement)
+                    .ThenInclude(a => a!.MoveOutRequest)
+                .Where(i => i.Id == inspectionId && i.InspectionType != InspectionTypeConstants.CheckIn);
+
+            if (request.AgreementId.HasValue)
+            {
+                directQuery = directQuery.Where(i => i.AgreementId == request.AgreementId.Value);
+            }
+
+            inspection = await directQuery.FirstOrDefaultAsync(cancellationToken);
+        }
+
+        if (inspection == null)
+        {
+            var targetAgreementId = request.AgreementId ?? inspectionId;
             inspection = await _dbContext.Inspections
                 .Include(i => i.InspectionItems)
                 .Include(i => i.Agreement).ThenInclude(a => a!.Customer)
                 .Include(i => i.Agreement).ThenInclude(a => a!.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
                 .Include(i => i.Agreement).ThenInclude(a => a!.MoveOutRequest)
-                .FirstOrDefaultAsync(i => i.AgreementId == inspectionId || 
-                    (i.Agreement != null && i.Agreement.MoveOutRequest != null && i.Agreement.MoveOutRequest.Id == inspectionId), cancellationToken);
+                .Where(i => (i.InspectionType == InspectionTypeConstants.CheckOut || i.InspectionType == "move_out")
+                         && (i.AgreementId == targetAgreementId
+                             || (i.Agreement != null && i.Agreement.MoveOutRequest != null && i.Agreement.MoveOutRequest.Id == inspectionId)))
+                .OrderByDescending(i => i.CreatedAt)
+                .FirstOrDefaultAsync(cancellationToken);
         }
 
         if (inspection == null)
@@ -812,7 +885,8 @@ public partial class FacilityStaffService : IFacilityStaffService
             var moveOutReq = await _dbContext.MoveOutRequests
                 .Include(m => m.Agreement).ThenInclude(a => a.Customer)
                 .Include(m => m.Agreement).ThenInclude(a => a.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
-                .FirstOrDefaultAsync(m => m.Id == inspectionId, cancellationToken);
+                .FirstOrDefaultAsync(m => m.Id == inspectionId
+                                       || (request.AgreementId.HasValue && m.AgreementId == request.AgreementId.Value), cancellationToken);
 
             if (moveOutReq != null)
             {
@@ -830,6 +904,7 @@ public partial class FacilityStaffService : IFacilityStaffService
                     StorageUnitId = storageUnitId,
                     InspectedBy = employeeUserId,
                     InspectionType = InspectionTypeConstants.CheckOut,
+                    Status = InspectionStatusConstants.Draft,
                     OverallCondition = OverallConditionConstants.Good,
                     Summary = "Tự động khởi tạo từ yêu cầu trả kho",
                     CreatedAt = DateTimeOffset.UtcNow,
@@ -1489,20 +1564,21 @@ public partial class FacilityStaffService : IFacilityStaffService
         refund.RefundedAt = now;
         refund.UpdatedAt = now;
 
-        var approvalReason = System.Text.Json.JsonSerializer.Serialize(new
-        {
-            payoutMethod = RefundPayoutMethodConstants.Cash,
-            receiptReference = request.ReceiptReference?.Trim(),
-            proofImageUrl = request.ProofImageUrl?.Trim(),
-            note = request.Note?.Trim()
-        });
+        var safeProofUrl = !string.IsNullOrWhiteSpace(request.ProofImageUrl) &&
+                           !request.ProofImageUrl.Trim().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            ? request.ProofImageUrl.Trim()
+            : null;
+        var approvalReason = BuildBoundedCashApprovalReason(
+            request.ReceiptReference?.Trim(),
+            safeProofUrl,
+            request.Note?.Trim());
 
         if (refund.RefundApproval == null)
         {
             refund.RefundApproval = new RefundApproval
             {
                 RefundId = refund.Id,
-                Decision = "completed",
+                Decision = ApprovalDecisionConstants.Approved,
                 DecidedBy = employeeUserId,
                 Reason = approvalReason,
                 DecidedAt = now
@@ -1511,7 +1587,7 @@ public partial class FacilityStaffService : IFacilityStaffService
         }
         else
         {
-            refund.RefundApproval.Decision = "completed";
+            refund.RefundApproval.Decision = ApprovalDecisionConstants.Approved;
             refund.RefundApproval.DecidedBy = employeeUserId;
             refund.RefundApproval.Reason = approvalReason;
             refund.RefundApproval.DecidedAt = now;
@@ -1548,5 +1624,45 @@ public partial class FacilityStaffService : IFacilityStaffService
             ProcessedAt = now,
             Message = "Đã chi trả tiền mặt tại quầy và tất toán hợp đồng thành công."
         };
+    }
+
+    private static string BuildBoundedCashApprovalReason(
+        string? receiptReference,
+        string? proofImageUrl,
+        string? note)
+    {
+        var opts = new System.Text.Json.JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
+
+        string Serialize(string? img, string? n) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            payoutMethod = RefundPayoutMethodConstants.Cash,
+            receiptReference,
+            proofImageUrl = img,
+            note = n
+        }, opts);
+
+        var full = Serialize(proofImageUrl, note);
+        if (full.Length <= 255) return full;
+
+        var withoutNote = Serialize(proofImageUrl, null);
+        if (withoutNote.Length <= 255)
+        {
+            if (!string.IsNullOrEmpty(note))
+            {
+                var maxNoteLen = Math.Max(0, 255 - withoutNote.Length - 2);
+                if (maxNoteLen > 3)
+                {
+                    var trimmed = Serialize(proofImageUrl, note[..Math.Min(note.Length, maxNoteLen)]);
+                    if (trimmed.Length <= 255) return trimmed;
+                }
+            }
+            return withoutNote;
+        }
+
+        var minimal = Serialize(null, null);
+        return minimal.Length <= 255 ? minimal : "payout:cash";
     }
 }

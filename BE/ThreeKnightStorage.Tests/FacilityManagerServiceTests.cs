@@ -1951,6 +1951,12 @@ public class FacilityManagerServiceTests
         var notif = await db.Notifications.FirstOrDefaultAsync(n => n.TemplateCode == "REFUND_PAYOUT_COMPLETED");
         Assert.NotNull(notif);
         Assert.Contains("TX-REF-999", notif.Payload);
+
+        var approval = await db.RefundApprovals.FirstOrDefaultAsync(a => a.RefundId == 99L);
+        Assert.NotNull(approval);
+        Assert.Equal(ApprovalDecisionConstants.Approved, approval!.Decision);
+        Assert.NotNull(approval.Reason);
+        Assert.True(approval.Reason!.Length <= 255, $"Approval reason length {approval.Reason.Length} exceeded 255");
     }
 
     [Fact]

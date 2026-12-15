@@ -1209,24 +1209,21 @@ public partial class CustomerRentalService : ICustomerRentalService
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tzMove).DateTime);
 
         if (request.RequestedMoveOutDate < today)
-
             throw AppException.FromError(RentalErrors.InvalidMoveOutDate);
 
+        var maxAllowedMoveOutDate = agreement.EndDate >= today ? agreement.EndDate : today;
+        if (request.RequestedMoveOutDate > maxAllowedMoveOutDate)
+            throw AppException.FromError(RentalErrors.MoveOutDateExceedsEndDate(agreement.EndDate, today));
 
+        var existingOpenMoveOut = await _dbContext.MoveOutRequests
+            .FirstOrDefaultAsync(m => m.AgreementId == agreementId && m.Status != MoveOutStatusConstants.Cancelled, cancellationToken);
 
-        var existingPendingMoveOut = await _dbContext.MoveOutRequests
-
-            .AnyAsync(m => m.AgreementId == agreementId && 
-
-                           (m.Status == MoveOutStatusConstants.Requested || m.Status == MoveOutStatusConstants.Scheduled), 
-
-                      cancellationToken);
-
-
-
-        if (existingPendingMoveOut)
-
+        if (existingOpenMoveOut != null &&
+            existingOpenMoveOut.Status != MoveOutStatusConstants.Requested &&
+            existingOpenMoveOut.Status != MoveOutStatusConstants.Scheduled)
+        {
             throw AppException.FromError(RentalErrors.MoveOutAlreadyRequested);
+        }
 
 
 
@@ -1298,22 +1295,38 @@ public partial class CustomerRentalService : ICustomerRentalService
                 moveOutReason = moveOutReason.Substring(0, 250);
             }
 
-            var moveOut = new MoveOutRequest
+            MoveOutRequest moveOut;
+            var isUpdatingExisting = existingOpenMoveOut != null;
+            if (existingOpenMoveOut != null)
             {
-                AgreementId = agreementId,
-                RequestedBy = customerId,
-                RequestedMoveOutDate = request.RequestedMoveOutDate,
-                Reason = moveOutReason,
-                BankName = bankName,
-                BankAccountNo = bankAccountNo,
-                BankAccountHolder = bankAccountHolder,
-                BankSubmittedAt = (!string.IsNullOrWhiteSpace(bankName) || !string.IsNullOrWhiteSpace(bankAccountNo)) ? nowMoveOut : null,
-                Status = MoveOutStatusConstants.Requested,
-                CreatedAt = nowMoveOut,
-                UpdatedAt = nowMoveOut
-            };
+                moveOut = existingOpenMoveOut;
+                moveOut.RequestedMoveOutDate = request.RequestedMoveOutDate;
+                moveOut.Reason = moveOutReason;
+                moveOut.BankName = bankName;
+                moveOut.BankAccountNo = bankAccountNo;
+                moveOut.BankAccountHolder = bankAccountHolder;
+                moveOut.BankSubmittedAt = (!string.IsNullOrWhiteSpace(bankName) || !string.IsNullOrWhiteSpace(bankAccountNo)) ? nowMoveOut : moveOut.BankSubmittedAt;
+                moveOut.UpdatedAt = nowMoveOut;
+            }
+            else
+            {
+                moveOut = new MoveOutRequest
+                {
+                    AgreementId = agreementId,
+                    RequestedBy = customerId,
+                    RequestedMoveOutDate = request.RequestedMoveOutDate,
+                    Reason = moveOutReason,
+                    BankName = bankName,
+                    BankAccountNo = bankAccountNo,
+                    BankAccountHolder = bankAccountHolder,
+                    BankSubmittedAt = (!string.IsNullOrWhiteSpace(bankName) || !string.IsNullOrWhiteSpace(bankAccountNo)) ? nowMoveOut : null,
+                    Status = MoveOutStatusConstants.Requested,
+                    CreatedAt = nowMoveOut,
+                    UpdatedAt = nowMoveOut
+                };
 
-            _dbContext.MoveOutRequests.Add(moveOut);
+                _dbContext.MoveOutRequests.Add(moveOut);
+            }
 
             var existingPendingRefund = await _dbContext.Refunds
                 .Where(r => r.AgreementId == agreementId && (r.Status == RefundStatusConstants.Pending || r.Status == RefundStatusConstants.Requested))
@@ -1340,7 +1353,10 @@ public partial class CustomerRentalService : ICustomerRentalService
                 agreement.FacilityId,
                 TimeSpan.FromDays(Math.Max(1, _rentalSettings.MoveOutQrTtlDays)));
 
-            await NotifyMoveOutRequestedAsync(agreement, moveOut, cancellationToken);
+            if (!isUpdatingExisting)
+            {
+                await NotifyMoveOutRequestedAsync(agreement, moveOut, cancellationToken);
+            }
 
             return new MoveOutResponseDto(
                 Id: moveOut.Id,

@@ -43,6 +43,15 @@ public static class RentalErrors
     public static readonly Error InvalidMoveOutDate =
         Error.Validation("Rental.InvalidMoveOutDate", "Requested move-out date cannot be earlier than today.");
 
+    public static Error MoveOutDateExceedsEndDate(DateOnly agreementEndDate, DateOnly today) =>
+        agreementEndDate >= today
+            ? Error.Validation(
+                "Rental.MoveOutDateExceedsEndDate",
+                $"Ngày trả kho không được vượt quá ngày kết thúc hợp đồng ({agreementEndDate:dd/MM/yyyy}). Vui lòng gia hạn hợp đồng nếu bạn muốn tiếp tục thuê.")
+            : Error.Validation(
+                "Rental.MoveOutDateExceedsEndDate",
+                $"Hợp đồng đã quá hạn từ ngày {agreementEndDate:dd/MM/yyyy}. Vui lòng chọn ngày trả kho là hôm nay ({today:dd/MM/yyyy}) hoặc gia hạn hợp đồng.");
+
     public static readonly Error MoveOutNotFound =
         Error.NotFound("Rental.MoveOutNotFound", "Move-out request was not found.");
 

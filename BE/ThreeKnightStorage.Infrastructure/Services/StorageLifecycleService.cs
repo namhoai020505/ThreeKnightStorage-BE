@@ -368,7 +368,11 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
                 .ThenBy(i => i.Id)
                 .ToList();
 
-            var expiredWithoutMoveOut = ag.EndDate < localToday && ag.MoveOutRequest == null;
+            var hasValidPendingOrCompletedMoveOut = ag.MoveOutRequest != null
+                && ag.MoveOutRequest.Status != MoveOutStatusConstants.Cancelled
+                && (ag.MoveOutRequest.Status == MoveOutStatusConstants.Completed
+                    || ag.MoveOutRequest.RequestedMoveOutDate >= localToday);
+            var expiredWithoutMoveOut = ag.EndDate < localToday && !hasValidPendingOrCompletedMoveOut;
 
             // Ensure overdue invoice exists if agreement is strictly past EndDate with no move-out and no unpaid invoice
             if (unpaidPastDue.Count == 0 && expiredWithoutMoveOut && ag.MonthlyRateSnapshot > 0)

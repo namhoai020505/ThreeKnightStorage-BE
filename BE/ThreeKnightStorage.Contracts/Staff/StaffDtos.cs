@@ -392,7 +392,11 @@ public record InspectMoveOutRequest(
     string? Summary = null,
     List<CreateHandoverInspectionItemRequest>? InspectionItems = null,
     string NextUnitStatus = "available",
-    List<StaffInspectionDamageItemDto>? DamageItems = null
+    List<StaffInspectionDamageItemDto>? DamageItems = null,
+    decimal? DamageCost = null,
+    bool? HasDamage = null,
+    List<string>? PhotoUrls = null,
+    List<string>? EvidenceUrls = null
 );
 
 public record InspectMoveOutResultDto(

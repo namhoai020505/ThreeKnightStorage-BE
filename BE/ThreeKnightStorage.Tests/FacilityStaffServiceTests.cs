@@ -1623,4 +1623,148 @@ public class FacilityStaffServiceTests
         Assert.Equal(RefundStatusConstants.Completed, updatedRefund.Status);
         Assert.Equal(RefundPayoutMethodConstants.Cash, updatedRefund.Provider);
     }
+
+    [Fact]
+    public async Task SubmitInspectionReport_WithMoveOutRequestId_DoesNotCollideWithUnrelatedCompletedInspectionId()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        db.Users.AddRange(
+            new User { Id = 3, Email = "staff@test.local", PasswordHash = "x", Status = "active" },
+            new User { Id = 10, Email = "custA@test.local", PasswordHash = "x", Status = "active" },
+            new User { Id = 11, Email = "custB@test.local", PasswordHash = "x", Status = "active" });
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 3, EmployeeCode = "EMP-3", FullName = "Staff A", EmploymentStatus = "active" });
+        db.CustomerProfiles.AddRange(
+            new CustomerProfile { UserId = 10, FullName = "Cust A" },
+            new CustomerProfile { UserId = 11, FullName = "Cust B" });
+        db.Facilities.Add(new Facility { Id = 1, Code = "FAC-1", Name = "HCM", AddressLine = "Addr", City = "HCM", Timezone = "Asia/Ho_Chi_Minh", Status = "active" });
+        db.StorageUnits.AddRange(
+            new StorageUnit { Id = 10, FacilityId = 1, UnitTypeId = 1, UnitCode = "A-10", PhysicalStatus = StorageUnitStatusConstants.Available, IsListed = true },
+            new StorageUnit { Id = 13, FacilityId = 1, UnitTypeId = 1, UnitCode = "B-101", PhysicalStatus = StorageUnitStatusConstants.Occupied, IsListed = true });
+
+        var agrOther = new RentalAgreement
+        {
+            Id = 7,
+            AgreementNo = "AGR-7",
+            CustomerId = 10,
+            FacilityId = 1,
+            PolicyVersionId = 1,
+            StartDate = today.AddDays(-30),
+            EndDate = today,
+            MonthlyRateSnapshot = 900000m,
+            DepositSnapshot = 900000m,
+            DepositBalance = 0m,
+            Status = RentalAgreementStatusConstants.Terminated,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var agrTarget = new RentalAgreement
+        {
+            Id = 9,
+            AgreementNo = "AGR-9",
+            CustomerId = 11,
+            FacilityId = 1,
+            PolicyVersionId = 1,
+            StartDate = today.AddDays(-30),
+            EndDate = today,
+            MonthlyRateSnapshot = 900000m,
+            DepositSnapshot = 900000m,
+            DepositBalance = 900000m,
+            Status = RentalAgreementStatusConstants.ExpiringSoon,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        db.RentalAgreements.AddRange(agrOther, agrTarget);
+        db.UnitAllocations.Add(new UnitAllocation
+        {
+            Id = 90,
+            AgreementId = 9,
+            StorageUnitId = 13,
+            AllocationKind = AllocationKindConstants.Rental,
+            AllocationStartDate = today.AddDays(-30),
+            AllocationEndDate = today,
+            Status = AllocationStatusConstants.Active,
+            CreatedAt = now
+        });
+
+        // Unrelated completed check-out inspection with Id = 9 (collides with MoveOutRequest.Id = 9)
+        // plus completed check-in inspection for Agreement 9 (must NOT be mistaken for check-out)
+        db.Inspections.AddRange(
+            new Inspection
+            {
+                Id = 9,
+                AgreementId = 7,
+                FacilityId = 1,
+                StorageUnitId = 10,
+                InspectedBy = 3,
+                InspectionType = InspectionTypeConstants.CheckOut,
+                Status = InspectionStatusConstants.Completed,
+                OverallCondition = OverallConditionConstants.Damaged,
+                InspectedAt = now.AddDays(-1),
+                CreatedAt = now.AddDays(-1)
+            },
+            new Inspection
+            {
+                Id = 12,
+                AgreementId = 9,
+                FacilityId = 1,
+                StorageUnitId = 13,
+                InspectedBy = 3,
+                InspectionType = InspectionTypeConstants.CheckIn,
+                Status = InspectionStatusConstants.Completed,
+                OverallCondition = OverallConditionConstants.Good,
+                InspectedAt = now.AddDays(-30),
+                CreatedAt = now.AddDays(-30)
+            });
+
+        db.MoveOutRequests.Add(new MoveOutRequest
+        {
+            Id = 9,
+            AgreementId = 9,
+            RequestedBy = 11,
+            RequestedMoveOutDate = today,
+            Status = MoveOutStatusConstants.Requested,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
+        {
+            Id = 309,
+            EmployeeId = 3,
+            FacilityId = 1,
+            AssignmentRole = RoleConstants.FacilityStaff,
+            StartsAt = now.AddDays(-5)
+        });
+        await db.SaveChangesAsync();
+
+        var service = new FacilityStaffService(db);
+
+        // 1. GetAssignedInspectionsAsync must NOT mistake check_in inspection (id=12) as completed check_out
+        var assigned = await service.GetAssignedInspectionsAsync(employeeUserId: 3, facilityId: 1);
+        var targetItem = Assert.Single(assigned, x => x.AgreementId == 9);
+        Assert.Equal("pending", targetItem.Status);
+        Assert.Equal(9L, targetItem.MoveOutRequestId);
+        Assert.False(targetItem.HasExistingInspection);
+
+        // 2. SubmitInspectionReportAsync with MoveOutRequestId = 9 must inspect Agreement 9 cleanly without 409 collision
+        var result = await service.SubmitInspectionReportAsync(
+            employeeUserId: 3,
+            inspectionId: 9,
+            new StaffSubmitInspectionReportRequest
+            {
+                MoveOutRequestId = 9,
+                AgreementId = 9,
+                OverallCondition = "Good",
+                DamageCost = 0m,
+                Summary = "Kho sạch sẽ"
+            });
+
+        Assert.Equal(9L, result.AgreementId);
+        Assert.Equal(900000m, result.RefundAmount);
+        Assert.Equal(0m, result.ExtraPenalty);
+    }
 }
