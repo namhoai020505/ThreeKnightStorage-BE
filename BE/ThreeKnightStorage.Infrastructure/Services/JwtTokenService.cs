@@ -35,6 +35,12 @@ public class JwtTokenService : IJwtTokenService
         return SHA256.HashData(Encoding.UTF8.GetBytes(seed));
     }
 
+    public string ComputeSecurityStamp(string? passwordHash)
+    {
+        var raw = $"rt-stamp-v1:{passwordHash ?? string.Empty}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)))[..16].ToLowerInvariant();
+    }
+
     public string GenerateToken(User user, IEnumerable<string> roles, string? fullName = null)
     {
         var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
@@ -46,7 +52,8 @@ public class JwtTokenService : IJwtTokenService
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Name, fullName ?? user.Email),
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
-            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new(AuthConstants.TokenUseClaimType, AuthConstants.AccessTokenUseClaimValue)
         };
 
         var emittedRoles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -78,16 +85,121 @@ public class JwtTokenService : IJwtTokenService
             SigningCredentials = signingCredentials
         };
 
-        if (_jwtSettings.EncryptToken)
-        {
-            var encryptionKey = new SymmetricSecurityKey(ResolveEncryptionKeyBytes(_jwtSettings));
-            descriptor.EncryptingCredentials = new EncryptingCredentials(
-                encryptionKey,
-                SecurityAlgorithms.Aes256KW,
-                SecurityAlgorithms.Aes256CbcHmacSha512);
-        }
+        ApplyEncryptionIfEnabled(descriptor);
 
         var handler = new JwtSecurityTokenHandler();
         return handler.CreateEncodedJwt(descriptor);
     }
+
+    public string GenerateRefreshToken(User user, bool rememberMe, out int expiresInDays)
+    {
+        expiresInDays = rememberMe
+            ? (_jwtSettings.RememberMeRefreshTokenDays > 0
+                ? _jwtSettings.RememberMeRefreshTokenDays
+                : AuthConstants.DefaultRememberMeRefreshTokenDays)
+            : (_jwtSettings.RefreshTokenDays > 0
+                ? _jwtSettings.RefreshTokenDays
+                : AuthConstants.DefaultRefreshTokenDays);
+
+        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
+        var signingCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
+
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
+            new(AuthConstants.TokenUseClaimType, AuthConstants.RefreshTokenUseClaimValue),
+            new(AuthConstants.SecurityStampClaimType, ComputeSecurityStamp(user.PasswordHash)),
+            new(AuthConstants.RememberMeClaimType, rememberMe ? "1" : "0")
+        };
+
+        var now = DateTime.UtcNow;
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = _jwtSettings.Issuer,
+            Audience = ResolveRefreshAudience(),
+            Subject = new ClaimsIdentity(claims),
+            NotBefore = now,
+            IssuedAt = now,
+            Expires = now.AddDays(expiresInDays),
+            SigningCredentials = signingCredentials
+        };
+
+        ApplyEncryptionIfEnabled(descriptor);
+
+        var handler = new JwtSecurityTokenHandler();
+        return handler.CreateEncodedJwt(descriptor);
+    }
+
+    public RefreshTokenPayload? ValidateRefreshToken(string refreshToken)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            return null;
+
+        try
+        {
+            var handler = new JwtSecurityTokenHandler();
+            var parameters = new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)),
+                TokenDecryptionKey = new SymmetricSecurityKey(ResolveEncryptionKeyBytes(_jwtSettings)),
+                ValidateIssuer = !string.IsNullOrWhiteSpace(_jwtSettings.Issuer),
+                ValidIssuer = _jwtSettings.Issuer,
+                ValidateAudience = true,
+                ValidAudience = ResolveRefreshAudience(),
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.Zero
+            };
+
+            var principal = handler.ValidateToken(refreshToken.Trim(), parameters, out var validatedToken);
+
+            var tokenUse = principal.FindFirst(AuthConstants.TokenUseClaimType)?.Value;
+            if (!string.Equals(tokenUse, AuthConstants.RefreshTokenUseClaimValue, StringComparison.Ordinal))
+                return null;
+
+            var userIdRaw = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                            ?? principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
+            if (!long.TryParse(userIdRaw, out var userId) || userId <= 0)
+                return null;
+
+            var jti = principal.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+            var securityStamp = principal.FindFirst(AuthConstants.SecurityStampClaimType)?.Value;
+            if (string.IsNullOrWhiteSpace(jti) || string.IsNullOrWhiteSpace(securityStamp))
+                return null;
+
+            var rememberMe = string.Equals(
+                principal.FindFirst(AuthConstants.RememberMeClaimType)?.Value,
+                "1",
+                StringComparison.Ordinal);
+
+            var expiresAt = validatedToken.ValidTo != DateTime.MinValue
+                ? new DateTimeOffset(DateTime.SpecifyKind(validatedToken.ValidTo, DateTimeKind.Utc))
+                : DateTimeOffset.UtcNow;
+
+            return new RefreshTokenPayload(userId, jti, securityStamp, rememberMe, expiresAt);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ApplyEncryptionIfEnabled(SecurityTokenDescriptor descriptor)
+    {
+        if (!_jwtSettings.EncryptToken)
+            return;
+
+        var encryptionKey = new SymmetricSecurityKey(ResolveEncryptionKeyBytes(_jwtSettings));
+        descriptor.EncryptingCredentials = new EncryptingCredentials(
+            encryptionKey,
+            SecurityAlgorithms.Aes256KW,
+            SecurityAlgorithms.Aes256CbcHmacSha512);
+    }
+
+    private string ResolveRefreshAudience() =>
+        string.IsNullOrWhiteSpace(_jwtSettings.Audience)
+            ? $"ThreeKnightStorage{AuthConstants.RefreshAudienceSuffix}"
+            : $"{_jwtSettings.Audience}{AuthConstants.RefreshAudienceSuffix}";
 }

@@ -73,6 +73,9 @@ public static class AuthErrors
     public static readonly Error UserTokenInvalid =
         Error.Unauthorized("Auth.UserTokenInvalid", "Cannot authenticate user identity from token.");
 
+    public static readonly Error RefreshTokenInvalid =
+        Error.Unauthorized("Auth.RefreshTokenInvalid", "Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.");
+
     public static readonly Error EncryptionKeyExpired =
         Error.Conflict("Auth.EncryptionKeyExpired", "Khóa mã hóa phiên đăng nhập đã được làm mới. Vui lòng thử lại.");
 
