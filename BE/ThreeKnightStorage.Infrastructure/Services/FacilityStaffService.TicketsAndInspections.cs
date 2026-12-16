@@ -11,6 +11,7 @@ using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Domain.Policies;
 using ThreeKnightStorage.Infrastructure.Persistence;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
@@ -684,12 +685,17 @@ public partial class FacilityStaffService : IFacilityStaffService
                 .ToDictionary(g => g.Key, g => g.First())
             : new Dictionary<long, Refund>();
 
+        var (checkInByAgreement, checkOutByAgreement) = await LoadLatestInspectionSnapshotsByAgreementAsync(
+            allAgreementIds, cancellationToken);
+
         var result = new List<StaffAssignedInspectionDto>();
 
         foreach (var m in moveOuts)
         {
             inspectionByAgreement.TryGetValue(m.AgreementId, out var insp);
             refundByAgreement.TryGetValue(m.AgreementId, out var refItem);
+            checkInByAgreement.TryGetValue(m.AgreementId, out var checkInBaseline);
+            checkOutByAgreement.TryGetValue(m.AgreementId, out var checkOutSnap);
 
             var alloc = m.Agreement.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
                         ?? m.Agreement.UnitAllocations.FirstOrDefault();
@@ -744,7 +750,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 RefundMethod = refItem?.Provider ?? RefundPayoutMethodConstants.BankTransfer,
                 PayoutStatus = refItem?.Status,
                 RefundedAt = refItem?.RefundedAt,
-                CreatedAt = m.CreatedAt
+                CreatedAt = m.CreatedAt,
+                HandoverBaseline = checkInBaseline,
+                CheckOutPhotoUrls = checkOutSnap?.PhotoUrls.ToList() ?? []
             });
         }
 
@@ -752,9 +760,13 @@ public partial class FacilityStaffService : IFacilityStaffService
         foreach (var insp in inspections.Where(i => !addedAgreementIds.Contains(i.AgreementId)))
         {
             Refund? refItem = null;
+            UnitInspectionSnapshotDto? checkInBaseline = null;
+            UnitInspectionSnapshotDto? checkOutSnap = null;
             if (insp.AgreementId.HasValue)
             {
                 refundByAgreement.TryGetValue(insp.AgreementId.Value, out refItem);
+                checkInByAgreement.TryGetValue(insp.AgreementId.Value, out checkInBaseline);
+                checkOutByAgreement.TryGetValue(insp.AgreementId.Value, out checkOutSnap);
             }
 
             var alloc = insp.Agreement?.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
@@ -807,7 +819,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 RefundMethod = refItem?.Provider ?? RefundPayoutMethodConstants.BankTransfer,
                 PayoutStatus = refItem?.Status,
                 RefundedAt = refItem?.RefundedAt,
-                CreatedAt = insp.CreatedAt
+                CreatedAt = insp.CreatedAt,
+                HandoverBaseline = checkInBaseline,
+                CheckOutPhotoUrls = checkOutSnap?.PhotoUrls.ToList() ?? []
             });
         }
 
@@ -978,6 +992,25 @@ public partial class FacilityStaffService : IFacilityStaffService
         var deposit = isTerminated ? 0m : Math.Max(0m, agreement.DepositBalance);
         var damage = Math.Max(0m, request.DamageCost);
 
+        var previewSubmitItems = (request.DamageItems ?? [])
+            .Select(di => ((string?)di.Condition, Math.Max(0m, di.Cost > 0 ? di.Cost : di.ChargeAmount)));
+        var hasReportedDamage = InspectionPhotoPolicy.HasReportedMoveOutDamage(
+            request.HasDamage,
+            request.OverallCondition,
+            Math.Max(damage, (request.DamageItems ?? []).Sum(di => Math.Max(0m, di.Cost > 0 ? di.Cost : di.ChargeAmount))),
+            previewSubmitItems);
+
+        var rawSubmitPhotos = Enumerable.Empty<string?>()
+            .Concat(request.PhotoUrls ?? [])
+            .Concat(request.EvidenceUrls ?? [])
+            .Concat((request.DamageItems ?? []).Select(d => d.PhotoUrl));
+
+        var validatedSubmitPhotos = ValidateInspectionPhotos(
+            rawSubmitPhotos,
+            hasReportedDamage && _inspectionPolicySettings.RequireDamageEvidencePhotosOnMoveOut,
+            _inspectionPolicySettings.MinDamageEvidencePhotosOnMoveOut,
+            StaffErrors.DamageEvidencePhotosRequired);
+
         decimal refundAmount = 0m;
         decimal extraPenalty = 0m;
         long? penaltyInvoiceId = null;
@@ -985,11 +1018,20 @@ public partial class FacilityStaffService : IFacilityStaffService
         long? refundRecordId = null;
         string settlementSummary = string.Empty;
 
+        var attachedSubmitPhotos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var submitPhotoQueue = new Queue<string>(validatedSubmitPhotos);
+        var fallbackSubmitPhoto = validatedSubmitPhotos.FirstOrDefault();
+
         if (request.DamageItems != null && request.DamageItems.Count > 0)
         {
             foreach (var item in request.DamageItems)
             {
-                var photo = request.PhotoUrls?.FirstOrDefault();
+                var photo = !string.IsNullOrWhiteSpace(item.PhotoUrl)
+                    ? item.PhotoUrl.Trim()
+                    : (submitPhotoQueue.Count > 0 ? submitPhotoQueue.Dequeue() : fallbackSubmitPhoto);
+                if (!string.IsNullOrWhiteSpace(photo))
+                    attachedSubmitPhotos.Add(photo);
+
                 var itemCost = item.Cost > 0 ? item.Cost : item.ChargeAmount;
                 _dbContext.InspectionItems.Add(new InspectionItem
                 {
@@ -997,7 +1039,7 @@ public partial class FacilityStaffService : IFacilityStaffService
                     ItemName = string.IsNullOrWhiteSpace(item.ItemName) ? "Hạng mục hư hại" : item.ItemName.Trim(),
                     Condition = NormalizeInspectionItemCondition(item.Condition, itemCost),
                     Notes = item.Notes ?? request.Summary,
-                    PhotoUrl = photo,
+                    PhotoUrl = Truncate(photo, _inspectionPolicySettings.MaxPhotoUrlLength),
                     ChargeAmount = itemCost > 0 ? itemCost : (damage / Math.Max(1, request.DamageItems.Count))
                 });
             }
@@ -1006,17 +1048,44 @@ public partial class FacilityStaffService : IFacilityStaffService
         {
             foreach (var itemName in request.DamageItemNames)
             {
-                var photo = request.PhotoUrls?.FirstOrDefault();
+                var photo = submitPhotoQueue.Count > 0 ? submitPhotoQueue.Dequeue() : fallbackSubmitPhoto;
+                if (!string.IsNullOrWhiteSpace(photo))
+                    attachedSubmitPhotos.Add(photo);
+
                 _dbContext.InspectionItems.Add(new InspectionItem
                 {
                     InspectionId = inspection.Id,
                     ItemName = itemName,
                     Condition = damage > 0 ? InspectionItemConditionConstants.Damaged : InspectionItemConditionConstants.Good,
                     Notes = request.Summary,
-                    PhotoUrl = photo,
+                    PhotoUrl = Truncate(photo, _inspectionPolicySettings.MaxPhotoUrlLength),
                     ChargeAmount = damage / Math.Max(1, request.DamageItemNames.Count)
                 });
             }
+        }
+
+        var extraSubmitPhotoSeq = 1;
+        var extraSubmitPrefix = hasReportedDamage
+            ? InspectionPhotoConstants.MoveOutPhotoItemPrefix
+            : InspectionPhotoConstants.CleanMoveOutPhotoItemPrefix;
+        var extraSubmitCond = hasReportedDamage
+            ? InspectionItemConditionConstants.Damaged
+            : InspectionItemConditionConstants.Good;
+
+        foreach (var photoUrl in validatedSubmitPhotos)
+        {
+            if (!attachedSubmitPhotos.Add(photoUrl))
+                continue;
+
+            _dbContext.InspectionItems.Add(new InspectionItem
+            {
+                InspectionId = inspection.Id,
+                ItemName = $"{extraSubmitPrefix} #{extraSubmitPhotoSeq++}",
+                Condition = extraSubmitCond,
+                Notes = Truncate(request.Summary, 255),
+                PhotoUrl = Truncate(photoUrl, _inspectionPolicySettings.MaxPhotoUrlLength),
+                ChargeAmount = 0m
+            });
         }
 
         var cond = (request.OverallCondition ?? string.Empty).Trim().ToLowerInvariant();

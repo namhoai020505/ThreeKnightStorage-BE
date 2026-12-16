@@ -14,7 +14,6 @@ namespace ThreeKnightStorage.Controllers;
 [Authorize(Roles = RoleConstants.CustomerOnly)]
 public sealed class RentalsV1Controller(
     ICustomerRentalService rentalService,
-    ICustomerStoredItemService storedItemService,
     IAuthService authService) : ControllerBase
 {
     [HttpGet("api/v1/rentals/my-debt-alerts")]
@@ -170,77 +169,6 @@ public sealed class RentalsV1Controller(
 
         var result = await rentalService.RevokeAuthorizedMemberV1Async(customerId, agreementId, memberId, ct);
         return Ok(ApiResponse<RevokeAuthorizedMemberResponseDto>.Ok(result, "Authorized member revoked successfully."));
-    }
-
-    [HttpGet("api/v1/rentals/{agreementId:long}/items")]
-    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetStoredItems(
-        long agreementId,
-        [FromQuery] string? search,
-        [FromQuery] string? category,
-        CancellationToken ct)
-    {
-        if (!TryGetCustomerId(out var customerId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
-
-        var result = await storedItemService.GetDeclaredStoredItemsAsync(customerId, agreementId, search, category, ct);
-        return Ok(ApiResponse<RentalStoredItemsResponseDto>.Ok(result, "Retrieved stored items successfully."));
-    }
-
-    [HttpPost("api/v1/rentals/{agreementId:long}/items")]
-    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status201Created)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status422UnprocessableEntity)]
-    public async Task<IActionResult> DeclareStoredItems(
-        long agreementId,
-        [FromBody] DeclareStoredItemsRequest request,
-        CancellationToken ct)
-    {
-        if (!TryGetCustomerId(out var customerId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
-
-        var result = await storedItemService.DeclareStoredItemsAsync(customerId, agreementId, request, ct);
-        return StatusCode(StatusCodes.Status201Created,
-            ApiResponse<RentalStoredItemsResponseDto>.Ok(result, "Stored items declared successfully."));
-    }
-
-    [HttpPut("api/v1/rentals/{agreementId:long}/items/{itemId:long}")]
-    [ProducesResponseType(typeof(ApiResponse<StoredItemDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> UpdateStoredItem(
-        long agreementId,
-        long itemId,
-        [FromBody] UpdateStoredItemRequest request,
-        CancellationToken ct)
-    {
-        if (!TryGetCustomerId(out var customerId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
-
-        var result = await storedItemService.UpdateStoredItemAsync(customerId, agreementId, itemId, request, ct);
-        return Ok(ApiResponse<StoredItemDto>.Ok(result, "Stored item updated successfully."));
-    }
-
-    [HttpDelete("api/v1/rentals/{agreementId:long}/items/{itemId:long}")]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> DeleteStoredItem(long agreementId, long itemId, CancellationToken ct)
-    {
-        if (!TryGetCustomerId(out var customerId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
-
-        await storedItemService.DeleteStoredItemAsync(customerId, agreementId, itemId, ct);
-        return Ok(ApiResponse<object>.Ok(new { deleted = true }, "Stored item deleted successfully."));
-    }
-
-    [HttpGet("api/v1/rentals/{agreementId:long}/items/history")]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetStoredItemHistory(
-        long agreementId,
-        [FromQuery] long? itemId,
-        CancellationToken ct)
-    {
-        if (!TryGetCustomerId(out var customerId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
-
-        var result = await storedItemService.GetStoredItemHistoryAsync(customerId, agreementId, itemId, ct);
-        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
     }
 
     [HttpGet("api/v1/rentals/{agreementId:long}/move-out/refund-preview")]

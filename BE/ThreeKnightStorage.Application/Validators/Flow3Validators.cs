@@ -2,6 +2,8 @@ using FluentValidation;
 using ThreeKnightStorage.Contracts.Customer;
 using ThreeKnightStorage.Contracts.Customer.Rentals;
 using ThreeKnightStorage.Contracts.Staff;
+using ThreeKnightStorage.Domain.Constants;
+using ThreeKnightStorage.Domain.Policies;
 
 namespace ThreeKnightStorage.Application.Validators;
 
@@ -141,7 +143,20 @@ public sealed class InspectMoveOutRequestValidator : AbstractValidator<InspectMo
                 item.RuleFor(i => i.Condition).NotEmpty().MaximumLength(40);
                 item.RuleFor(i => i.ChargeAmount).GreaterThanOrEqualTo(0m);
                 item.RuleFor(i => i.Cost).GreaterThanOrEqualTo(0m);
+                item.RuleFor(i => i.PhotoUrl)
+                    .Must(url => string.IsNullOrWhiteSpace(url) || InspectionPhotoPolicy.IsValidPhotoUrl(url))
+                    .WithMessage($"PhotoUrl must be a valid upload path or http(s) URL (max {InspectionPhotoConstants.DefaultMaxPhotoUrlLength} characters).");
             });
+        });
+
+        When(x => x.PhotoUrls is { Count: > 0 }, () =>
+        {
+            RuleFor(x => x.PhotoUrls!)
+                .Must(list => list.Count <= InspectionPhotoConstants.DefaultMaxPhotosPerInspection)
+                .WithMessage($"At most {InspectionPhotoConstants.DefaultMaxPhotosPerInspection} evidence photos are allowed.");
+            RuleForEach(x => x.PhotoUrls!)
+                .Must(url => InspectionPhotoPolicy.IsValidPhotoUrl(url))
+                .WithMessage($"Each evidence photo URL must be a valid upload path or http(s) URL (max {InspectionPhotoConstants.DefaultMaxPhotoUrlLength} characters).");
         });
     }
 }
@@ -153,6 +168,16 @@ public sealed class StaffSubmitInspectionReportRequestValidator : AbstractValida
         RuleFor(x => x.DamageCost).GreaterThanOrEqualTo(0m);
         RuleFor(x => x.OverallCondition).NotEmpty().MaximumLength(40);
         RuleFor(x => x.Summary).MaximumLength(500).When(x => x.Summary != null);
+
+        When(x => x.PhotoUrls is { Count: > 0 }, () =>
+        {
+            RuleFor(x => x.PhotoUrls!)
+                .Must(list => list.Count <= InspectionPhotoConstants.DefaultMaxPhotosPerInspection)
+                .WithMessage($"At most {InspectionPhotoConstants.DefaultMaxPhotosPerInspection} evidence photos are allowed.");
+            RuleForEach(x => x.PhotoUrls!)
+                .Must(url => InspectionPhotoPolicy.IsValidPhotoUrl(url))
+                .WithMessage($"Each evidence photo URL must be a valid upload path or http(s) URL (max {InspectionPhotoConstants.DefaultMaxPhotoUrlLength} characters).");
+        });
     }
 }
 

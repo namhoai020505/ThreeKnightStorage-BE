@@ -40,6 +40,7 @@ public class HandoverInspectionDto
     public string? OverallCondition { get; set; }
     public string? Summary { get; set; }
     public DateTimeOffset? InspectedAt { get; set; }
+    public List<string> ConditionPhotoUrls { get; set; } = new();
     public List<HandoverInspectionItemDto> Items { get; set; } = new();
 }
 

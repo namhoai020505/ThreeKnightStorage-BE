@@ -385,7 +385,9 @@ public record StaffMoveOutSummaryDto(
     decimal DepositAmount = 0m,
     decimal ExtraPenaltyAmount = 0m,
     decimal DamageDeductionAmount = 0m,
-    DateTimeOffset? RefundedAt = null
+    DateTimeOffset? RefundedAt = null,
+    UnitInspectionSnapshotDto? HandoverBaseline = null,
+    IReadOnlyList<string>? CheckOutPhotoUrls = null
 );
 
 public record InspectMoveOutRequest(

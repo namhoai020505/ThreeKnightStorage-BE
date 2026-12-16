@@ -52,6 +52,7 @@ public static class DependencyInjection
         services.Configure<BrandingSettings>(configuration.GetSection(BrandingSettings.SectionName));
         services.Configure<PricingDefaultsSettings>(configuration.GetSection(PricingDefaultsSettings.SectionName));
         services.Configure<StorageUnitPolicySettings>(configuration.GetSection(StorageUnitPolicySettings.SectionName));
+        services.Configure<InspectionPolicySettings>(configuration.GetSection(InspectionPolicySettings.SectionName));
         services.Configure<StorageLifecycleWorkerSettings>(configuration.GetSection(StorageLifecycleWorkerSettings.SectionName));
         services.Configure<AiSupportSettings>(configuration.GetSection(AiSupportSettings.SectionName));
         services.AddScoped(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsSnapshot<AiSupportSettings>>().Value);

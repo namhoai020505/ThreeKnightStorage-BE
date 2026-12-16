@@ -93,6 +93,7 @@ public class Phase3Group2Flow3And6HttpTests
             {
                 OverallCondition = "good",
                 Summary = "Clean",
+                ConditionPhotoUrls = ["/uploads/media/test-flow36-checkin.jpg"],
                 Items = [new CheckInInspectionItemInput { ItemName = "Door Lock", Condition = "good" }]
             },
             CustomerSignatureRef = "sig-c",
@@ -242,16 +243,17 @@ public class Phase3Group2Flow3And6HttpTests
             AccessPointId: 1, CredentialId: null, AgreementId: agrId, Result: "granted", Reason: "Staff manual gate open"));
         Assert.Equal(HttpStatusCode.Created, staffLogResp.StatusCode);
 
-        // 6. Stored items (prohibited rejected 422, valid CRUD 201/200)
-        var prohibResp = await cust1.PostAsJsonAsync($"/api/v1/rentals/{agrId}/items", new DeclareStoredItemsRequest([
-            new CreateStoredItemDto("Gasoline canister", "other", "Flammable fuel", 1, 100_000m)
-        ]));
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, prohibResp.StatusCode);
-
-        var addItemResp = await cust1.PostAsJsonAsync($"/api/v1/rentals/{agrId}/items", new DeclareStoredItemsRequest([
+        // 6. Stored items declaration route is decommissioned (404); Staff handover baseline comparison returns pre-handover photo
+        var decommissionedResp = await cust1.PostAsJsonAsync($"/api/v1/rentals/{agrId}/items", new DeclareStoredItemsRequest([
             new CreateStoredItemDto("Office Boxes", "documents", "Tax archives", 4, 2_000_000m)
         ]));
-        Assert.Equal(HttpStatusCode.Created, addItemResp.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, decommissionedResp.StatusCode);
+
+        var comparisonResp = await staff1.GetAsync($"/api/v1/staff/agreements/{agrId}/handover-comparison");
+        Assert.Equal(HttpStatusCode.OK, comparisonResp.StatusCode);
+        var comparison = (await comparisonResp.Content.ReadFromJsonAsync<ApiResponse<AgreementHandoverComparisonDto>>(JsonOpts))!.Data!;
+        Assert.NotNull(comparison.CheckInInspection);
+        Assert.Contains("/uploads/media/test-flow36-checkin.jpg", comparison.CheckInInspection!.PhotoUrls);
 
         // 7. Early move-out refund preview + request + Staff inspect + Staff counter cash payout
         var earlyDate = today.AddDays(10);
@@ -272,7 +274,8 @@ public class Phase3Group2Flow3And6HttpTests
             DamageItems:
             [
                 new StaffInspectionDamageItemDto { ItemName = "Cleaning fee", Condition = "acceptable", ChargeAmount = 100_000m }
-            ]
+            ],
+            PhotoUrls: ["/uploads/media/test-moveout-cleaning.jpg"]
         ));
         Assert.Equal(HttpStatusCode.OK, inspectResp.StatusCode);
         var inspected = (await inspectResp.Content.ReadFromJsonAsync<ApiResponse<InspectMoveOutResultDto>>(JsonOpts))!.Data!;
@@ -655,6 +658,7 @@ public class Phase3Group2SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
             {
                 OverallCondition = "good",
                 Summary = "Unit ready",
+                ConditionPhotoUrls = ["/uploads/media/test-sql-flow36-checkin.jpg"],
                 Items = [new CheckInInspectionItemInput { ItemName = "Lock", Condition = "good" }]
             },
             CustomerSignatureRef = "sig-cust",
@@ -902,6 +906,7 @@ public class Phase3Group2SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
             {
                 OverallCondition = "good",
                 Summary = "Clean",
+                ConditionPhotoUrls = ["/uploads/media/test-sql-liq-checkin.jpg"],
                 Items = [new CheckInInspectionItemInput { ItemName = "Door", Condition = "good" }]
             },
             CustomerSignatureRef = "sig-c",

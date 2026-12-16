@@ -55,4 +55,8 @@ public static class StoredItemErrors
     public static readonly Error VerificationNoteTooLong = Error.Validation(
         "StoredItem.VerificationNoteTooLong",
         "Verification note cannot exceed 500 characters.");
+
+    public static readonly Error FeatureDecommissioned = Error.Forbidden(
+        "StoredItem.FeatureDecommissioned",
+        "Chức năng khai báo và xác minh hàng hóa lưu kho đã ngừng áp dụng theo điều khoản hợp đồng: sau khi bàn giao ô kho, hệ thống không quản lý tài sản lưu trữ bên trong.");
 }

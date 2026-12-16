@@ -61,6 +61,7 @@ public partial class CustomerRentalService
             .Include(a => a.MoveOutRequest)
             .Include(a => a.HandoverRecords)
                 .ThenInclude(h => h.Inspection)
+                    .ThenInclude(i => i!.InspectionItems)
             .Include(a => a.HandoverRecords)
                 .ThenInclude(h => h.HandledByNavigation)
             .FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
@@ -220,7 +221,24 @@ public partial class CustomerRentalService
                     Status = latestHandover.Inspection.Status,
                     OverallCondition = latestHandover.Inspection.OverallCondition,
                     Summary = latestHandover.Inspection.Summary,
-                    InspectedAt = latestHandover.Inspection.InspectedAt
+                    InspectedAt = latestHandover.Inspection.InspectedAt,
+                    ConditionPhotoUrls = (latestHandover.Inspection.InspectionItems ?? [])
+                        .Where(item => !string.IsNullOrWhiteSpace(item.PhotoUrl))
+                        .Select(item => item.PhotoUrl!.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                    Items = (latestHandover.Inspection.InspectionItems ?? [])
+                        .OrderBy(item => item.Id)
+                        .Select(item => new HandoverInspectionItemDto
+                        {
+                            ItemId = item.Id,
+                            ItemName = item.ItemName,
+                            Condition = item.Condition,
+                            Notes = item.Notes,
+                            PhotoUrl = item.PhotoUrl,
+                            ChargeAmount = item.ChargeAmount
+                        })
+                        .ToList()
                 }
             },
             LatestInvoices = latestInvoices,

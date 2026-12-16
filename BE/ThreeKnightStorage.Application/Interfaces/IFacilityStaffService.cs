@@ -182,6 +182,11 @@ public interface IFacilityStaffService
         StaffCounterCashPayoutRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<AgreementHandoverComparisonDto> GetAgreementHandoverComparisonAsync(
+        long employeeUserId,
+        long agreementId,
+        CancellationToken cancellationToken = default);
+
     // ==========================================
     // STORED ITEMS PHYSICAL VERIFICATION & HISTORY
     // ==========================================

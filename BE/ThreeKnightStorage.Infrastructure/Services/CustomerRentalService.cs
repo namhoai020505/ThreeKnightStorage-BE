@@ -1034,6 +1034,12 @@ public partial class CustomerRentalService : ICustomerRentalService
 
                 InspectedAt = handover.Inspection.InspectedAt,
 
+                ConditionPhotoUrls = handover.Inspection.InspectionItems
+                    .Where(item => !string.IsNullOrWhiteSpace(item.PhotoUrl))
+                    .Select(item => item.PhotoUrl!.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+
                 Items = handover.Inspection.InspectionItems.OrderBy(item => item.Id).Select(item => new HandoverInspectionItemDto
 
                 {

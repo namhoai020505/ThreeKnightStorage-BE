@@ -258,6 +258,21 @@ public sealed class StaffV1Controller(IFacilityStaffService staffService) : Cont
         return Ok(ApiResponse<StaffInspectionResultDto>.Ok(data, data.SettlementSummary));
     }
 
+    [HttpGet("agreements/{agreementId:long}/handover-comparison")]
+    [ProducesResponseType(typeof(ApiResponse<AgreementHandoverComparisonDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetAgreementHandoverComparison(
+        long agreementId,
+        CancellationToken ct)
+    {
+        if (!TryGetEmployeeId(out var empId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify staff identity from token.", "Auth.UserTokenInvalid"));
+
+        var data = await staffService.GetAgreementHandoverComparisonAsync(empId, agreementId, ct);
+        return Ok(ApiResponse<AgreementHandoverComparisonDto>.Ok(data, "Retrieved handover condition comparison successfully."));
+    }
+
     [HttpGet("refunds/queue")]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StaffRefundQueueItemDto>>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status403Forbidden)]
