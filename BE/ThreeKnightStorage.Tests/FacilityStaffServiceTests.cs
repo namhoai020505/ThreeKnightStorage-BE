@@ -1767,4 +1767,120 @@ public class FacilityStaffServiceTests
         Assert.Equal(900000m, result.RefundAmount);
         Assert.Equal(0m, result.ExtraPenalty);
     }
+
+    [Fact]
+    public async Task GetMoveOutsAndAssignedInspections_AfterRefundPayoutCompleted_ReturnCompletedPayoutStatusAndRefundAmount()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        db.Users.AddRange(
+            new User { Id = 3, Email = "staff@system.local", PasswordHash = "hash", Status = UserStatusConstants.Active },
+            new User { Id = 12, Email = "cust12@system.local", PasswordHash = "hash", Status = UserStatusConstants.Active, PhoneNumber = "0909123456" });
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 3, EmployeeCode = "EMP-003", FullName = "Staff A", EmploymentStatus = UserStatusConstants.Active });
+        db.CustomerProfiles.Add(new CustomerProfile { UserId = 12, FullName = "Nguyễn Đăng Phú" });
+        db.Facilities.Add(new Facility { Id = 1, Code = "HCM-TD", Name = "Kho Thủ Đức", AddressLine = "Thủ Đức", City = "HCM", Timezone = "Asia/Ho_Chi_Minh", Status = UserStatusConstants.Active });
+        db.UnitTypes.Add(new UnitType { Id = 1, Code = "SM", Name = "Small", WidthM = 1, LengthM = 1, HeightM = 1, IsActive = true });
+        db.StorageUnits.Add(new StorageUnit { Id = 103, FacilityId = 1, UnitTypeId = 1, UnitCode = "A-103", PhysicalStatus = StorageUnitStatusConstants.Cleaning, IsListed = false });
+
+        // Agreement after Manager ProcessRefundPayoutAsync: status = completed, DepositBalance = 0, DepositSnapshot = 450,000
+        db.RentalAgreements.Add(new RentalAgreement
+        {
+            Id = 4004,
+            AgreementNo = "AGR-HCM-20261214-0004",
+            CustomerId = 12,
+            FacilityId = 1,
+            PolicyVersionId = 1,
+            StartDate = today.AddDays(-10),
+            EndDate = today,
+            MonthlyRateSnapshot = 450000m,
+            DepositSnapshot = 450000m,
+            DepositBalance = 0m,
+            Status = RentalAgreementStatusConstants.Completed,
+            CreatedAt = now.AddDays(-10),
+            UpdatedAt = now
+        });
+        db.UnitAllocations.Add(new UnitAllocation
+        {
+            Id = 40041,
+            AgreementId = 4004,
+            StorageUnitId = 103,
+            AllocationKind = AllocationKindConstants.Rental,
+            AllocationStartDate = today.AddDays(-10),
+            AllocationEndDate = today,
+            Status = AllocationStatusConstants.Released,
+            CreatedAt = now.AddDays(-10)
+        });
+        db.MoveOutRequests.Add(new MoveOutRequest
+        {
+            Id = 40042,
+            AgreementId = 4004,
+            RequestedBy = 12,
+            RequestedMoveOutDate = today,
+            Status = MoveOutStatusConstants.Completed,
+            FinalizedAt = now,
+            CreatedAt = now.AddDays(-1),
+            UpdatedAt = now
+        });
+        db.Inspections.Add(new Inspection
+        {
+            Id = 40043,
+            AgreementId = 4004,
+            FacilityId = 1,
+            StorageUnitId = 103,
+            InspectedBy = 3,
+            InspectionType = InspectionTypeConstants.CheckOut,
+            Status = InspectionStatusConstants.Completed,
+            OverallCondition = OverallConditionConstants.Good,
+            InspectedAt = now.AddHours(-2),
+            CreatedAt = now.AddHours(-2)
+        });
+        db.Refunds.Add(new Refund
+        {
+            Id = 40044,
+            PaymentId = 1,
+            AgreementId = 4004,
+            Amount = 450000m,
+            Currency = PaymentConstants.CurrencyVnd,
+            Reason = "Hoàn cọc HĐ #AGR-HCM-20261214-0004",
+            Provider = RefundPayoutMethodConstants.BankTransfer,
+            IdempotencyKey = "REFUND-TEST-40044",
+            Status = RefundStatusConstants.Completed,
+            RefundedAt = now.AddMinutes(-5),
+            CreatedAt = now.AddHours(-2),
+            UpdatedAt = now.AddMinutes(-5)
+        });
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
+        {
+            Id = 40045,
+            EmployeeId = 3,
+            FacilityId = 1,
+            AssignmentRole = RoleConstants.FacilityStaff,
+            StartsAt = now.AddDays(-5)
+        });
+        await db.SaveChangesAsync();
+
+        var service = new FacilityStaffService(db);
+
+        var moveOuts = await service.GetMoveOutsAsync(employeeUserId: 3, facilityId: 1);
+        var moveOutItem = Assert.Single(moveOuts);
+        Assert.Equal(MoveOutStatusConstants.Completed, moveOutItem.Status);
+        Assert.Equal(40044L, moveOutItem.RefundId);
+        Assert.Equal(450000m, moveOutItem.RefundAmount);
+        Assert.Equal(450000m, moveOutItem.DepositAmount);
+        Assert.Equal(RefundPayoutMethodConstants.BankTransfer, moveOutItem.RefundMethod);
+        Assert.Equal(RefundStatusConstants.Completed, moveOutItem.PayoutStatus);
+        Assert.NotNull(moveOutItem.RefundedAt);
+
+        var inspections = await service.GetAssignedInspectionsAsync(employeeUserId: 3, facilityId: 1);
+        var inspItem = Assert.Single(inspections);
+        Assert.Equal("completed", inspItem.Status);
+        Assert.Equal(40044L, inspItem.RefundId);
+        Assert.Equal(450000m, inspItem.RefundAmount);
+        Assert.Equal(450000m, inspItem.DepositAmount);
+        Assert.Equal(RefundPayoutMethodConstants.BankTransfer, inspItem.RefundMethod);
+        Assert.Equal(RefundStatusConstants.Completed, inspItem.PayoutStatus);
+        Assert.NotNull(inspItem.RefundedAt);
+    }
 }

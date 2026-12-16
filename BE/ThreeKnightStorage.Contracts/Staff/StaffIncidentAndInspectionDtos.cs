@@ -180,7 +180,10 @@ public class StaffAssignedInspectionDto
     public decimal? RefundAmount { get; set; }
     public decimal? PenaltyAmount { get; set; }
     public bool HasDamage { get; set; }
+    public long? RefundId { get; set; }
     public string? RefundMethod { get; set; }
+    public string? PayoutStatus { get; set; }
+    public DateTimeOffset? RefundedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 
