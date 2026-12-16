@@ -144,3 +144,12 @@ public sealed class GoogleLoginRequestValidator : AbstractValidator<GoogleLoginR
             .NotEmpty().WithMessage("Google ID Token is required.");
     }
 }
+
+public sealed class RefreshTokenRequestValidator : AbstractValidator<RefreshTokenRequest>
+{
+    public RefreshTokenRequestValidator()
+    {
+        RuleFor(x => x.RefreshToken)
+            .NotEmpty().WithMessage("Refresh token is required.");
+    }
+}

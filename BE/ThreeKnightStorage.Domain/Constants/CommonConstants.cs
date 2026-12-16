@@ -15,6 +15,15 @@ public static class AuthConstants
 {
     public const string BearerTokenType = "Bearer";
     public const int DefaultAccessTokenMinutes = 60;
+    public const int DefaultRefreshTokenDays = 7;
+    public const int DefaultRememberMeRefreshTokenDays = 30;
+    public const string TokenUseClaimType = "token_use";
+    public const string AccessTokenUseClaimValue = "access";
+    public const string RefreshTokenUseClaimValue = "refresh";
+    public const string SecurityStampClaimType = "sec_stamp";
+    public const string RememberMeClaimType = "rem";
+    public const string RefreshAudienceSuffix = ":refresh";
+    public const string RevokedRefreshCacheKeyPrefix = "AUTH_RT_REVOKED:";
 }
 
 public static class DbSequenceConstants

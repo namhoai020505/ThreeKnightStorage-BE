@@ -669,19 +669,41 @@ public partial class FacilityStaffService : IFacilityStaffService
             .GroupBy(i => i.AgreementId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
+        var allAgreementIds = moveOuts.Select(m => m.AgreementId)
+            .Concat(inspections.Where(i => i.AgreementId.HasValue).Select(i => i.AgreementId!.Value))
+            .Distinct()
+            .ToList();
+
+        var refundByAgreement = allAgreementIds.Count > 0
+            ? (await _dbContext.Refunds
+                .AsNoTracking()
+                .Where(r => r.AgreementId.HasValue && allAgreementIds.Contains(r.AgreementId.Value))
+                .OrderByDescending(r => r.Id)
+                .ToListAsync(cancellationToken))
+                .GroupBy(r => r.AgreementId!.Value)
+                .ToDictionary(g => g.Key, g => g.First())
+            : new Dictionary<long, Refund>();
+
         var result = new List<StaffAssignedInspectionDto>();
 
         foreach (var m in moveOuts)
         {
             inspectionByAgreement.TryGetValue(m.AgreementId, out var insp);
+            refundByAgreement.TryGetValue(m.AgreementId, out var refItem);
 
             var alloc = m.Agreement.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
                         ?? m.Agreement.UnitAllocations.FirstOrDefault();
             var unit = alloc?.StorageUnit;
-            var deposit = m.Agreement.DepositBalance;
-            var totalDamage = insp?.InspectionItems?.Sum(item => item.ChargeAmount) ?? 0m;
-            var penalty = totalDamage > deposit ? totalDamage - deposit : 0m;
-            var refund = totalDamage < deposit ? deposit - totalDamage : 0m;
+            var deposit = refItem != null
+                ? (m.Agreement.DepositBalance > 0
+                    ? m.Agreement.DepositBalance
+                    : (m.Agreement.DepositSnapshot > 0 ? m.Agreement.DepositSnapshot : refItem.Amount))
+                : m.Agreement.DepositBalance;
+            var totalDamage = insp?.InspectionItems?.Sum(item => item.ChargeAmount) ?? m.DamageDeductionAmount;
+            var penalty = m.Agreement.DepositBalance < 0
+                ? Math.Abs(m.Agreement.DepositBalance)
+                : (totalDamage > deposit ? totalDamage - deposit : 0m);
+            var refund = refItem?.Amount ?? (totalDamage < deposit ? deposit - totalDamage : 0m);
 
             var itemStatus = insp != null 
                 ? (insp.Status.Equals("completed", StringComparison.OrdinalIgnoreCase) || insp.Status.Equals("resolved", StringComparison.OrdinalIgnoreCase) ? "completed" : "pending")
@@ -718,7 +740,10 @@ public partial class FacilityStaffService : IFacilityStaffService
                 RefundAmount = refund,
                 PenaltyAmount = penalty,
                 HasDamage = totalDamage > 0,
-                RefundMethod = "bank_transfer",
+                RefundId = refItem?.Id,
+                RefundMethod = refItem?.Provider ?? RefundPayoutMethodConstants.BankTransfer,
+                PayoutStatus = refItem?.Status,
+                RefundedAt = refItem?.RefundedAt,
                 CreatedAt = m.CreatedAt
             });
         }
@@ -726,13 +751,25 @@ public partial class FacilityStaffService : IFacilityStaffService
         var addedAgreementIds = moveOuts.Select(m => (long?)m.AgreementId).ToHashSet();
         foreach (var insp in inspections.Where(i => !addedAgreementIds.Contains(i.AgreementId)))
         {
+            Refund? refItem = null;
+            if (insp.AgreementId.HasValue)
+            {
+                refundByAgreement.TryGetValue(insp.AgreementId.Value, out refItem);
+            }
+
             var alloc = insp.Agreement?.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active)
                         ?? insp.Agreement?.UnitAllocations.FirstOrDefault();
             var unit = insp.StorageUnit ?? alloc?.StorageUnit;
-            var deposit = insp.Agreement?.DepositBalance ?? 0m;
+            var deposit = refItem != null
+                ? ((insp.Agreement?.DepositBalance ?? 0m) > 0
+                    ? insp.Agreement!.DepositBalance
+                    : (insp.Agreement?.DepositSnapshot > 0 ? insp.Agreement.DepositSnapshot : refItem.Amount))
+                : (insp.Agreement?.DepositBalance ?? 0m);
             var totalDamage = insp.InspectionItems?.Sum(item => item.ChargeAmount) ?? 0m;
-            var penalty = totalDamage > deposit ? totalDamage - deposit : 0m;
-            var refund = totalDamage < deposit ? deposit - totalDamage : 0m;
+            var penalty = (insp.Agreement?.DepositBalance ?? 0m) < 0
+                ? Math.Abs(insp.Agreement!.DepositBalance)
+                : (totalDamage > deposit ? totalDamage - deposit : 0m);
+            var refund = refItem?.Amount ?? (totalDamage < deposit ? deposit - totalDamage : 0m);
 
             var itemStatus = insp.Status.Equals("completed", StringComparison.OrdinalIgnoreCase) || insp.Status.Equals("resolved", StringComparison.OrdinalIgnoreCase) ? "completed" : "pending";
             if (!string.IsNullOrWhiteSpace(status) && !string.Equals(itemStatus, status.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -766,7 +803,10 @@ public partial class FacilityStaffService : IFacilityStaffService
                 RefundAmount = refund,
                 PenaltyAmount = penalty,
                 HasDamage = totalDamage > 0,
-                RefundMethod = "bank_transfer",
+                RefundId = refItem?.Id,
+                RefundMethod = refItem?.Provider ?? RefundPayoutMethodConstants.BankTransfer,
+                PayoutStatus = refItem?.Status,
+                RefundedAt = refItem?.RefundedAt,
                 CreatedAt = insp.CreatedAt
             });
         }

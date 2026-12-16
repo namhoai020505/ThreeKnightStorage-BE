@@ -10,4 +10,6 @@ public class VerifyOtpRequest
 
     [Required(ErrorMessage = "OTP code is required.")]
     public string OtpCode { get; set; } = string.Empty;
+
+    public bool RememberMe { get; set; } = true;
 }

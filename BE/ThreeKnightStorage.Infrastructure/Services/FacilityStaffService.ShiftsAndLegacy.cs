@@ -524,7 +524,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 ?? "N/A";
             refundByAgreement.TryGetValue(m.AgreementId, out var refItem);
 
-            var deposit = m.Agreement.DepositSnapshot > 0 ? m.Agreement.DepositSnapshot : m.Agreement.DepositBalance;
+            var deposit = m.Agreement.DepositSnapshot > 0
+                ? m.Agreement.DepositSnapshot
+                : (m.Agreement.DepositBalance > 0 ? m.Agreement.DepositBalance : (refItem?.Amount ?? 0m));
             var extraPenalty = m.Agreement.DepositBalance < 0 ? Math.Abs(m.Agreement.DepositBalance) : 0m;
             var effectiveStatus = (m.Status != MoveOutStatusConstants.Completed &&
                                    m.Status != MoveOutStatusConstants.Cancelled &&
@@ -550,7 +552,8 @@ public partial class FacilityStaffService : IFacilityStaffService
                 refItem?.Status,
                 deposit,
                 extraPenalty,
-                m.DamageDeductionAmount
+                m.DamageDeductionAmount,
+                refItem?.RefundedAt
             );
         }).ToList();
 
@@ -595,7 +598,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 var unitCode = insp.StorageUnit?.UnitCode ?? alloc?.StorageUnit?.UnitCode ?? "N/A";
                 extraRefundByAgreement.TryGetValue(agr.Id, out var refItem);
 
-                var deposit = agr.DepositSnapshot > 0 ? agr.DepositSnapshot : agr.DepositBalance;
+                var deposit = agr.DepositSnapshot > 0
+                    ? agr.DepositSnapshot
+                    : (agr.DepositBalance > 0 ? agr.DepositBalance : (refItem?.Amount ?? 0m));
                 var extraPenalty = agr.DepositBalance < 0 ? Math.Abs(agr.DepositBalance) : 0m;
                 var itemStatus = agr.Status == RentalAgreementStatusConstants.CheckoutPending
                     ? RentalAgreementStatusConstants.CheckoutPending
@@ -624,7 +629,8 @@ public partial class FacilityStaffService : IFacilityStaffService
                     refItem?.Status,
                     deposit,
                     extraPenalty,
-                    0m
+                    0m,
+                    refItem?.RefundedAt
                 ));
             }
         }

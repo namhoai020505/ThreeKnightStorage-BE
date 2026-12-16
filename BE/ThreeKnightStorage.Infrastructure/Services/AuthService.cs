@@ -1,4 +1,7 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ThreeKnightStorage.Application.DTOs;
@@ -26,6 +29,7 @@ public class AuthService : IAuthService
     private readonly JwtSettings _jwtSettings;
     private readonly SecuritySettings _securitySettings;
     private readonly IAuthPayloadCryptoService? _payloadCryptoService;
+    private readonly IMemoryCache? _memoryCache;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
@@ -38,7 +42,8 @@ public class AuthService : IAuthService
         IOptions<JwtSettings> jwtOptions,
         ILogger<AuthService> logger,
         IAuthPayloadCryptoService? payloadCryptoService = null,
-        IOptions<SecuritySettings>? securityOptions = null)
+        IOptions<SecuritySettings>? securityOptions = null,
+        IMemoryCache? memoryCache = null)
     {
         _dbContext = dbContext;
         _jwtTokenService = jwtTokenService;
@@ -49,6 +54,7 @@ public class AuthService : IAuthService
         _jwtSettings = jwtOptions.Value;
         _securitySettings = securityOptions?.Value ?? new SecuritySettings();
         _payloadCryptoService = payloadCryptoService;
+        _memoryCache = memoryCache;
         _logger = logger;
     }
 
@@ -104,7 +110,7 @@ public class AuthService : IAuthService
         _dbContext.LoginHistories.Add(BuildLoginHistory(user.Id, normalizedEmail, LoginHistoryResultConstants.Succeeded, ipAddress, userAgent, now));
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        return await BuildAuthResponseAsync(user, cancellationToken);
+        return await BuildAuthResponseAsync(user, cancellationToken, request.RememberMe);
     }
 
     public async Task<string> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
@@ -276,7 +282,7 @@ public class AuthService : IAuthService
 
         _otpService.InvalidateOtp(normalizedEmail, OtpConstants.Purposes.Register);
 
-        return await BuildAuthResponseAsync(user, cancellationToken);
+        return await BuildAuthResponseAsync(user, cancellationToken, request.RememberMe);
     }
 
     public async Task<string> ResendOtpAsync(ResendOtpRequest request, CancellationToken cancellationToken = default)
@@ -387,7 +393,78 @@ public class AuthService : IAuthService
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        return await BuildAuthResponseAsync(user, cancellationToken);
+        return await BuildAuthResponseAsync(user, cancellationToken, request.RememberMe);
+    }
+
+    public async Task<AuthResponse> RefreshTokenAsync(RefreshTokenRequest request, CancellationToken cancellationToken = default)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.RefreshToken))
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        var payload = _jwtTokenService.ValidateRefreshToken(request.RefreshToken);
+        if (payload is null)
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        var revokedKey = $"{AuthConstants.RevokedRefreshCacheKeyPrefix}{payload.TokenId}";
+        if (_memoryCache is not null && _memoryCache.TryGetValue(revokedKey, out _))
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        var user = await _dbContext.Users
+            .Include(u => u.CustomerProfile)
+            .Include(u => u.EmployeeProfile)
+            .Include(u => u.UserRoleUsers)
+                .ThenInclude(ur => ur.Role)
+            .FirstOrDefaultAsync(u => u.Id == payload.UserId, cancellationToken);
+
+        if (user is null)
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        if (string.Equals(user.Status, UserStatusConstants.Locked, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.FromError(AuthErrors.AccountLocked);
+        }
+
+        if (!string.Equals(user.Status, UserStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        var currentStamp = _jwtTokenService.ComputeSecurityStamp(user.PasswordHash);
+        var expectedBytes = Encoding.UTF8.GetBytes(currentStamp);
+        var actualBytes = Encoding.UTF8.GetBytes(payload.SecurityStamp);
+        if (expectedBytes.Length != actualBytes.Length ||
+            !CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
+        {
+            throw AppException.FromError(AuthErrors.RefreshTokenInvalid);
+        }
+
+        return await BuildAuthResponseAsync(user, cancellationToken, payload.RememberMe);
+    }
+
+    public Task LogoutAsync(LogoutRequest? request = null, CancellationToken cancellationToken = default)
+    {
+        if (_memoryCache is not null && !string.IsNullOrWhiteSpace(request?.RefreshToken))
+        {
+            var payload = _jwtTokenService.ValidateRefreshToken(request.RefreshToken);
+            if (payload is not null)
+            {
+                var remaining = payload.ExpiresAt - DateTimeOffset.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    _memoryCache.Set($"{AuthConstants.RevokedRefreshCacheKeyPrefix}{payload.TokenId}", true, remaining);
+                }
+            }
+        }
+
+        return Task.CompletedTask;
     }
 
     private static LoginHistory BuildLoginHistory(long? userId, string? email, string result, string? ipAddress, string? userAgent, DateTimeOffset occurredAt)
@@ -956,17 +1033,27 @@ public class AuthService : IAuthService
         return (true, totalAmount, overdueAgreements.Count);
     }
 
-    private async Task<AuthResponse> BuildAuthResponseAsync(User user, CancellationToken cancellationToken)
+    private async Task<AuthResponse> BuildAuthResponseAsync(User user, CancellationToken cancellationToken, bool rememberMe = true)
     {
         var rawRoles = ExtractRawRoles(user);
         var fullName = user.CustomerProfile?.FullName ?? user.EmployeeProfile?.FullName ?? user.Email;
         var token = _jwtTokenService.GenerateToken(user, rawRoles, fullName);
+        var refreshToken = _jwtTokenService.GenerateRefreshToken(user, rememberMe, out var refreshDays) ?? string.Empty;
+        if (refreshDays <= 0)
+        {
+            refreshDays = rememberMe
+                ? (_jwtSettings.RememberMeRefreshTokenDays > 0 ? _jwtSettings.RememberMeRefreshTokenDays : AuthConstants.DefaultRememberMeRefreshTokenDays)
+                : (_jwtSettings.RefreshTokenDays > 0 ? _jwtSettings.RefreshTokenDays : AuthConstants.DefaultRefreshTokenDays);
+        }
 
         return new AuthResponse
         {
             AccessToken = token,
+            RefreshToken = refreshToken,
             TokenType = AuthConstants.BearerTokenType,
             ExpiresInMinutes = _jwtSettings.AccessTokenMinutes > 0 ? _jwtSettings.AccessTokenMinutes : AuthConstants.DefaultAccessTokenMinutes,
+            RefreshTokenExpiresInDays = refreshDays,
+            RememberMe = rememberMe,
             User = await MapToUserDtoAsync(user, rawRoles, fullName, cancellationToken)
         };
     }

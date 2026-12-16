@@ -115,6 +115,33 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
+    /// Exchange a valid Refresh Token for a fresh Access Token and sliding Refresh Token without forcing re-login.
+    /// </summary>
+    [HttpPost("refresh")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> RefreshToken([FromBody] RefreshTokenRequest request, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var response = await _authService.RefreshTokenAsync(request, cancellationToken);
+        return Ok(ApiResponse<AuthResponse>.Ok(response, "Session refreshed successfully."));
+    }
+
+    /// <summary>
+    /// Revoke the caller's Refresh Token on explicit logout.
+    /// </summary>
+    [HttpPost("logout")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Logout([FromBody] LogoutRequest? request = null, CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        await _authService.LogoutAsync(request, cancellationToken);
+        return Ok(ApiResponse.Ok("Logged out successfully."));
+    }
+
+    /// <summary>
     /// Get current authenticated user profile from JWT token.
     /// </summary>
     [HttpGet("me")]
