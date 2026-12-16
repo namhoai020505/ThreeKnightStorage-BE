@@ -124,11 +124,6 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
         _dbContext.SupportTickets.Add(ticket);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        if (ticket.AgreementId.HasValue)
-        {
-            await CaptureStoredItemsSnapshotForTicketAsync(customerId, ticket, cancellationToken);
-        }
-
         var facility = await _dbContext.Facilities
             .AsNoTracking()
             .Where(f => f.Id == ticket.FacilityId)
@@ -593,11 +588,6 @@ public class CustomerSupportTicketService : ICustomerSupportTicketService
 
         _dbContext.SupportTickets.Add(ticket);
         await _dbContext.SaveChangesAsync(cancellationToken);
-
-        if (ticket.AgreementId.HasValue)
-        {
-            await CaptureStoredItemsSnapshotForTicketAsync(customerId, ticket, cancellationToken);
-        }
 
         var facilityCode = await _dbContext.Facilities
             .AsNoTracking()

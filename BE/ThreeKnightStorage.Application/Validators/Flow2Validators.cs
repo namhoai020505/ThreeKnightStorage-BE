@@ -1,6 +1,8 @@
 using FluentValidation;
 using ThreeKnightStorage.Contracts.Manager;
 using ThreeKnightStorage.Contracts.Staff;
+using ThreeKnightStorage.Domain.Constants;
+using ThreeKnightStorage.Domain.Policies;
 
 namespace ThreeKnightStorage.Application.Validators;
 
@@ -79,7 +81,20 @@ public sealed class ConfirmCheckInRequestValidator : AbstractValidator<ConfirmCh
                     .Must(c => AllowedItemConditions.Contains(c.Trim()))
                     .WithMessage("Item condition must be good, acceptable, damaged, missing, or not_applicable.");
                 item.RuleFor(i => i.Notes).MaximumLength(255);
-                item.RuleFor(i => i.PhotoUrl).MaximumLength(255);
+                item.RuleFor(i => i.PhotoUrl)
+                    .Must(url => string.IsNullOrWhiteSpace(url) || InspectionPhotoPolicy.IsValidPhotoUrl(url))
+                    .WithMessage($"PhotoUrl must be a valid upload path or http(s) URL (max {InspectionPhotoConstants.DefaultMaxPhotoUrlLength} characters).");
+            });
+
+            When(x => x.Inspection.ConditionPhotoUrls is { Count: > 0 }, () =>
+            {
+                RuleFor(x => x.Inspection.ConditionPhotoUrls!)
+                    .Must(list => list.Count <= InspectionPhotoConstants.DefaultMaxPhotosPerInspection)
+                    .WithMessage($"At most {InspectionPhotoConstants.DefaultMaxPhotosPerInspection} condition photos are allowed.");
+
+                RuleForEach(x => x.Inspection.ConditionPhotoUrls!)
+                    .Must(url => InspectionPhotoPolicy.IsValidPhotoUrl(url))
+                    .WithMessage($"Each condition photo URL must be a valid upload path or http(s) URL (max {InspectionPhotoConstants.DefaultMaxPhotoUrlLength} characters).");
             });
         });
 

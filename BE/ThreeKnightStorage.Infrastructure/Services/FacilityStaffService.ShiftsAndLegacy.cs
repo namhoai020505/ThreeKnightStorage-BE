@@ -513,6 +513,9 @@ public partial class FacilityStaffService : IFacilityStaffService
             .GroupBy(r => r.AgreementId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
 
+        var (checkInByAgreement, checkOutByAgreement) = await LoadLatestInspectionSnapshotsByAgreementAsync(
+            agreementIds, cancellationToken);
+
         var result = list.Select(m =>
         {
             var alloc = m.Agreement.UnitAllocations
@@ -523,6 +526,8 @@ public partial class FacilityStaffService : IFacilityStaffService
                 ?? m.Agreement.Reservation?.UnitAllocation?.StorageUnit?.UnitCode
                 ?? "N/A";
             refundByAgreement.TryGetValue(m.AgreementId, out var refItem);
+            checkInByAgreement.TryGetValue(m.AgreementId, out var checkInBaseline);
+            checkOutByAgreement.TryGetValue(m.AgreementId, out var checkOutSnap);
 
             var deposit = m.Agreement.DepositSnapshot > 0
                 ? m.Agreement.DepositSnapshot
@@ -553,7 +558,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 deposit,
                 extraPenalty,
                 m.DamageDeductionAmount,
-                refItem?.RefundedAt
+                refItem?.RefundedAt,
+                checkInBaseline,
+                checkOutSnap?.PhotoUrls
             );
         }).ToList();
 
@@ -582,6 +589,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                 .GroupBy(r => r.AgreementId!.Value)
                 .ToDictionary(g => g.Key, g => g.First());
 
+            var (extraCheckInMap, extraCheckOutMap) = await LoadLatestInspectionSnapshotsByAgreementAsync(
+                extraAgreementIds, cancellationToken);
+
             var latestInspPerAgreement = standaloneInspections
                 .GroupBy(i => i.AgreementId!.Value)
                 .Select(g => g.First());
@@ -597,6 +607,8 @@ public partial class FacilityStaffService : IFacilityStaffService
                     .FirstOrDefault();
                 var unitCode = insp.StorageUnit?.UnitCode ?? alloc?.StorageUnit?.UnitCode ?? "N/A";
                 extraRefundByAgreement.TryGetValue(agr.Id, out var refItem);
+                extraCheckInMap.TryGetValue(agr.Id, out var checkInBaseline);
+                extraCheckOutMap.TryGetValue(agr.Id, out var checkOutSnap);
 
                 var deposit = agr.DepositSnapshot > 0
                     ? agr.DepositSnapshot
@@ -630,7 +642,9 @@ public partial class FacilityStaffService : IFacilityStaffService
                     deposit,
                     extraPenalty,
                     0m,
-                    refItem?.RefundedAt
+                    refItem?.RefundedAt,
+                    checkInBaseline,
+                    checkOutSnap?.PhotoUrls
                 ));
             }
         }

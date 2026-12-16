@@ -15,16 +15,13 @@ namespace ThreeKnightStorage.Controllers;
 public class CustomerRentalsController : ControllerBase
 {
     private readonly ICustomerRentalService _rentalService;
-    private readonly ICustomerStoredItemService _itemService;
     private readonly ILogger<CustomerRentalsController> _logger;
 
     public CustomerRentalsController(
         ICustomerRentalService rentalService,
-        ICustomerStoredItemService itemService,
         ILogger<CustomerRentalsController> logger)
     {
         _rentalService = rentalService;
-        _itemService = itemService;
         _logger = logger;
     }
 
@@ -136,118 +133,6 @@ public class CustomerRentalsController : ControllerBase
 
         var handover = await _rentalService.GetHandoverRecordAsync(customerId, agreementId, cancellationToken);
         return Ok(ApiResponse<HandoverRecordDto>.Ok(handover, "Retrieved handover record successfully."));
-    }
-
-    /// <summary>
-    /// Declares stored items and item risk classifications in a rental storage unit.
-    /// </summary>
-    [HttpPost("{agreementId:long}/items")]
-    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status201Created)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DeclareStoredItems(
-        [FromRoute] long agreementId,
-        [FromBody] DeclareStoredItemsRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCustomerId(out var customerId))
-        {
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
-        }
-
-        var result = await _itemService.DeclareStoredItemsAsync(customerId, agreementId, request, cancellationToken);
-        return CreatedAtAction(
-            nameof(GetDeclaredStoredItems), 
-            new { agreementId = result.AgreementId }, 
-            ApiResponse<RentalStoredItemsResponseDto>.Ok(result, StoredItemMessages.DeclaredSuccess));
-    }
-
-    /// <summary>
-    /// Retrieves the list of declared stored items for a specific rental agreement, with optional search and category filters.
-    /// </summary>
-    [HttpGet("{agreementId:long}/items")]
-    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetDeclaredStoredItems(
-        [FromRoute] long agreementId,
-        [FromQuery] string? search,
-        [FromQuery] string? category,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCustomerId(out var customerId))
-        {
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
-        }
-
-        var result = await _itemService.GetDeclaredStoredItemsAsync(customerId, agreementId, search, category, cancellationToken);
-        return Ok(ApiResponse<RentalStoredItemsResponseDto>.Ok(result, StoredItemMessages.RetrievedSuccess));
-    }
-
-    /// <summary>
-    /// Updates an existing stored item in a rental storage unit.
-    /// </summary>
-    [HttpPut("{agreementId:long}/items/{itemId:long}")]
-    [ProducesResponseType(typeof(ApiResponse<StoredItemDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> UpdateStoredItem(
-        [FromRoute] long agreementId,
-        [FromRoute] long itemId,
-        [FromBody] UpdateStoredItemRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCustomerId(out var customerId))
-        {
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
-        }
-
-        var result = await _itemService.UpdateStoredItemAsync(customerId, agreementId, itemId, request, cancellationToken);
-        return Ok(ApiResponse<StoredItemDto>.Ok(result, StoredItemMessages.UpdatedSuccess));
-    }
-
-    /// <summary>
-    /// Deletes a stored item from a rental storage unit.
-    /// </summary>
-    [HttpDelete("{agreementId:long}/items/{itemId:long}")]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DeleteStoredItem(
-        [FromRoute] long agreementId,
-        [FromRoute] long itemId,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCustomerId(out var customerId))
-        {
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
-        }
-
-        await _itemService.DeleteStoredItemAsync(customerId, agreementId, itemId, cancellationToken);
-        return Ok(ApiResponse.Ok(StoredItemMessages.DeletedSuccess));
-    }
-
-    /// <summary>
-    /// Retrieves immutable change history of declared stored items for a rental agreement.
-    /// </summary>
-    [HttpGet("{agreementId:long}/items/history")]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetStoredItemHistory(
-        [FromRoute] long agreementId,
-        [FromQuery] long? itemId,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetCustomerId(out var customerId))
-        {
-            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token."));
-        }
-
-        var result = await _itemService.GetStoredItemHistoryAsync(customerId, agreementId, itemId, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
     }
 
     /// <summary>

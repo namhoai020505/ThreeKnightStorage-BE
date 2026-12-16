@@ -1052,7 +1052,8 @@ public class FacilityStaffServiceTests
             {
                 OverallCondition = "damaged",
                 Summary = "Hỏng cửa cuốn nặng",
-                DamageCost = 1500000m
+                DamageCost = 1500000m,
+                PhotoUrls = ["/uploads/media/test-door-damage.jpg"]
             });
 
         // Assert

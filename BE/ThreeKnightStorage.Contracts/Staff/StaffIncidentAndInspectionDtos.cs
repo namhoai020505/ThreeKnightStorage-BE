@@ -185,7 +185,36 @@ public class StaffAssignedInspectionDto
     public string? PayoutStatus { get; set; }
     public DateTimeOffset? RefundedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    public UnitInspectionSnapshotDto? HandoverBaseline { get; set; }
+    public List<string> CheckOutPhotoUrls { get; set; } = new();
 }
+
+public sealed record UnitInspectionItemSnapshotDto(
+    long ItemId,
+    string ItemName,
+    string Condition,
+    string? Notes,
+    string? PhotoUrl,
+    decimal ChargeAmount);
+
+public sealed record UnitInspectionSnapshotDto(
+    long InspectionId,
+    string InspectionType,
+    string Status,
+    string? OverallCondition,
+    string? Summary,
+    DateTimeOffset? InspectedAt,
+    string? InspectedByName,
+    IReadOnlyList<string> PhotoUrls,
+    IReadOnlyList<UnitInspectionItemSnapshotDto> Items);
+
+public sealed record AgreementHandoverComparisonDto(
+    long AgreementId,
+    string AgreementNo,
+    long FacilityId,
+    string? UnitCode,
+    UnitInspectionSnapshotDto? CheckInInspection,
+    UnitInspectionSnapshotDto? CheckOutInspection);
 
 public class StaffConfirmRefundPaymentRequest
 {

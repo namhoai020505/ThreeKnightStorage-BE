@@ -213,9 +213,6 @@ public partial class FacilityManagerService : IFacilityManagerService
                 .ThenInclude(ua => ua.StorageUnit)
                     .ThenInclude(u => u.UnitType)
             .Include(a => a.Invoices)
-            .Include(a => a.StoredItems)
-                .ThenInclude(s => s.VerifiedByNavigation!)
-                    .ThenInclude(u => u.EmployeeProfile)
             .FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
 
 
@@ -276,12 +273,59 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
-        var storedItems = agreement.StoredItems
-            .OrderBy(s => s.ItemName)
-            .Select(CustomerStoredItemService.MapToDto)
-            .ToList();
+        var agreementInspections = await _dbContext.Inspections
+            .AsNoTracking()
+            .Include(i => i.InspectedByNavigation)
+            .Include(i => i.InspectionItems)
+            .Where(i => i.AgreementId == agreementId
+                     && (i.InspectionType == InspectionTypeConstants.CheckIn
+                         || i.InspectionType == InspectionTypeConstants.CheckOut
+                         || i.InspectionType == "move_out"))
+            .OrderByDescending(i => i.InspectedAt ?? i.CreatedAt)
+            .ThenByDescending(i => i.Id)
+            .ToListAsync(cancellationToken);
 
+        static ManagerAgreementInspectionDto? MapAgreementInspection(Inspection? insp)
+        {
+            if (insp is null) return null;
+            var items = (insp.InspectionItems ?? [])
+                .OrderBy(it => it.Id)
+                .Select(it => new ManagerAgreementInspectionItemDto
+                {
+                    Id = it.Id,
+                    ItemName = it.ItemName,
+                    Condition = it.Condition,
+                    Notes = it.Notes,
+                    PhotoUrl = it.PhotoUrl,
+                    ChargeAmount = it.ChargeAmount
+                })
+                .ToList();
 
+            var photos = items
+                .Where(it => !string.IsNullOrWhiteSpace(it.PhotoUrl))
+                .Select(it => it.PhotoUrl!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return new ManagerAgreementInspectionDto
+            {
+                InspectionId = insp.Id,
+                InspectionType = insp.InspectionType,
+                Status = insp.Status,
+                OverallCondition = insp.OverallCondition,
+                Summary = insp.Summary,
+                InspectedAt = insp.InspectedAt ?? insp.CreatedAt,
+                InspectedByName = insp.InspectedByNavigation?.FullName,
+                PhotoUrls = photos,
+                Items = items
+            };
+        }
+
+        var checkInInspection = MapAgreementInspection(
+            agreementInspections.FirstOrDefault(i => string.Equals(i.InspectionType, InspectionTypeConstants.CheckIn, StringComparison.OrdinalIgnoreCase)));
+        var checkOutInspection = MapAgreementInspection(
+            agreementInspections.FirstOrDefault(i => string.Equals(i.InspectionType, InspectionTypeConstants.CheckOut, StringComparison.OrdinalIgnoreCase)
+                                                  || string.Equals(i.InspectionType, "move_out", StringComparison.OrdinalIgnoreCase)));
 
         var unit = activeAlloc?.StorageUnit ?? agreement.Reservation?.UnitAllocation?.StorageUnit;
         var unitType = unit?.UnitType ?? agreement.Reservation?.UnitType;
@@ -305,7 +349,7 @@ public partial class FacilityManagerService : IFacilityManagerService
             Status = agreement.Status,
             TotalDebt = totalDebt,
             Invoices = invoices,
-            StoredItems = storedItems,
+            StoredItems = [],
 
             // Timestamps
             CreatedAt = agreement.CreatedAt,
@@ -347,7 +391,11 @@ public partial class FacilityManagerService : IFacilityManagerService
             PolicyVersionId = agreement.PolicyVersionId,
             PolicyType = agreement.PolicyVersion?.PolicyType,
             PolicyVersion = agreement.PolicyVersion?.Version,
-            PolicyContent = agreement.PolicyVersion?.Content
+            PolicyContent = agreement.PolicyVersion?.Content,
+
+            // Pre-handover & move-out unit condition photo evidence
+            CheckInInspection = checkInInspection,
+            CheckOutInspection = checkOutInspection
         };
 
     }

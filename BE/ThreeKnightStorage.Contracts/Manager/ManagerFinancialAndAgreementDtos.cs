@@ -190,6 +190,33 @@ public class ManagerAgreementDetailDto
     public string? PolicyType { get; set; }
     public string? PolicyVersion { get; set; }
     public string? PolicyContent { get; set; }
+
+    // Pre-handover & move-out unit condition photo evidence
+    public ManagerAgreementInspectionDto? CheckInInspection { get; set; }
+    public ManagerAgreementInspectionDto? CheckOutInspection { get; set; }
+}
+
+public class ManagerAgreementInspectionItemDto
+{
+    public long Id { get; set; }
+    public string ItemName { get; set; } = string.Empty;
+    public string Condition { get; set; } = string.Empty;
+    public string? Notes { get; set; }
+    public string? PhotoUrl { get; set; }
+    public decimal ChargeAmount { get; set; }
+}
+
+public class ManagerAgreementInspectionDto
+{
+    public long InspectionId { get; set; }
+    public string InspectionType { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string? OverallCondition { get; set; }
+    public string? Summary { get; set; }
+    public DateTimeOffset? InspectedAt { get; set; }
+    public string? InspectedByName { get; set; }
+    public List<string> PhotoUrls { get; set; } = new();
+    public List<ManagerAgreementInspectionItemDto> Items { get; set; } = new();
 }
 
 public class ManagerDelinquencyActionDto

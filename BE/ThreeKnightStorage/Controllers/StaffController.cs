@@ -725,52 +725,21 @@ public class StaffController : ControllerBase
     }
 
     // ==========================================
-    // MODULE 5: Xác Minh Danh Mục Hàng Lưu Kho (Physical Verification)
+    // MODULE 5: Đối chiếu ảnh hiện trạng bàn giao & trả kho (Handover Comparison)
     // ==========================================
 
-    [HttpGet("agreements/{agreementId:long}/items")]
-    [ProducesResponseType(typeof(ApiResponse<RentalStoredItemsResponseDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAgreementStoredItems(
-        [FromRoute] long agreementId,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetUserId(out var userId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        var result = await _staffService.GetAgreementStoredItemsAsync(userId, agreementId, cancellationToken);
-        return Ok(ApiResponse<RentalStoredItemsResponseDto>.Ok(result, StoredItemMessages.RetrievedSuccess));
-    }
-
-    [HttpGet("agreements/{agreementId:long}/items/history")]
-    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAgreementStoredItemHistory(
-        [FromRoute] long agreementId,
-        [FromQuery] long? itemId,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetUserId(out var userId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
-
-        var result = await _staffService.GetAgreementStoredItemHistoryAsync(userId, agreementId, itemId, cancellationToken);
-        return Ok(ApiResponse<IReadOnlyList<StoredItemHistoryEntryDto>>.Ok(result, StoredItemMessages.HistoryRetrievedSuccess));
-    }
-
-    [HttpPost("agreements/{agreementId:long}/items/{itemId:long}/verify")]
-    [ProducesResponseType(typeof(ApiResponse<StoredItemDto>), StatusCodes.Status200OK)]
+    [HttpGet("agreements/{agreementId:long}/handover-comparison")]
+    [ProducesResponseType(typeof(ApiResponse<AgreementHandoverComparisonDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> VerifyStoredItem(
+    public async Task<IActionResult> GetAgreementHandoverComparison(
         [FromRoute] long agreementId,
-        [FromRoute] long itemId,
-        [FromBody] VerifyStoredItemRequest? request,
         CancellationToken cancellationToken)
     {
         if (!TryGetUserId(out var userId))
             return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
 
-        var result = await _staffService.VerifyStoredItemAsync(
-            userId, agreementId, itemId, request ?? new VerifyStoredItemRequest(), cancellationToken);
-        return Ok(ApiResponse<StoredItemDto>.Ok(result, StoredItemMessages.VerifiedSuccess));
+        var result = await _staffService.GetAgreementHandoverComparisonAsync(userId, agreementId, cancellationToken);
+        return Ok(ApiResponse<AgreementHandoverComparisonDto>.Ok(result, "Retrieved handover condition comparison successfully."));
     }
 }

@@ -101,4 +101,24 @@ public static class StaffErrors
 
     public static readonly Error InvalidAccessEventResult =
         Error.Validation("Staff.InvalidAccessEventResult", "Access event result must be granted, denied, or error.");
+
+    public static Error HandoverConditionPhotosRequired(int minCount) =>
+        Error.Validation(
+            "Staff.HandoverConditionPhotosRequired",
+            $"Nhân viên bắt buộc phải chụp/tải lên tối thiểu {minCount} ảnh tình trạng ô kho trước khi bàn giao (handover) để làm căn cứ đối chiếu khi nhận lại kho.");
+
+    public static Error DamageEvidencePhotosRequired(int minCount) =>
+        Error.Validation(
+            "Staff.DamageEvidencePhotosRequired",
+            $"Bắt buộc phải đính kèm tối thiểu {minCount} ảnh hiện trường làm bằng chứng khi ghi nhận hư hại / vệ sinh lúc nhận lại kho.");
+
+    public static Error InvalidInspectionPhotoUrl(int maxLength) =>
+        Error.Validation(
+            "Staff.InvalidInspectionPhotoUrl",
+            $"Đường dẫn hình ảnh kiểm tra không hợp lệ hoặc vượt quá {maxLength} ký tự (chỉ chấp nhận ảnh tải lên hệ thống /uploads/... hoặc URL http(s)://).");
+
+    public static Error TooManyInspectionPhotos(int maxCount) =>
+        Error.Validation(
+            "Staff.TooManyInspectionPhotos",
+            $"Số lượng ảnh kiểm tra không được vượt quá {maxCount} ảnh mỗi biên bản.");
 }

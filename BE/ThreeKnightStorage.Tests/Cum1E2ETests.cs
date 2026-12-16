@@ -208,7 +208,12 @@ public class Cum1E2ETests(Cum1WebFactory factory) : IClassFixture<Cum1WebFactory
         {
             ReservationId = rsvId,
             IdentityVerification = new IdentityVerificationInput { Method = "government_id", DocumentNumber = cccd, FullNameMatched = true },
-            Inspection = new CheckInInspectionInput { OverallCondition = "good", Items = [new CheckInInspectionItemInput { ItemName = "Door", Condition = "good" }] }
+            Inspection = new CheckInInspectionInput
+            {
+                OverallCondition = "good",
+                ConditionPhotoUrls = ["/uploads/media/test-cum1-checkin.jpg"],
+                Items = [new CheckInInspectionItemInput { ItemName = "Door", Condition = "good" }]
+            }
         });
         goodCheckIn.EnsureSuccessStatusCode();
         var checkedIn = (await goodCheckIn.Content.ReadFromJsonAsync<ApiResponse<ConfirmCheckInResponse>>(JsonOpts))!.Data!;
@@ -237,6 +242,7 @@ public class Cum1E2ETests(Cum1WebFactory factory) : IClassFixture<Cum1WebFactory
         {
             OverallCondition = "damaged",
             Summary = "Damaged door",
+            PhotoUrls = ["/uploads/media/test-cum1-damage.jpg"],
             DamageItems = [new StaffInspectionDamageItemDto { ItemName = "Door", Condition = "damaged", ChargeAmount = 50_000_000m }]
         });
         inspectResp.EnsureSuccessStatusCode();

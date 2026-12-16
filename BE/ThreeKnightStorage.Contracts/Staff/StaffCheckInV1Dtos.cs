@@ -64,6 +64,22 @@ public sealed class CheckInInspectionInput
     public string OverallCondition { get; set; } = "good";
     public string? Summary { get; set; }
     public List<CheckInInspectionItemInput> Items { get; set; } = new();
+    public List<string>? ConditionPhotoUrls { get; set; }
+
+    /// <summary>
+    /// Alias for ConditionPhotoUrls to safely accept "photoUrls" from clients.
+    /// </summary>
+    public List<string>? PhotoUrls
+    {
+        get => ConditionPhotoUrls;
+        set
+        {
+            if (value is { Count: > 0 } && (ConditionPhotoUrls is null || ConditionPhotoUrls.Count == 0))
+            {
+                ConditionPhotoUrls = value;
+            }
+        }
+    }
 }
 
 public sealed class CheckInInspectionItemInput
@@ -86,7 +102,8 @@ public sealed record ConfirmCheckInResponse(
     string UnitCode,
     string UnitStatus,
     string IssuedPin,
-    DateTimeOffset CheckedInAt);
+    DateTimeOffset CheckedInAt,
+    IReadOnlyList<string>? ConditionPhotoUrls = null);
 
 public sealed record CreateCheckInTicketResponse(
     long TicketId,

@@ -8,6 +8,7 @@ using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Domain.Policies;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
 
@@ -343,6 +344,7 @@ public partial class FacilityStaffService
         if (!request.IdentityVerification.FullNameMatched)
             throw AppException.FromError(StaffErrors.IdentityVerificationFailed);
 
+        var inspectionInput = request.Inspection ?? new CheckInInspectionInput();
         var now = DateTimeOffset.UtcNow;
 
         IDbContextTransaction? transaction = _dbContext.Database.IsRelational() && _dbContext.Database.CurrentTransaction == null
@@ -363,6 +365,17 @@ public partial class FacilityStaffService
 
             if (!string.Equals(reservation.Status, ReservationStatusConstants.Confirmed, StringComparison.OrdinalIgnoreCase))
                 throw AppException.FromError(StaffErrors.ReservationNotConfirmed);
+
+            var rawHandoverPhotos = Enumerable.Empty<string?>()
+                .Concat(inspectionInput.ConditionPhotoUrls ?? [])
+                .Concat(inspectionInput.PhotoUrls ?? [])
+                .Concat((inspectionInput.Items ?? []).Select(i => i.PhotoUrl));
+
+            var validatedHandoverPhotos = ValidateInspectionPhotos(
+                rawHandoverPhotos,
+                _inspectionPolicySettings.RequirePreHandoverConditionPhotos,
+                _inspectionPolicySettings.MinPreHandoverConditionPhotos,
+                StaffErrors.HandoverConditionPhotosRequired);
 
             StorageUnit? unit;
             var holdAlloc = reservation.UnitAllocation;
@@ -539,23 +552,57 @@ public partial class FacilityStaffService
                 InspectedBy = employeeUserId,
                 InspectionType = "check_in",
                 Status = InspectionStatusConstants.Completed,
-                OverallCondition = request.Inspection.OverallCondition.Trim().ToLowerInvariant(),
-                Summary = Truncate(request.Inspection.Summary ?? request.Notes, 255) ?? "Check-in unit inspection completed.",
+                OverallCondition = (string.IsNullOrWhiteSpace(inspectionInput.OverallCondition)
+                    ? OverallConditionConstants.Good
+                    : inspectionInput.OverallCondition).Trim().ToLowerInvariant(),
+                Summary = Truncate(inspectionInput.Summary ?? request.Notes, 255) ?? "Check-in unit inspection completed.",
                 InspectedAt = now,
                 CreatedAt = now
             };
             _dbContext.Inspections.Add(inspection);
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            foreach (var item in request.Inspection.Items)
+            var attachedPhotos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var unassignedPhotos = new Queue<string>(
+                validatedHandoverPhotos.Where(p => !(inspectionInput.Items ?? []).Any(it => string.Equals(it.PhotoUrl?.Trim(), p, StringComparison.OrdinalIgnoreCase))));
+
+            foreach (var item in inspectionInput.Items ?? [])
             {
+                var explicitUrl = string.IsNullOrWhiteSpace(item.PhotoUrl) ? null : item.PhotoUrl.Trim();
+                var assignedUrl = explicitUrl ?? (unassignedPhotos.Count > 0 ? unassignedPhotos.Dequeue() : null);
+                if (!string.IsNullOrWhiteSpace(assignedUrl))
+                    attachedPhotos.Add(assignedUrl);
+
                 _dbContext.InspectionItems.Add(new InspectionItem
                 {
                     InspectionId = inspection.Id,
                     ItemName = Truncate(item.ItemName.Trim(), 150) ?? item.ItemName.Trim(),
                     Condition = item.Condition.Trim().ToLowerInvariant(),
                     Notes = Truncate(item.Notes, 255),
-                    PhotoUrl = Truncate(item.PhotoUrl, 255),
+                    PhotoUrl = Truncate(assignedUrl, _inspectionPolicySettings.MaxPhotoUrlLength),
+                    ChargeAmount = 0m
+                });
+            }
+
+            var baselineItemCondition = inspection.OverallCondition is OverallConditionConstants.Damaged or OverallConditionConstants.Unsafe
+                ? InspectionItemConditionConstants.Damaged
+                : inspection.OverallCondition == OverallConditionConstants.Acceptable
+                    ? InspectionItemConditionConstants.Acceptable
+                    : InspectionItemConditionConstants.Good;
+
+            var photoSeq = 1;
+            foreach (var photoUrl in validatedHandoverPhotos)
+            {
+                if (!attachedPhotos.Add(photoUrl))
+                    continue;
+
+                _dbContext.InspectionItems.Add(new InspectionItem
+                {
+                    InspectionId = inspection.Id,
+                    ItemName = Truncate($"{InspectionPhotoConstants.HandoverPhotoItemPrefix} #{photoSeq++}", 150)!,
+                    Condition = baselineItemCondition,
+                    Notes = Truncate(inspectionInput.Summary ?? request.Notes, 255),
+                    PhotoUrl = Truncate(photoUrl, _inspectionPolicySettings.MaxPhotoUrlLength),
                     ChargeAmount = 0m
                 });
             }
@@ -644,7 +691,8 @@ public partial class FacilityStaffService
                 unit.UnitCode,
                 unit.PhysicalStatus,
                 issuedPin,
-                now);
+                now,
+                validatedHandoverPhotos);
         }
         catch (DbUpdateConcurrencyException)
         {

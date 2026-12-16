@@ -6,6 +6,7 @@ using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Domain.Policies;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
 
@@ -302,21 +303,53 @@ public partial class FacilityStaffService
         var unit = activeAlloc?.StorageUnit ?? throw AppException.FromError(StaffErrors.UnitNotFound);
         var now = DateTimeOffset.UtcNow;
 
+        var normalizedOverall = (request.OverallCondition ?? "good").Trim().ToLowerInvariant() switch
+        {
+            "good" => OverallConditionConstants.Good,
+            "acceptable" => OverallConditionConstants.Acceptable,
+            "damaged" or "dirty" or "cleaning" => OverallConditionConstants.Damaged,
+            "unsafe" => OverallConditionConstants.Unsafe,
+            _ => OverallConditionConstants.Good
+        };
+
+        var explicitDamageCost = request.HasDamage == false
+            ? 0m
+            : Math.Max(0m, request.DamageCost ?? 0m);
+
+        var previewDamageItemSum = request.HasDamage == false
+            ? 0m
+            : (request.DamageItems ?? []).Sum(di => Math.Max(0m, di.ChargeAmount > 0 ? di.ChargeAmount : di.Cost));
+
+        var previewItems = request.HasDamage == false
+            ? Enumerable.Empty<(string? Condition, decimal ChargeAmount)>()
+            : (request.DamageItems ?? [])
+                .Select(di => ((string?)di.Condition, Math.Max(0m, di.ChargeAmount > 0 ? di.ChargeAmount : di.Cost)))
+                .Concat((request.InspectionItems ?? []).Select(ii => ((string?)ii.Condition, 0m)));
+
+        var hasReportedDamage = InspectionPhotoPolicy.HasReportedMoveOutDamage(
+            request.HasDamage,
+            request.OverallCondition,
+            Math.Max(explicitDamageCost, previewDamageItemSum),
+            previewItems);
+
+        var rawMoveOutPhotos = Enumerable.Empty<string?>()
+            .Concat(request.PhotoUrls ?? [])
+            .Concat(request.EvidenceUrls ?? [])
+            .Concat((request.DamageItems ?? []).Select(d => d.PhotoUrl))
+            .Concat((request.InspectionItems ?? []).Select(i => i.PhotoUrl));
+
+        var validatedMoveOutPhotos = ValidateInspectionPhotos(
+            rawMoveOutPhotos,
+            hasReportedDamage && _inspectionPolicySettings.RequireDamageEvidencePhotosOnMoveOut,
+            _inspectionPolicySettings.MinDamageEvidencePhotosOnMoveOut,
+            StaffErrors.DamageEvidencePhotosRequired);
+
         await using var tx = _dbContext.Database.IsSqlServer() && _dbContext.Database.CurrentTransaction == null
             ? await _dbContext.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
         try
         {
-            var normalizedOverall = (request.OverallCondition ?? "good").Trim().ToLowerInvariant() switch
-            {
-                "good" => OverallConditionConstants.Good,
-                "acceptable" => OverallConditionConstants.Acceptable,
-                "damaged" or "dirty" or "cleaning" => OverallConditionConstants.Damaged,
-                "unsafe" => OverallConditionConstants.Unsafe,
-                _ => OverallConditionConstants.Good
-            };
-
             var inspection = await _dbContext.Inspections
                 .FirstOrDefaultAsync(i => i.AgreementId == agreement.Id
                                        && i.InspectionType == InspectionTypeConstants.CheckOut
@@ -352,10 +385,9 @@ public partial class FacilityStaffService
 
             decimal totalDamage = 0m;
             bool hasNonZeroRepairDamage = false;
-            var fallbackPhotoUrl = request.PhotoUrls?.FirstOrDefault() ?? request.EvidenceUrls?.FirstOrDefault();
-            var explicitDamageCost = request.HasDamage == false
-                ? 0m
-                : Math.Max(0m, request.DamageCost ?? 0m);
+            var attachedMoveOutPhotos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var moveOutPhotoQueue = new Queue<string>(validatedMoveOutPhotos);
+            var fallbackPhotoUrl = validatedMoveOutPhotos.FirstOrDefault();
 
             if (request.HasDamage != false && request.DamageItems != null && request.DamageItems.Count > 0)
             {
@@ -370,13 +402,19 @@ public partial class FacilityStaffService
                     if (condLower is "damaged" or "missing" || (charge > 0 && !isCleaningItem && condLower is not ("good" or "acceptable")))
                         hasNonZeroRepairDamage = true;
 
+                    var assignedPhoto = !string.IsNullOrWhiteSpace(di.PhotoUrl)
+                        ? di.PhotoUrl.Trim()
+                        : (moveOutPhotoQueue.Count > 0 ? moveOutPhotoQueue.Dequeue() : fallbackPhotoUrl);
+                    if (!string.IsNullOrWhiteSpace(assignedPhoto))
+                        attachedMoveOutPhotos.Add(assignedPhoto);
+
                     _dbContext.InspectionItems.Add(new InspectionItem
                     {
                         InspectionId = inspection.Id,
                         ItemName = string.IsNullOrWhiteSpace(di.ItemName) ? "Inspection Item" : Truncate(di.ItemName, 150)!,
                         Condition = NormalizeInspectionItemCondition(di.Condition, charge),
                         Notes = Truncate(di.Notes, 255),
-                        PhotoUrl = Truncate(string.IsNullOrWhiteSpace(di.PhotoUrl) ? fallbackPhotoUrl : di.PhotoUrl, 255),
+                        PhotoUrl = Truncate(assignedPhoto, _inspectionPolicySettings.MaxPhotoUrlLength),
                         ChargeAmount = charge
                     });
                 }
@@ -392,13 +430,17 @@ public partial class FacilityStaffService
             {
                 totalDamage = explicitDamageCost;
                 hasNonZeroRepairDamage = true;
+                var firstPhoto = moveOutPhotoQueue.Count > 0 ? moveOutPhotoQueue.Dequeue() : fallbackPhotoUrl;
+                if (!string.IsNullOrWhiteSpace(firstPhoto))
+                    attachedMoveOutPhotos.Add(firstPhoto);
+
                 _dbContext.InspectionItems.Add(new InspectionItem
                 {
                     InspectionId = inspection.Id,
                     ItemName = "Hư hại tổng hợp khi trả kho",
                     Condition = InspectionItemConditionConstants.Damaged,
                     Notes = Truncate(request.Summary, 255),
-                    PhotoUrl = Truncate(fallbackPhotoUrl, 255),
+                    PhotoUrl = Truncate(firstPhoto, _inspectionPolicySettings.MaxPhotoUrlLength),
                     ChargeAmount = explicitDamageCost
                 });
             }
@@ -408,16 +450,48 @@ public partial class FacilityStaffService
                 {
                     var isDmg = string.Equals(ii.Condition, "damaged", StringComparison.OrdinalIgnoreCase);
                     if (isDmg) hasNonZeroRepairDamage = true;
+
+                    var assignedPhoto = !string.IsNullOrWhiteSpace(ii.PhotoUrl)
+                        ? ii.PhotoUrl.Trim()
+                        : (moveOutPhotoQueue.Count > 0 ? moveOutPhotoQueue.Dequeue() : null);
+                    if (!string.IsNullOrWhiteSpace(assignedPhoto))
+                        attachedMoveOutPhotos.Add(assignedPhoto);
+
                     _dbContext.InspectionItems.Add(new InspectionItem
                     {
                         InspectionId = inspection.Id,
                         ItemName = Truncate(ii.ItemName, 150)!,
                         Condition = NormalizeInspectionItemCondition(ii.Condition, 0m),
                         Notes = Truncate(ii.Notes, 255),
-                        PhotoUrl = Truncate(ii.PhotoUrl, 255),
+                        PhotoUrl = Truncate(assignedPhoto, _inspectionPolicySettings.MaxPhotoUrlLength),
                         ChargeAmount = 0m
                     });
                 }
+            }
+
+            // Persist any additional move-out photos (damage evidence or clean return) with zero charge so none are dropped.
+            var extraPhotoSeq = 1;
+            var extraPhotoPrefix = hasReportedDamage
+                ? InspectionPhotoConstants.MoveOutPhotoItemPrefix
+                : InspectionPhotoConstants.CleanMoveOutPhotoItemPrefix;
+            var extraPhotoCondition = hasReportedDamage
+                ? InspectionItemConditionConstants.Damaged
+                : InspectionItemConditionConstants.Good;
+
+            foreach (var photoUrl in validatedMoveOutPhotos)
+            {
+                if (!attachedMoveOutPhotos.Add(photoUrl))
+                    continue;
+
+                _dbContext.InspectionItems.Add(new InspectionItem
+                {
+                    InspectionId = inspection.Id,
+                    ItemName = Truncate($"{extraPhotoPrefix} #{extraPhotoSeq++}", 150)!,
+                    Condition = extraPhotoCondition,
+                    Notes = Truncate(request.Summary, 255),
+                    PhotoUrl = Truncate(photoUrl, _inspectionPolicySettings.MaxPhotoUrlLength),
+                    ChargeAmount = 0m
+                });
             }
 
             if (activeAlloc != null)

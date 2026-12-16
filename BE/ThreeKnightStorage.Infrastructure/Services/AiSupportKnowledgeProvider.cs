@@ -128,7 +128,8 @@ public sealed class AiSupportKnowledgeProvider(
 
         sb.AppendLine("## 1. TỔNG QUAN WEBSITE & THÔNG SỐ HỆ THỐNG HIỆN HÀNH");
         sb.AppendLine($"- Tên thương hiệu & hệ thống: {brandName} — Website Quản lý và Cho thuê Kho Lưu Trữ Tự Phục Vụ.");
-        sb.AppendLine("- Chức năng chính cho khách hàng: xem cơ sở & bảng giá công bố, tính báo giá trực tuyến, đặt giữ chỗ kho, thanh toán online (VietQR / PayOS / SePay), check-in nhận kho tại quầy để kích hoạt mã PIN 6 số, quản lý danh mục đồ lưu trữ, gia hạn hợp đồng, gửi yêu cầu chuyển kho/chuyển cơ sở, trả kho hoàn cọc, gửi ticket hỗ trợ và gửi yêu cầu bồi thường độc lập nếu phát sinh thiệt hại hàng hóa.");
+        sb.AppendLine("- Chức năng chính cho khách hàng: xem cơ sở & bảng giá công bố, tính báo giá trực tuyến, đặt giữ chỗ kho, thanh toán online (VietQR / PayOS / SePay), check-in nhận kho tại quầy để kích hoạt mã PIN 6 số, gia hạn hợp đồng, gửi yêu cầu chuyển kho/chuyển cơ sở, trả kho hoàn cọc, gửi ticket hỗ trợ và gửi yêu cầu bồi thường độc lập nếu phát sinh sự cố từ phía cơ sở.");
+        sb.AppendLine("- Quy định tự quản hàng hóa sau bàn giao (Handover): Hệ thống KHÔNG quản lý, kiểm đếm hay theo dõi danh mục đồ đạc khách hàng cất bên trong kho sau khi đã bàn giao ô kho. Khách hàng tự chịu trách nhiệm quản lý tài sản lưu trữ bên trong ô kho của mình.");
         sb.AppendLine($"- Thời hạn thuê mỗi đơn đặt chỗ: từ {minMonths} đến {maxMonths} tháng.");
         sb.AppendLine($"- Thời gian giữ chỗ tạm thời chờ thanh toán: {holdMinutes} phút kể từ khi tạo đơn đặt chỗ.");
         sb.AppendLine($"- Thời hạn gia hạn hợp đồng: từ {minRenewal} đến {maxRenewal} tháng.");
@@ -252,12 +253,12 @@ public sealed class AiSupportKnowledgeProvider(
         sb.AppendLine("   - Bước 4: Sau khi thanh toán thành công, đơn chuyển trạng thái xác nhận và hệ thống cấp mã QR Check-in.");
         sb.AppendLine("2. Quy trình Check-in nhận kho:");
         sb.AppendLine("   - Bắt buộc thực hiện trực tiếp tại quầy cơ sở cùng Nhân viên hoặc Quản lý (không hỗ trợ tự check-in từ xa).");
-        sb.AppendLine("   - Khách mang CCCD trùng khớp hồ sơ đã đăng ký và mã QR Check-in. Nhân viên đối chiếu CCCD, đồng kiểm tra hiện trạng kho và lập biên bản bàn giao.");
+        sb.AppendLine("   - Khách mang CCCD trùng khớp hồ sơ đã đăng ký và mã QR Check-in. Nhân viên đối chiếu CCCD, kiểm tra hiện trạng kho, BẮT BUỘC chụp ảnh tình trạng ô kho trước khi bàn giao (handover) để làm bằng chứng đối chiếu khi nhận lại kho, và lập biên bản bàn giao. Sau khi handover, hệ thống không quản lý danh mục đồ đạc khách tự cất trong kho.");
         sb.AppendLine("   - Sau khi hoàn tất bàn giao, hợp đồng kích hoạt (active) và hệ thống cấp mã PIN 6 số mở kho trên trang Quản lý truy cập (Access Control). Trước khi check-in, mã PIN chưa được kích hoạt.");
         sb.AppendLine("   - Khách có thể kiểm tra lịch ca trực nhân viên của cơ sở trước khi đến. Nếu đến cơ sở lúc chưa có nhân viên điểm danh trực tại quầy, khách có thể gửi Yêu cầu hỗ trợ check-in khẩn để thông báo cho nhân viên/quản lý cơ sở.");
         sb.AppendLine("3. Quy trình Check-out / Trả kho & Hoàn cọc:");
         sb.AppendLine("   - Khách xem ước tính hoàn cọc (Move-out Refund Preview), gửi yêu cầu trả kho kèm thông tin tài khoản ngân hàng nhận hoàn cọc và nhận mã QR trả kho.");
-        sb.AppendLine("   - Nhân viên kiểm tra thực tế ô kho khi bàn giao trả kho. Tiền cọc còn lại (sau khi trừ công nợ chưa thanh toán hoặc chi phí hư hại nếu có) được xử lý hoàn theo quy trình duyệt; nếu thiệt hại vượt tiền cọc sẽ phát sinh hóa đơn bù công nợ.");
+        sb.AppendLine("   - Nhân viên kiểm tra thực tế ô kho và đối chiếu trực tiếp với bộ ảnh tình trạng trước bàn giao (handover). Nếu ô kho có hư hại hoặc cần vệ sinh, nhân viên bắt buộc ghi nhận chi tiết kèm hình ảnh hiện trường làm bằng chứng báo cáo trước khi khấu trừ tiền cọc hoặc phát hành hóa đơn bồi thường.");
         sb.AppendLine("4. Quy trình Chuyển kho / Đổi cơ sở:");
         sb.AppendLine("   - Khách xem báo giá chuyển kho tách dòng (chênh lệch tiền thuê theo số ngày còn lại, chênh lệch cọc nếu có, phí xử lý chuyển cơ sở nếu khác cơ sở, phí vệ sinh kho cũ theo loại kho & chính sách hợp đồng; phí vận chuyển = 0 VNĐ vì khách tự vận chuyển).");
         sb.AppendLine("   - Khách tạo yêu cầu chuyển kho và xác nhận đồng thuận báo giá phí.");

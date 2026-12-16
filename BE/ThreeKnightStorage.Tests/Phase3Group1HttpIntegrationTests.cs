@@ -51,6 +51,10 @@ public sealed class Phase3Group1WebFactory : WebApplicationFactory<Program>
                 ["JwtSettings:AccessTokenMinutes"] = "60",
                 ["SecuritySettings:PinProtectionKey"] = "TestPinProtectionKey_AtLeast32Chars!!",
                 ["SecuritySettings:QrSigningKey"] = "TestQrSigningSecret_AtLeast32CharsLong!",
+                ["PaymentSettings:DefaultProvider"] = "SePay",
+                ["PaymentSettings:PayOs:ClientId"] = "",
+                ["PaymentSettings:PayOs:ApiKey"] = "",
+                ["PaymentSettings:PayOs:ChecksumKey"] = "",
                 ["PaymentSettings:SePay:ApiKey"] = SePayApiKey,
                 ["PaymentSettings:SePay:InvoicePrefix"] = "DH",
                 ["PaymentSettings:VietQr:BaseUrl"] = "https://vietqr.app/img",
@@ -485,12 +489,15 @@ public class Phase3Group1HttpIntegrationTests
             {
                 OverallCondition = "good",
                 Summary = "Unit clean",
+                ConditionPhotoUrls = ["/uploads/media/test-checkin-baseline.jpg"],
                 Items = [new CheckInInspectionItemInput { ItemName = "Door Lock", Condition = "good" }]
             },
             Notes = "Handover complete"
         });
         confirmResp.EnsureSuccessStatusCode();
         var confirmData = (await confirmResp.Content.ReadFromJsonAsync<ApiResponse<ConfirmCheckInResponse>>(JsonOpts))!.Data!;
+        Assert.NotNull(confirmData.ConditionPhotoUrls);
+        Assert.Contains("/uploads/media/test-checkin-baseline.jpg", confirmData.ConditionPhotoUrls!);
         Assert.Equal("active", confirmData.AgreementStatus);
         Assert.Equal("converted", confirmData.ReservationStatus);
         Assert.Equal("occupied", confirmData.UnitStatus);

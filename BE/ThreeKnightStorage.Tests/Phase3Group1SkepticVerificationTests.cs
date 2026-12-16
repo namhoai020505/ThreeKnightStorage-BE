@@ -86,7 +86,14 @@ public class Phase3Group1SkepticVerificationTests
                 opts.AccessTokenProvider = () => Task.FromResult<string?>(staffToken);
             })
             .Build();
-        staffConn.On<JsonElement>("UnitStatusChanged", payload => staffUnitChangeTcs.TrySetResult(payload));
+        staffConn.On<JsonElement>("UnitStatusChanged", payload =>
+        {
+            if (payload.TryGetProperty("physicalStatus", out var statusProp) &&
+                string.Equals(statusProp.GetString(), "occupied", StringComparison.OrdinalIgnoreCase))
+            {
+                staffUnitChangeTcs.TrySetResult(payload);
+            }
+        });
         await staffConn.StartAsync();
 
         await staffConn.InvokeAsync("JoinFacility", 1L);
@@ -161,7 +168,11 @@ public class Phase3Group1SkepticVerificationTests
             {
                 ReservationId = rsv.ReservationId,
                 IdentityVerification = new IdentityVerificationInput { Method = "government_id", DocumentNumber = "079200001234", FullNameMatched = true },
-                Inspection = new CheckInInspectionInput { OverallCondition = "good" }
+                Inspection = new CheckInInspectionInput
+                {
+                    OverallCondition = "good",
+                    ConditionPhotoUrls = ["/uploads/media/test-signalr-checkin.jpg"]
+                }
             });
             confirmResp.EnsureSuccessStatusCode();
         }
@@ -587,6 +598,10 @@ public sealed class SqlServerWebFactory(string connectionString) : WebApplicatio
                 ["JwtSettings:AccessTokenMinutes"] = "60",
                 ["SecuritySettings:PinProtectionKey"] = "TestPinProtectionKey_AtLeast32Chars!!",
                 ["SecuritySettings:QrSigningKey"] = "TestQrSigningSecret_AtLeast32CharsLong!",
+                ["PaymentSettings:DefaultProvider"] = "SePay",
+                ["PaymentSettings:PayOs:ClientId"] = "",
+                ["PaymentSettings:PayOs:ApiKey"] = "",
+                ["PaymentSettings:PayOs:ChecksumKey"] = "",
                 ["PaymentSettings:SePay:ApiKey"] = SePayApiKey,
                 ["PaymentSettings:SePay:InvoicePrefix"] = "DH",
                 ["PaymentSettings:VietQr:BaseUrl"] = "https://vietqr.app/img",
@@ -755,7 +770,13 @@ public class Phase3Group1SqlServerEndToEndTests : IClassFixture<SqlServerCleanIn
         {
             ReservationId = idemRsv1.ReservationId,
             IdentityVerification = new IdentityVerificationInput { Method = "government_id", DocumentNumber = "DEMO-CUSTOMER-001", FullNameMatched = true, Notes = "KYC matched" },
-            Inspection = new CheckInInspectionInput { OverallCondition = "good", Summary = "Clean", Items = [new CheckInInspectionItemInput { ItemName = "Door Lock", Condition = "good" }] },
+            Inspection = new CheckInInspectionInput
+            {
+                OverallCondition = "good",
+                Summary = "Clean",
+                ConditionPhotoUrls = ["/uploads/media/test-sql-checkin.jpg"],
+                Items = [new CheckInInspectionItemInput { ItemName = "Door Lock", Condition = "good" }]
+            },
             Notes = "Handover complete"
         });
         confirmResp.EnsureSuccessStatusCode();

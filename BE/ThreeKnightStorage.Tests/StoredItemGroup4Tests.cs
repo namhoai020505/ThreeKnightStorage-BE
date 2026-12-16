@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -14,6 +13,7 @@ using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
 using ThreeKnightStorage.Infrastructure.Persistence;
 using ThreeKnightStorage.Infrastructure.Services;
+using Xunit;
 
 namespace ThreeKnightStorage.Tests;
 
@@ -128,283 +128,102 @@ public class StoredItemGroup4Tests
     }
 
     [Fact]
-    public async Task DeclareStoredItems_SmallUnit_HasNoItemCountQuota()
+    public async Task StoredItemDeclarationAndStaffVerification_AreDecommissioned()
     {
         await using var db = CreateDbContext();
-        var (customer, _, _, _, _, agreement, _, _) = await SeedScenarioAsync(db);
-        var service = new CustomerStoredItemService(db);
-
-        // 25 distinct small items (total quantity = 125) on a Small unit type must NOT be blocked by any quota
-        var manyItems = Enumerable.Range(1, 25)
-            .Select(i => new CreateStoredItemDto(
-                ItemName: $"Hộp phụ kiện nhỏ #{i}",
-                Category: StoredItemCategoryConstants.Personal,
-                Description: "Nhiều vật dụng nhỏ gọn",
-                Quantity: 5,
-                EstimatedValue: 100_000m,
-                RiskClassification: ItemRiskClassificationConstants.Standard))
-            .ToList();
-
-        var result = await service.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(manyItems));
-
-        Assert.Equal(25, result.Items.Count);
-        Assert.Equal(125, result.TotalItemsCount);
-        Assert.Equal(12_500_000m, result.TotalEstimatedValue);
-        Assert.All(result.Items, item =>
-        {
-            Assert.Equal(StoredItemDeclarationSourceConstants.CustomerDeclared, item.DeclarationSource);
-            Assert.Equal(StoredItemVerificationStatusConstants.Unverified, item.VerificationStatus);
-            Assert.Null(item.VerifiedBy);
-            Assert.Null(item.VerifiedAt);
-        });
-    }
-
-    [Fact]
-    public async Task DeclareAndUpdate_KeepQuantityEstimatedValueAndProhibitedValidations()
-    {
-        await using var db = CreateDbContext();
-        var (customer, _, _, _, _, agreement, _, _) = await SeedScenarioAsync(db);
-        var service = new CustomerStoredItemService(db);
-
-        // Quantity <= 0 on create
-        var zeroQtyEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-                [new CreateStoredItemDto("Sách", StoredItemCategoryConstants.Documents, null, Quantity: 0, EstimatedValue: 100m)])));
-        Assert.Equal(StoredItemErrors.InvalidQuantity.Code, zeroQtyEx.Error.Code);
-
-        // EstimatedValue < 0 on create
-        var negValEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-                [new CreateStoredItemDto("Sách", StoredItemCategoryConstants.Documents, null, Quantity: 1, EstimatedValue: -1m)])));
-        Assert.Equal(StoredItemErrors.InvalidEstimatedValue.Code, negValEx.Error.Code);
-
-        // Prohibited keywords on create
-        var prohibCreateEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-                [new CreateStoredItemDto("Bình xăng flammable", StoredItemCategoryConstants.Other, "dễ cháy", Quantity: 1, EstimatedValue: 50_000m)])));
-        Assert.Equal(StoredItemErrors.ProhibitedItem.Code, prohibCreateEx.Error.Code);
-
-        // Create valid item (estimated_value = 0 is valid)
-        var declared = await service.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-            [new CreateStoredItemDto("Sách giáo khoa", StoredItemCategoryConstants.Documents, "Sách cũ", Quantity: 2, EstimatedValue: 0m)]));
-        var itemId = declared.Items[0].Id;
-
-        // Prohibited keyword on update
-        var prohibUpdateEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.UpdateStoredItemAsync(customer.Id, agreement.Id, itemId, new UpdateStoredItemRequest(
-                "Hộp vũ khí cổ", StoredItemCategoryConstants.Other, null, 1, 100_000m, ItemRiskClassificationConstants.Standard, null)));
-        Assert.Equal(StoredItemErrors.ProhibitedItem.Code, prohibUpdateEx.Error.Code);
-
-        // Quantity <= 0 on update
-        var updateQtyEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.UpdateStoredItemAsync(customer.Id, agreement.Id, itemId, new UpdateStoredItemRequest(
-                "Sách giáo khoa", StoredItemCategoryConstants.Documents, null, 0, 100_000m, ItemRiskClassificationConstants.Standard, null)));
-        Assert.Equal(StoredItemErrors.InvalidQuantity.Code, updateQtyEx.Error.Code);
-
-        // EstimatedValue < 0 on update
-        var updateNegEx = await Assert.ThrowsAsync<AppValidationException>(() =>
-            service.UpdateStoredItemAsync(customer.Id, agreement.Id, itemId, new UpdateStoredItemRequest(
-                "Sách giáo khoa", StoredItemCategoryConstants.Documents, null, 1, -50m, ItemRiskClassificationConstants.Standard, null)));
-        Assert.Equal(StoredItemErrors.InvalidEstimatedValue.Code, updateNegEx.Error.Code);
-    }
-
-    [Fact]
-    public async Task CustomerCrudAfterCheckIn_WithOpenIncidentTicket_NotBlocked_AndPreservesAuditHistoryAndTicketSnapshot()
-    {
-        await using var db = CreateDbContext();
-        var (customer, _, _, _, fac1, agreement, unit, _) = await SeedScenarioAsync(db);
+        var (customer, _, staffFac1, _, _, agreement, _, _) = await SeedScenarioAsync(db);
         var itemService = new CustomerStoredItemService(db);
+        var staffService = CreateStaffService(db);
+
+        var declareEx = await Assert.ThrowsAsync<AppForbiddenException>(() =>
+            itemService.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
+                [new CreateStoredItemDto("Hộp hồ sơ", StoredItemCategoryConstants.Documents, null, 2, 100_000m)])));
+        Assert.Equal(StoredItemErrors.FeatureDecommissioned.Code, declareEx.Error.Code);
+
+        var updateEx = await Assert.ThrowsAsync<AppForbiddenException>(() =>
+            itemService.UpdateStoredItemAsync(customer.Id, agreement.Id, 1L, new UpdateStoredItemRequest(
+                "Hộp hồ sơ", StoredItemCategoryConstants.Documents, null, 2, 100_000m, ItemRiskClassificationConstants.Standard, null)));
+        Assert.Equal(StoredItemErrors.FeatureDecommissioned.Code, updateEx.Error.Code);
+
+        var deleteEx = await Assert.ThrowsAsync<AppForbiddenException>(() =>
+            itemService.DeleteStoredItemAsync(customer.Id, agreement.Id, 1L));
+        Assert.Equal(StoredItemErrors.FeatureDecommissioned.Code, deleteEx.Error.Code);
+
+        var verifyEx = await Assert.ThrowsAsync<AppForbiddenException>(() =>
+            staffService.VerifyStoredItemAsync(staffFac1.Id, agreement.Id, 1L, new VerifyStoredItemRequest(null, "Checked")));
+        Assert.Equal(StoredItemErrors.FeatureDecommissioned.Code, verifyEx.Error.Code);
+    }
+
+    [Fact]
+    public async Task NewSupportTicket_DoesNotCaptureStoredItemSnapshot()
+    {
+        await using var db = CreateDbContext();
+        var (customer, _, _, _, fac1, agreement, unit, now) = await SeedScenarioAsync(db);
+
+        // Even if legacy stored item rows exist in DB, newly created support tickets must not snapshot stored items
+        db.StoredItems.Add(new StoredItem
+        {
+            Id = 900,
+            AgreementId = agreement.Id,
+            ItemName = "Legacy Item",
+            Category = StoredItemCategoryConstants.Personal,
+            Quantity = 1,
+            EstimatedValue = 500_000m,
+            DeclaredAt = now.AddDays(-5),
+            UpdatedAt = now.AddDays(-5)
+        });
+        await db.SaveChangesAsync();
+
         var ticketService = new CustomerSupportTicketService(db);
-
-        // 1. Customer declares 2 items after check-in (both unverified, no staff approval required)
-        var declared = await itemService.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-        [
-            new CreateStoredItemDto("Laptop Dell XPS", StoredItemCategoryConstants.Electronics, "Còn nguyên hộp", 1, 25_000_000m, ItemRiskClassificationConstants.HighValue),
-            new CreateStoredItemDto("Vali quần áo", StoredItemCategoryConstants.Clothing, "Vali xanh", 2, 1_500_000m, ItemRiskClassificationConstants.Standard)
-        ]));
-        var laptopId = declared.Items.Single(i => i.ItemName == "Laptop Dell XPS").Id;
-        var suitcaseId = declared.Items.Single(i => i.ItemName == "Vali quần áo").Id;
-
-        // 2. Customer creates an incident ticket while items are unverified -> allowed (AC-4.5) & captures snapshot (AC-4.3)
         var createdTicket = await ticketService.CreateTicketAsync(customer.Id, new CreateSupportTicketRequest(
             FacilityId: fac1.Id,
             AgreementId: agreement.Id,
             StorageUnitId: unit.Id,
-            Category: TicketCategoryConstants.StoredItem,
+            Category: TicketCategoryConstants.Maintenance,
             Priority: TicketPriorityConstants.High,
-            Subject: "Phát hiện ẩm mốc gần thùng đồ",
-            Description: "Kiểm tra giúp tình trạng hàng hóa trong kho",
+            Subject: "Rò rỉ nước trần kho",
+            Description: "Đề nghị kiểm tra chống thấm khu vực ô kho",
             Attachments: null));
 
-        // 3. Even while the incident ticket is OPEN, customer can still add, update, and delete items (not blocked)
-        await itemService.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-            [new CreateStoredItemDto("Thùng sách bổ sung", StoredItemCategoryConstants.Documents, "Mới mang thêm", 3, 200_000m)]));
-
-        await itemService.UpdateStoredItemAsync(customer.Id, agreement.Id, laptopId, new UpdateStoredItemRequest(
-            ItemName: "Laptop Dell XPS 15 (đã sửa)",
-            Category: StoredItemCategoryConstants.Electronics,
-            Description: "Đã đổi ghi chú",
-            Quantity: 2,
-            EstimatedValue: 30_000_000m,
-            RiskClassification: ItemRiskClassificationConstants.HighValue,
-            PhotoUrl: null));
-
-        await itemService.DeleteStoredItemAsync(customer.Id, agreement.Id, suitcaseId);
-
-        // 4. Verify immutable change history preserves old declarations for CREATE, UPDATE, and DELETE
-        var history = await itemService.GetStoredItemHistoryAsync(customer.Id, agreement.Id);
-        Assert.Contains(history, h => h.StoredItemId == laptopId && h.Action == AuditActionConstants.Create && h.OldValuesJson == null && h.NewValuesJson!.Contains("Laptop Dell XPS"));
-        var laptopUpdateLog = Assert.Single(history, h => h.StoredItemId == laptopId && h.Action == AuditActionConstants.Update);
-        Assert.Contains("Laptop Dell XPS", laptopUpdateLog.OldValuesJson);
-        Assert.DoesNotContain("đã sửa", laptopUpdateLog.OldValuesJson);
-        Assert.Contains("Laptop Dell XPS 15 (đã sửa)", laptopUpdateLog.NewValuesJson);
-
-        var deleteLog = Assert.Single(history, h => h.StoredItemId == suitcaseId && h.Action == AuditActionConstants.Delete);
-        Assert.Contains("Vali quần áo", deleteLog.OldValuesJson);
-        Assert.Null(deleteLog.NewValuesJson);
-
-        // 5. Verify ticket snapshot captured at ticket creation was NEVER overwritten by later edits or deletes
         var ticketDetail = await ticketService.GetTicketDetailAsync(customer.Id, createdTicket.Id);
-        Assert.NotNull(ticketDetail.StoredItemsSnapshot);
-        Assert.Equal(createdTicket.Id, ticketDetail.StoredItemsSnapshot!.TicketId);
-        Assert.Equal(agreement.Id, ticketDetail.StoredItemsSnapshot.AgreementId);
-        Assert.Equal(2, ticketDetail.StoredItemsSnapshot.Items.Count);
-        Assert.Equal(3, ticketDetail.StoredItemsSnapshot.TotalItemsCount); // 1 laptop + 2 suitcases
-        Assert.Equal(28_000_000m, ticketDetail.StoredItemsSnapshot.TotalEstimatedValue);
-        Assert.Contains(ticketDetail.StoredItemsSnapshot.Items, i => i.Id == laptopId && i.ItemName == "Laptop Dell XPS" && i.Quantity == 1);
-        Assert.Contains(ticketDetail.StoredItemsSnapshot.Items, i => i.Id == suitcaseId && i.ItemName == "Vali quần áo" && i.Quantity == 2);
+        Assert.Null(ticketDetail.StoredItemsSnapshot);
     }
 
     [Fact]
-    public async Task StaffVerification_RequiresCompletedPhysicalInspection_EnforcesFacilityScope_AndCustomerEditResetsVerification()
+    public async Task LegacyReadCompatibility_EnforcesOwnershipAndFacilityScope_AndControllersRemoveItemRoutes()
     {
         await using var db = CreateDbContext();
-        var (customer, _, staffFac1, staffFac2, fac1, agreement, unit, now) = await SeedScenarioAsync(db);
+        var (_, otherCustomer, _, staffFac2, _, agreement, _, _) = await SeedScenarioAsync(db);
         var itemService = new CustomerStoredItemService(db);
         var staffService = CreateStaffService(db);
 
-        var declared = await itemService.DeclareStoredItemsAsync(customer.Id, agreement.Id, new DeclareStoredItemsRequest(
-        [
-            new CreateStoredItemDto("Ghế công thái học", StoredItemCategoryConstants.Furniture, null, 1, 5_000_000m),
-            new CreateStoredItemDto("Màn hình 27 inch", StoredItemCategoryConstants.Electronics, null, 1, 6_000_000m)
-        ]));
-        var chairId = declared.Items.Single(i => i.ItemName == "Ghế công thái học").Id;
-        var monitorId = declared.Items.Single(i => i.ItemName == "Màn hình 27 inch").Id;
-
-        // 1. No inspection yet -> staff cannot verify
-        var noInspEx = await Assert.ThrowsAsync<AppConflictException>(() =>
-            staffService.VerifyStoredItemAsync(staffFac1.Id, agreement.Id, chairId, new VerifyStoredItemRequest(null, "Checked")));
-        Assert.Equal(StoredItemErrors.PhysicalInspectionRequired.Code, noInspEx.Error.Code);
-
-        // 2. Draft (incomplete) inspection -> still rejected
-        var draftInspection = new Inspection
-        {
-            Id = 700,
-            FacilityId = fac1.Id,
-            StorageUnitId = unit.Id,
-            AgreementId = agreement.Id,
-            InspectedBy = staffFac1.Id,
-            InspectionType = InspectionTypeConstants.Routine,
-            Status = InspectionStatusConstants.Draft,
-            CreatedAt = now
-        };
-        db.Inspections.Add(draftInspection);
-        await db.SaveChangesAsync();
-
-        var draftInspEx = await Assert.ThrowsAsync<AppConflictException>(() =>
-            staffService.VerifyStoredItemAsync(staffFac1.Id, agreement.Id, chairId, new VerifyStoredItemRequest(draftInspection.Id, "Draft check")));
-        Assert.Equal(StoredItemErrors.PhysicalInspectionRequired.Code, draftInspEx.Error.Code);
-
-        // 3. Completed physical inspection exists
-        var completedInspection = new Inspection
-        {
-            Id = 701,
-            FacilityId = fac1.Id,
-            StorageUnitId = unit.Id,
-            AgreementId = agreement.Id,
-            InspectedBy = staffFac1.Id,
-            InspectionType = InspectionTypeConstants.CheckIn,
-            Status = InspectionStatusConstants.Completed,
-            OverallCondition = OverallConditionConstants.Good,
-            Summary = "Kiểm tra thực tế tại kho lúc bàn giao",
-            InspectedAt = now,
-            CreatedAt = now
-        };
-        db.Inspections.Add(completedInspection);
-        await db.SaveChangesAsync();
-
-        // 4. Staff from another facility is forbidden
-        var wrongFacEx = await Assert.ThrowsAsync<AppForbiddenException>(() =>
-            staffService.VerifyStoredItemAsync(staffFac2.Id, agreement.Id, chairId, new VerifyStoredItemRequest(completedInspection.Id, "Cross-facility attempt")));
-        Assert.Equal(StaffErrors.StaffNotAssignedToFacility.Code, wrongFacEx.Error.Code);
-
-        // 5. Staff from assigned facility verifies ONLY the chair -> monitor remains unverified
-        var verifiedChair = await staffService.VerifyStoredItemAsync(
-            staffFac1.Id,
-            agreement.Id,
-            chairId,
-            new VerifyStoredItemRequest(completedInspection.Id, "Đã đối chiếu trực tiếp còn nguyên tem"));
-
-        Assert.Equal(StoredItemVerificationStatusConstants.Verified, verifiedChair.VerificationStatus);
-        Assert.Equal(staffFac1.Id, verifiedChair.VerifiedBy);
-        Assert.Equal("Staff Fac1", verifiedChair.VerifiedByName);
-        Assert.NotNull(verifiedChair.VerifiedAt);
-        Assert.Equal("Đã đối chiếu trực tiếp còn nguyên tem", verifiedChair.VerificationNote);
-        Assert.Equal(completedInspection.Id, verifiedChair.VerifiedInspectionId);
-
-        var staffItems = await staffService.GetAgreementStoredItemsAsync(staffFac1.Id, agreement.Id);
-        var monitorDto = staffItems.Items.Single(i => i.Id == monitorId);
-        Assert.Equal(StoredItemVerificationStatusConstants.Unverified, monitorDto.VerificationStatus);
-        Assert.Null(monitorDto.VerifiedBy);
-
-        // 6. Customer edits the verified chair -> resets to customer_declared + unverified (AC-4.4)
-        var editedChair = await itemService.UpdateStoredItemAsync(customer.Id, agreement.Id, chairId, new UpdateStoredItemRequest(
-            ItemName: "Ghế công thái học (thêm đệm)",
-            Category: StoredItemCategoryConstants.Furniture,
-            Description: "Khách tự cập nhật sau khi thêm đệm",
-            Quantity: 2,
-            EstimatedValue: 5_500_000m,
-            RiskClassification: ItemRiskClassificationConstants.Standard,
-            PhotoUrl: null));
-
-        Assert.Equal(StoredItemDeclarationSourceConstants.CustomerDeclared, editedChair.DeclarationSource);
-        Assert.Equal(StoredItemVerificationStatusConstants.Unverified, editedChair.VerificationStatus);
-        Assert.Null(editedChair.VerifiedBy);
-        Assert.Null(editedChair.VerifiedAt);
-        Assert.Null(editedChair.VerificationNote);
-        Assert.Null(editedChair.VerifiedInspectionId);
-
-        // Verify staff history includes both VERIFY and the subsequent UPDATE preserving prior verified state in OldValuesJson
-        var staffHistory = await staffService.GetAgreementStoredItemHistoryAsync(staffFac1.Id, agreement.Id, chairId);
-        Assert.Contains(staffHistory, h => h.Action == AuditActionConstants.Verify && h.ActorUserId == staffFac1.Id);
-        var postVerifyEdit = staffHistory.First(h => h.Action == AuditActionConstants.Update);
-        using var oldDoc = JsonDocument.Parse(postVerifyEdit.OldValuesJson!);
-        Assert.Equal(StoredItemVerificationStatusConstants.Verified, oldDoc.RootElement.GetProperty("verificationStatus").GetString());
-        Assert.Equal(staffFac1.Id, oldDoc.RootElement.GetProperty("verifiedBy").GetInt64());
-    }
-
-    [Fact]
-    public async Task Permissions_CustomerIsolationAndControllerRoles_AreEnforced()
-    {
-        await using var db = CreateDbContext();
-        var (customer, otherCustomer, _, staffFac2, _, agreement, _, _) = await SeedScenarioAsync(db);
-        var itemService = new CustomerStoredItemService(db);
-        var staffService = CreateStaffService(db);
-
-        // Another customer cannot declare or inspect history on someone else's agreement
-        await Assert.ThrowsAsync<AppNotFoundException>(() =>
-            itemService.DeclareStoredItemsAsync(otherCustomer.Id, agreement.Id, new DeclareStoredItemsRequest(
-                [new CreateStoredItemDto("Đồ lạ", StoredItemCategoryConstants.Other, null, 1, 100m)])));
         await Assert.ThrowsAsync<AppNotFoundException>(() =>
             itemService.GetStoredItemHistoryAsync(otherCustomer.Id, agreement.Id));
 
-        // Staff from another facility cannot inspect items or history
         await Assert.ThrowsAsync<AppForbiddenException>(() =>
             staffService.GetAgreementStoredItemsAsync(staffFac2.Id, agreement.Id));
         await Assert.ThrowsAsync<AppForbiddenException>(() =>
             staffService.GetAgreementStoredItemHistoryAsync(staffFac2.Id, agreement.Id));
 
-        // Verify controller-level RBAC attributes keep Customer and Staff endpoints strictly separated
+        // Verify stored-item mutation/verification endpoints were removed from Customer & Staff controllers
+        Assert.Null(typeof(CustomerRentalsController).GetMethod("DeclareStoredItems"));
+        Assert.Null(typeof(CustomerRentalsController).GetMethod("UpdateStoredItem"));
+        Assert.Null(typeof(CustomerRentalsController).GetMethod("DeleteStoredItem"));
+        Assert.Null(typeof(CustomerRentalsController).GetMethod("GetDeclaredStoredItems"));
+
+        Assert.Null(typeof(RentalsV1Controller).GetMethod("DeclareStoredItems"));
+        Assert.Null(typeof(RentalsV1Controller).GetMethod("UpdateStoredItem"));
+        Assert.Null(typeof(RentalsV1Controller).GetMethod("DeleteStoredItem"));
+        Assert.Null(typeof(RentalsV1Controller).GetMethod("GetStoredItems"));
+
+        Assert.Null(typeof(StaffController).GetMethod("VerifyAgreementStoredItem"));
+        Assert.Null(typeof(StaffController).GetMethod("GetAgreementStoredItems"));
+
+        // Verify new handover baseline comparison endpoint exists on both StaffController and StaffV1Controller
+        Assert.NotNull(typeof(StaffController).GetMethod("GetAgreementHandoverComparison"));
+        Assert.NotNull(typeof(StaffV1Controller).GetMethod("GetAgreementHandoverComparison"));
+
+        // Verify controller-level RBAC attributes remain strictly enforced
         var staffAuth = typeof(StaffController).GetCustomAttribute<AuthorizeAttribute>();
         Assert.NotNull(staffAuth);
         Assert.Equal(RoleConstants.StaffOrManager, staffAuth!.Roles);

@@ -11,6 +11,7 @@ using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Domain.Policies;
 using ThreeKnightStorage.Infrastructure.Persistence;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
@@ -27,6 +28,7 @@ public partial class FacilityStaffService : IFacilityStaffService
     private readonly ShiftSwapSettings _shiftSwapSettings;
     private readonly RentalSettings _rentalSettings;
     private readonly BrandingSettings _brandingSettings;
+    private readonly InspectionPolicySettings _inspectionPolicySettings;
 
     public FacilityStaffService(
         ThreeKnightStorageDbContext dbContext,
@@ -38,7 +40,8 @@ public partial class FacilityStaffService : IFacilityStaffService
         IOptions<NotificationSettings>? notificationOptions = null,
         IOptions<ShiftSwapSettings>? shiftSwapOptions = null,
         IOptions<RentalSettings>? rentalOptions = null,
-        IOptions<BrandingSettings>? brandingOptions = null)
+        IOptions<BrandingSettings>? brandingOptions = null,
+        IOptions<InspectionPolicySettings>? inspectionPolicyOptions = null)
     {
         _dbContext = dbContext;
         _paymentSettings = paymentOptions?.Value ?? new PaymentSettings();
@@ -50,6 +53,7 @@ public partial class FacilityStaffService : IFacilityStaffService
         _shiftSwapSettings = shiftSwapOptions?.Value ?? new ShiftSwapSettings();
         _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
         _brandingSettings = brandingOptions?.Value ?? new BrandingSettings();
+        _inspectionPolicySettings = inspectionPolicyOptions?.Value ?? new InspectionPolicySettings();
     }
 
     private async Task DispatchStaffUserNotificationOrFallbackAsync(
@@ -152,5 +156,130 @@ public partial class FacilityStaffService : IFacilityStaffService
         }
 
         throw AppException.FromError(StaffErrors.StaffNotAssignedToFacility);
+    }
+
+    private List<string> ValidateInspectionPhotos(
+        IEnumerable<string?> rawUrls,
+        bool isRequired,
+        int minRequiredCount,
+        Func<int, Error> missingErrorFactory)
+    {
+        var maxLength = Math.Max(1, _inspectionPolicySettings.MaxPhotoUrlLength);
+        var maxCount = Math.Max(1, _inspectionPolicySettings.MaxPhotosPerInspection);
+
+        var (validUrls, invalidUrl) = InspectionPhotoPolicy.CollectDistinctValidPhotoUrls(rawUrls, maxLength);
+        if (invalidUrl is not null)
+            throw AppException.FromError(StaffErrors.InvalidInspectionPhotoUrl(maxLength));
+
+        if (validUrls.Count > maxCount)
+            throw AppException.FromError(StaffErrors.TooManyInspectionPhotos(maxCount));
+
+        if (isRequired && validUrls.Count < Math.Max(1, minRequiredCount))
+            throw AppException.FromError(missingErrorFactory(Math.Max(1, minRequiredCount)));
+
+        return validUrls;
+    }
+
+    private static UnitInspectionSnapshotDto MapToInspectionSnapshotDto(Inspection inspection)
+    {
+        var items = (inspection.InspectionItems ?? [])
+            .OrderBy(i => i.Id)
+            .Select(i => new UnitInspectionItemSnapshotDto(
+                ItemId: i.Id,
+                ItemName: i.ItemName,
+                Condition: i.Condition,
+                Notes: i.Notes,
+                PhotoUrl: i.PhotoUrl,
+                ChargeAmount: i.ChargeAmount))
+            .ToList();
+
+        var photoUrls = items
+            .Where(i => !string.IsNullOrWhiteSpace(i.PhotoUrl))
+            .Select(i => i.PhotoUrl!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new UnitInspectionSnapshotDto(
+            InspectionId: inspection.Id,
+            InspectionType: inspection.InspectionType,
+            Status: inspection.Status,
+            OverallCondition: inspection.OverallCondition,
+            Summary: inspection.Summary,
+            InspectedAt: inspection.InspectedAt ?? inspection.CreatedAt,
+            InspectedByName: inspection.InspectedByNavigation?.FullName,
+            PhotoUrls: photoUrls,
+            Items: items);
+    }
+
+    private async Task<(Dictionary<long, UnitInspectionSnapshotDto> CheckInByAgreement, Dictionary<long, UnitInspectionSnapshotDto> CheckOutByAgreement)>
+        LoadLatestInspectionSnapshotsByAgreementAsync(
+            IReadOnlyCollection<long> agreementIds,
+            CancellationToken cancellationToken)
+    {
+        if (agreementIds.Count == 0)
+            return (new Dictionary<long, UnitInspectionSnapshotDto>(), new Dictionary<long, UnitInspectionSnapshotDto>());
+
+        var inspections = await _dbContext.Inspections
+            .AsNoTracking()
+            .Include(i => i.InspectedByNavigation)
+            .Include(i => i.InspectionItems)
+            .Where(i => i.AgreementId.HasValue
+                     && agreementIds.Contains(i.AgreementId.Value)
+                     && (i.InspectionType == InspectionTypeConstants.CheckIn
+                         || i.InspectionType == InspectionTypeConstants.CheckOut
+                         || i.InspectionType == "move_out"))
+            .OrderByDescending(i => i.InspectedAt ?? i.CreatedAt)
+            .ThenByDescending(i => i.Id)
+            .ToListAsync(cancellationToken);
+
+        var checkInMap = inspections
+            .Where(i => string.Equals(i.InspectionType, InspectionTypeConstants.CheckIn, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(i => i.AgreementId!.Value)
+            .ToDictionary(g => g.Key, g => MapToInspectionSnapshotDto(g.First()));
+
+        var checkOutMap = inspections
+            .Where(i => string.Equals(i.InspectionType, InspectionTypeConstants.CheckOut, StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(i.InspectionType, "move_out", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(i => i.AgreementId!.Value)
+            .ToDictionary(g => g.Key, g => MapToInspectionSnapshotDto(g.First()));
+
+        return (checkInMap, checkOutMap);
+    }
+
+    public async Task<AgreementHandoverComparisonDto> GetAgreementHandoverComparisonAsync(
+        long employeeUserId,
+        long agreementId,
+        CancellationToken cancellationToken = default)
+    {
+        var agreement = await _dbContext.RentalAgreements
+            .AsNoTracking()
+            .Include(a => a.UnitAllocations)
+                .ThenInclude(ua => ua.StorageUnit)
+            .Include(a => a.Reservation)
+                .ThenInclude(r => r.UnitAllocation)
+                    .ThenInclude(ua => ua!.StorageUnit)
+            .FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken)
+            ?? throw AppException.FromError(StaffErrors.AgreementNotFound);
+
+        await EnsureStrictFacilityAccessAsync(employeeUserId, agreement.FacilityId, cancellationToken);
+
+        var (checkInMap, checkOutMap) = await LoadLatestInspectionSnapshotsByAgreementAsync([agreementId], cancellationToken);
+        checkInMap.TryGetValue(agreementId, out var checkInSnapshot);
+        checkOutMap.TryGetValue(agreementId, out var checkOutSnapshot);
+
+        var activeAlloc = agreement.UnitAllocations
+            .OrderByDescending(ua => ua.Status == AllocationStatusConstants.Active ? 1 : 0)
+            .ThenByDescending(ua => ua.Id)
+            .FirstOrDefault();
+        var unitCode = activeAlloc?.StorageUnit?.UnitCode
+            ?? agreement.Reservation?.UnitAllocation?.StorageUnit?.UnitCode;
+
+        return new AgreementHandoverComparisonDto(
+            AgreementId: agreement.Id,
+            AgreementNo: agreement.AgreementNo,
+            FacilityId: agreement.FacilityId,
+            UnitCode: unitCode,
+            CheckInInspection: checkInSnapshot,
+            CheckOutInspection: checkOutSnapshot);
     }
 }
