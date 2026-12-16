@@ -23,7 +23,60 @@ public static class ManagerErrors
         Error.Conflict("Manager.UnitCannotDeleteHasHistory", "Cannot delete storage unit with historical tickets, inspections, maintenance orders, or transfer requests.");
 
     public static readonly Error UnitOccupiedCannotModify =
-        Error.Conflict("Manager.UnitOccupiedCannotModify", "Cannot modify physical status directly while unit is currently occupied or reserved.");
+        Error.Conflict("Manager.UnitOccupiedCannotModify", "Không thể thay đổi trạng thái vật lý trực tiếp khi ô kho đang có khách thuê hoặc đã được đặt trước.");
+
+    public static readonly Error UnitOccupiedSpecsLocked =
+        Error.Conflict("Manager.UnitOccupiedSpecsLocked", "Không thể thay đổi mã kho, loại kho, kích thước, giá thuê hoặc khu vực khi ô kho đang có khách thuê hoặc đã được đặt trước.");
+
+    public static readonly Error UnitOccupiedCannotMoveArea =
+        Error.Conflict("Manager.UnitOccupiedCannotMoveArea", "Không thể di chuyển ô kho đang có khách thuê hoặc đã đặt trước sang khu vực/tầng khác.");
+
+    public static readonly Error UnitInvalidStatus =
+        Error.Validation("Manager.UnitInvalidStatus", "Trạng thái ô kho không hợp lệ.");
+
+    public static readonly Error UnitSystemManagedStatusForbidden =
+        Error.Validation("Manager.UnitSystemManagedStatusForbidden", "Trạng thái 'Đang thuê' (occupied) và 'Đã đặt trước' (reserved) do hệ thống quản lý tự động, không thể gán thủ công.");
+
+    public static Error UnitInvalidStatusTransition(string fromStatus, string toStatus) =>
+        Error.Validation(
+            "Manager.UnitInvalidStatusTransition",
+            $"Không thể chuyển trạng thái ô kho từ '{fromStatus}' sang '{toStatus}'.");
+
+    public static readonly Error UnitCreateStatusNotAllowed =
+        Error.Validation("Manager.UnitCreateStatusNotAllowed", "Khi tạo mới ô kho chỉ được chọn trạng thái: Khả dụng, Vệ sinh, Bảo trì hoặc Tạm ngưng.");
+
+    public static readonly Error UnitOutOfServiceCannotBeListed =
+        Error.Validation("Manager.UnitOutOfServiceCannotBeListed", "Ô kho đang ở trạng thái Tạm ngưng hoặc Hư hại không thể bật hiển thị cho khách thuê.");
+
+    public static readonly Error UnitInvalidCodeFormat =
+        Error.Validation("Manager.UnitInvalidCodeFormat", "Mã kho chỉ được chứa chữ cái, chữ số, dấu gạch ngang (-) hoặc gạch dưới (_) và không chứa khoảng trắng.");
+
+    public static Error UnitInvalidDimensions(string detail) =>
+        Error.Validation("Manager.UnitInvalidDimensions", detail);
+
+    public static Error UnitInvalidMonthlyRate(decimal maxRate) =>
+        Error.Validation("Manager.UnitInvalidMonthlyRate", $"Giá thuê hàng tháng phải lớn hơn 0 và không vượt quá {maxRate:N0} đ.");
+
+    public static readonly Error UnitInvalidCategory =
+        Error.Validation("Manager.UnitInvalidCategory", "Tên loại kho không hợp lệ. Vui lòng nhập tên loại kho rõ ràng (tối thiểu 3 ký tự có chữ cái).");
+
+    public static readonly Error UnitInvalidImageUrl =
+        Error.Validation("Manager.UnitInvalidImageUrl", "Đường dẫn ảnh không hợp lệ hoặc vượt quá giới hạn. Vui lòng tải ảnh qua nút Tải ảnh hoặc dùng URL http(s) hợp lệ (không dán chuỗi Base64).");
+
+    public static Error UnitFieldTooLong(string fieldName, int maxLength) =>
+        Error.Validation("Manager.UnitFieldTooLong", $"Trường {fieldName} không được vượt quá {maxLength} ký tự.");
+
+    public static Error MapLayoutInvalidPosition(string detail) =>
+        Error.Validation("Manager.MapLayoutInvalidPosition", detail);
+
+    public static Error MapLayoutDuplicateUnit(long unitId) =>
+        Error.Validation("Manager.MapLayoutDuplicateUnit", $"Danh sách mặt bằng chứa trùng lặp ô kho #{unitId}.");
+
+    public static Error MapLayoutOverlapDetected(string unitCodeA, string unitCodeB) =>
+        Error.Conflict("Manager.MapLayoutOverlapDetected", $"Vị trí ô kho {unitCodeA} bị chồng đè với ô kho {unitCodeB} trong cùng khu vực.");
+
+    public static readonly Error MapLayoutInvalidMetadata =
+        Error.Validation("Manager.MapLayoutInvalidMetadata", "Metadata của vị trí mặt bằng phải là chuỗi JSON hợp lệ.");
 
     public static readonly Error AreaNotFound =
         Error.NotFound("Manager.AreaNotFound", "Facility area was not found or does not belong to this facility.");
