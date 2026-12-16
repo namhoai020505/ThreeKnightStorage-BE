@@ -28,6 +28,8 @@ public partial class FacilityManagerService : IFacilityManagerService
     private readonly ShiftSwapSettings _shiftSwapSettings;
     private readonly OperationsAnalyticsSettings _analyticsSettings;
     private readonly RentalSettings _rentalSettings;
+    private readonly PricingDefaultsSettings _pricingDefaultsSettings;
+    private readonly StorageUnitPolicySettings _unitPolicySettings;
 
     public FacilityManagerService(
         ThreeKnightStorageDbContext dbContext,
@@ -37,7 +39,9 @@ public partial class FacilityManagerService : IFacilityManagerService
         IOptions<NotificationSettings>? notificationOptions = null,
         IOptions<ShiftSwapSettings>? shiftSwapOptions = null,
         IOptions<OperationsAnalyticsSettings>? analyticsOptions = null,
-        IOptions<RentalSettings>? rentalOptions = null)
+        IOptions<RentalSettings>? rentalOptions = null,
+        IOptions<PricingDefaultsSettings>? pricingDefaultsOptions = null,
+        IOptions<StorageUnitPolicySettings>? storageUnitPolicyOptions = null)
     {
         _dbContext = dbContext;
         _logger = logger;
@@ -47,6 +51,8 @@ public partial class FacilityManagerService : IFacilityManagerService
         _shiftSwapSettings = shiftSwapOptions?.Value ?? new ShiftSwapSettings();
         _analyticsSettings = analyticsOptions?.Value ?? new OperationsAnalyticsSettings();
         _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
+        _pricingDefaultsSettings = pricingDefaultsOptions?.Value ?? new PricingDefaultsSettings();
+        _unitPolicySettings = storageUnitPolicyOptions?.Value ?? new StorageUnitPolicySettings();
     }
 
     private async Task DispatchManagerUserNotificationOrFallbackAsync(

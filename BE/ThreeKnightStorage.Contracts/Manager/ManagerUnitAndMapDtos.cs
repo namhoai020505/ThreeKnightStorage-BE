@@ -83,6 +83,8 @@ public class ManagerUpdateStorageUnitRequest
 
     public string? PhysicalStatus { get; set; }
 
+    public string? StatusChangeReason { get; set; }
+
     public bool? IsListed { get; set; }
 
     public string? Notes { get; set; }

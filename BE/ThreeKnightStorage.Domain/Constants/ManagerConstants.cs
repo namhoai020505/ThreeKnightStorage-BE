@@ -11,6 +11,31 @@ public static class ManagerConstants
     public const int DelinquencyThresholdDays = 30;
 }
 
+public static class StorageUnitValidationConstants
+{
+    public const decimal DefaultMinDimensionMeters = 0.5m;
+    public const decimal DefaultMaxDimensionMeters = 50m;
+    public const decimal DefaultMinHeightMeters = 0.5m;
+    public const decimal DefaultMaxHeightMeters = 15m;
+    public const decimal DefaultAreaConsistencyToleranceM2 = 0.05m;
+    public const decimal DefaultMaxMonthlyRate = 500_000_000m;
+
+    public const int DefaultMaxUnitCodeLength = 50;
+    public const int DefaultMaxLabelLength = 50;
+    public const int DefaultMaxCategoryLength = 100;
+    public const int DefaultMaxNotesLength = 255;
+    public const int DefaultMaxImageUrlLength = 1000;
+    public const int MinCategoryLength = 3;
+    public const int MinDistinctCategoryChars = 3;
+
+    public const decimal DefaultMaxMapCoordinate = 10_000m;
+    public const decimal DefaultMaxMapUnitDimension = 2_000m;
+    public const decimal MinRotationDegrees = 0m;
+    public const decimal MaxRotationDegreesExclusive = 360m;
+
+    public const string DefaultManagerStatusChangeReason = "Cập nhật trạng thái bởi Quản lý cơ sở";
+}
+
 public static class StaffShiftStatusConstants
 {
     public const string Planned = "planned";

@@ -12,6 +12,7 @@ using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
+using ThreeKnightStorage.Domain.Policies;
 using ThreeKnightStorage.Infrastructure.Common;
 using ThreeKnightStorage.Infrastructure.Persistence;
 
@@ -190,108 +191,75 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
     public async Task<ManagerStorageUnitDto> CreateUnitAsync(
-
         long facilityId,
-
         ManagerCreateStorageUnitRequest request,
-
         long currentUserId,
-
         bool isSystemAdmin,
-
         CancellationToken cancellationToken = default)
-
     {
-
         await EnsureFacilityAccessAsync(facilityId, currentUserId, isSystemAdmin, cancellationToken);
 
-
-
-        var unitCode = request.UnitCode.Trim().ToUpperInvariant();
-
+        var unitCode = ValidateAndNormalizeUnitCode(request.UnitCode);
         var codeExists = await _dbContext.StorageUnits
-
             .AnyAsync(u => u.FacilityId == facilityId && u.UnitCode.ToUpper() == unitCode, cancellationToken);
-
-
-
         if (codeExists)
-
-        {
-
             throw AppException.FromError(ManagerErrors.UnitCodeAlreadyExists);
 
-        }
+        var status = string.IsNullOrWhiteSpace(request.PhysicalStatus)
+            ? StorageUnitStatusConstants.Available
+            : StorageUnitPolicy.NormalizeStatus(request.PhysicalStatus);
 
-
+        if (!StorageUnitPolicy.IsKnownStatus(status))
+            throw AppException.FromError(ManagerErrors.UnitInvalidStatus);
+        if (StorageUnitPolicy.IsSystemManagedStatus(status))
+            throw AppException.FromError(ManagerErrors.UnitSystemManagedStatusForbidden);
+        if (!StorageUnitPolicy.IsAllowedOnCreate(status))
+            throw AppException.FromError(ManagerErrors.UnitCreateStatusNotAllowed);
 
         var unitType = request.UnitTypeId > 0
             ? await _dbContext.UnitTypes.FirstOrDefaultAsync(ut => ut.Id == request.UnitTypeId, cancellationToken)
             : await _dbContext.UnitTypes.OrderBy(ut => ut.Id).FirstOrDefaultAsync(cancellationToken);
 
-        if (unitType == null)
-        {
-            unitType = await _dbContext.UnitTypes.OrderBy(ut => ut.Id).FirstOrDefaultAsync(cancellationToken)
-                ?? throw AppException.FromError(ManagerErrors.UnitTypeNotFound);
-        }
+        unitType ??= await _dbContext.UnitTypes.OrderBy(ut => ut.Id).FirstOrDefaultAsync(cancellationToken)
+            ?? throw AppException.FromError(ManagerErrors.UnitTypeNotFound);
 
+        FacilityArea? area = null;
         if (request.AreaId.HasValue)
         {
-            var area = await _dbContext.FacilityAreas
-                .FirstOrDefaultAsync(a => a.Id == request.AreaId.Value && a.FacilityId == facilityId, cancellationToken);
-            if (area == null)
-            {
-                throw AppException.FromError(ManagerErrors.AreaNotFound);
-            }
+            area = await _dbContext.FacilityAreas
+                .FirstOrDefaultAsync(a => a.Id == request.AreaId.Value && a.FacilityId == facilityId, cancellationToken)
+                ?? throw AppException.FromError(ManagerErrors.AreaNotFound);
         }
 
-        var status = !string.IsNullOrWhiteSpace(request.PhysicalStatus) 
-            ? request.PhysicalStatus.Trim().ToLowerInvariant() 
-            : StorageUnitStatusConstants.Available;
-
-        var now = DateTimeOffset.UtcNow;
+        var floorLabel = ValidateOptionalLabel(request.FloorLabel, "Tầng (FloorLabel)");
+        var zoneLabel = ValidateOptionalLabel(request.ZoneLabel, "Khu vực (ZoneLabel)");
+        var (cleanNotes, finalImg) = ValidateNotesAndImage(request.Notes, request.ImageUrl);
 
         var len = request.CustomLengthM ?? request.LengthM ?? unitType.LengthM;
         var wid = request.CustomWidthM ?? request.WidthM ?? unitType.WidthM;
         var hei = request.CustomHeightM ?? request.HeightM ?? unitType.HeightM;
-        var areaM2 = request.CustomAreaM2 ?? (len * wid);
-        var catName = !string.IsNullOrWhiteSpace(request.StorageCategory)
-            ? request.StorageCategory.Trim()
-            : (!string.IsNullOrWhiteSpace(request.CategoryName) ? request.CategoryName.Trim() : unitType.Name);
+        var areaM2 = ValidateDimensionsAndComputeArea(len, wid, hei, request.CustomAreaM2);
 
+        var explicitCat = !string.IsNullOrWhiteSpace(request.StorageCategory)
+            ? request.StorageCategory.Trim()
+            : (!string.IsNullOrWhiteSpace(request.CategoryName) ? request.CategoryName.Trim() : null);
+
+        if (explicitCat is not null && !StorageUnitPolicy.IsValidStorageCategory(explicitCat, _unitPolicySettings.MaxCategoryLength))
+            throw AppException.FromError(ManagerErrors.UnitInvalidCategory);
+
+        var catName = explicitCat ?? unitType.Name;
         var canonicalCat = StorageCategoryClassifier.ClassifyCanonicalGroup(catName);
         if (!StorageCategoryClassifier.IsUnitTypeMatchingCategory(unitType.Code, unitType.Name, canonicalCat))
         {
             var allTypes = await _dbContext.UnitTypes.Where(t => t.IsActive).ToListAsync(cancellationToken);
             var bestTypeId = StorageCategoryClassifier.FindBestMatchingUnitTypeId(allTypes, catName, areaM2);
-            var resolvedType = allTypes.FirstOrDefault(t => t.Id == bestTypeId);
-            if (resolvedType != null)
-            {
-                unitType = resolvedType;
-            }
+            unitType = allTypes.FirstOrDefault(t => t.Id == bestTypeId) ?? unitType;
         }
 
-        decimal basePricePerSqm = 100m;
-        var pricingConfig = await _dbContext.PricingConfigs.OrderBy(x => x.Id).FirstOrDefaultAsync(cancellationToken);
-        if (pricingConfig != null && pricingConfig.PricePerSquareMeter > 0)
-        {
-            basePricePerSqm = pricingConfig.PricePerSquareMeter;
-        }
-
-        decimal categorySurcharge = 0m;
-        var matchedCat = await _dbContext.StorageCategories
-            .FirstOrDefaultAsync(c => c.Name.ToLower() == catName.ToLower(), cancellationToken);
-        if (matchedCat != null)
-        {
-            categorySurcharge = matchedCat.SurchargeAmount;
-        }
-
-        var monthlyRate = (request.CustomMonthlyRate.HasValue && request.CustomMonthlyRate.Value > 0)
-            ? request.CustomMonthlyRate.Value
-            : (areaM2 * basePricePerSqm + categorySurcharge);
-
-        var (createdCleanNotes, extractedImg) = ExtractNotesAndImageUrl(request.Notes);
-        var finalImg = !string.IsNullOrWhiteSpace(request.ImageUrl) ? request.ImageUrl.Trim() : extractedImg;
+        var (basePricePerSqm, categorySurcharge) = await ResolveUnitPricingComponentsAsync(catName, cancellationToken);
+        var monthlyRate = ResolveAndValidateMonthlyRate(request.CustomMonthlyRate, areaM2, basePricePerSqm, categorySurcharge);
+        var effectiveIsListed = !StorageUnitPolicy.RequiresUnlisted(status) && request.IsListed;
+        var now = DateTimeOffset.UtcNow;
 
         var unit = new StorageUnit
         {
@@ -299,11 +267,11 @@ public partial class FacilityManagerService : IFacilityManagerService
             UnitCode = unitCode,
             UnitTypeId = unitType.Id,
             AreaId = request.AreaId,
-            FloorLabel = request.FloorLabel?.Trim(),
-            ZoneLabel = request.ZoneLabel?.Trim(),
+            FloorLabel = floorLabel,
+            ZoneLabel = zoneLabel,
             PhysicalStatus = status,
-            IsListed = request.IsListed,
-            Notes = PackNotesAndImageUrl(createdCleanNotes, finalImg),
+            IsListed = effectiveIsListed,
+            Notes = cleanNotes,
             ImageUrl = finalImg,
             CustomLengthM = len,
             CustomWidthM = wid,
@@ -323,289 +291,252 @@ public partial class FacilityManagerService : IFacilityManagerService
         _logger.LogInformation("User {UserId} created unit {UnitCode} at facility {FacilityId} with custom size {Len}x{Wid} ({Area}m2), category {Cat}, monthly rate {Rate}.",
             currentUserId, unitCode, facilityId, len, wid, areaM2, catName, monthlyRate);
 
-        return new ManagerStorageUnitDto
-        {
-            Id = unit.Id,
-            FacilityId = unit.FacilityId,
-            UnitCode = unit.UnitCode,
-            UnitTypeId = unit.UnitTypeId,
-            UnitTypeCode = unitType.Code,
-            UnitTypeName = catName,
-            WidthM = wid,
-            LengthM = len,
-            HeightM = hei,
-            AreaM2 = areaM2,
-            VolumeM3 = (areaM2 * hei),
-            CustomWidthM = wid,
-            CustomLengthM = len,
-            CustomHeightM = hei,
-            CustomAreaM2 = areaM2,
-            StorageCategory = catName,
-            CategoryName = catName,
-            CustomMonthlyRate = monthlyRate,
-            BasePricePerSqm = basePricePerSqm,
-            CategorySurcharge = categorySurcharge,
-            AreaId = unit.AreaId,
-            FloorLabel = unit.FloorLabel,
-            ZoneLabel = unit.ZoneLabel,
-            PhysicalStatus = unit.PhysicalStatus,
-            IsListed = unit.IsListed,
-            Notes = createdCleanNotes,
-            ImageUrl = finalImg,
-            CreatedAt = unit.CreatedAt,
-            UpdatedAt = unit.UpdatedAt
-        };
-
+        return MapToManagerUnitDto(unit, unitType, area?.Name);
     }
 
-
-
     public async Task<ManagerStorageUnitDto> UpdateUnitAsync(
-
         long unitId,
-
         ManagerUpdateStorageUnitRequest request,
-
         long currentUserId,
-
         bool isSystemAdmin,
-
         CancellationToken cancellationToken = default)
-
     {
-
         var unit = await _dbContext.StorageUnits
-
             .Include(u => u.UnitType)
-
             .Include(u => u.Area)
-
-            .FirstOrDefaultAsync(u => u.Id == unitId, cancellationToken);
-
-
-
-        if (unit == null)
-
-        {
-
-            throw AppException.FromError(ManagerErrors.UnitNotFound);
-
-        }
-
-
+            .Include(u => u.UnitMapPosition)
+            .FirstOrDefaultAsync(u => u.Id == unitId, cancellationToken)
+            ?? throw AppException.FromError(ManagerErrors.UnitNotFound);
 
         await EnsureFacilityAccessAsync(unit.FacilityId, currentUserId, isSystemAdmin, cancellationToken);
 
+        var isOccupancyLocked = StorageUnitPolicy.IsSystemManagedStatus(unit.PhysicalStatus)
+            || await HasActiveOccupancyLockAsync(unit.Id, cancellationToken);
 
+        // 1. Validate status transition (INV-01, INV-02, INV-03)
+        var previousStatus = unit.PhysicalStatus;
+        var targetStatus = previousStatus;
+        var statusChanged = false;
 
+        if (!string.IsNullOrWhiteSpace(request.PhysicalStatus))
+        {
+            targetStatus = StorageUnitPolicy.NormalizeStatus(request.PhysicalStatus);
+            if (!StorageUnitPolicy.IsKnownStatus(targetStatus))
+                throw AppException.FromError(ManagerErrors.UnitInvalidStatus);
+
+            statusChanged = !string.Equals(previousStatus, targetStatus, StringComparison.OrdinalIgnoreCase);
+            if (statusChanged)
+            {
+                if (isOccupancyLocked)
+                    throw AppException.FromError(ManagerErrors.UnitOccupiedCannotModify);
+                if (StorageUnitPolicy.IsSystemManagedStatus(targetStatus))
+                    throw AppException.FromError(ManagerErrors.UnitSystemManagedStatusForbidden);
+                if (!StorageUnitPolicy.IsValidManagerTransition(previousStatus, targetStatus))
+                    throw AppException.FromError(ManagerErrors.UnitInvalidStatusTransition(previousStatus, targetStatus));
+            }
+        }
+
+        // 2. Resolve & validate target structural/commercial values
         var newCode = string.IsNullOrWhiteSpace(request.UnitCode)
             ? unit.UnitCode
-            : request.UnitCode.Trim().ToUpperInvariant();
+            : ValidateAndNormalizeUnitCode(request.UnitCode);
+        var codeChanged = !string.Equals(unit.UnitCode, newCode, StringComparison.OrdinalIgnoreCase);
 
-        if (!string.Equals(unit.UnitCode, newCode, StringComparison.OrdinalIgnoreCase))
+        var targetUnitTypeId = request.UnitTypeId is > 0 ? request.UnitTypeId.Value : unit.UnitTypeId;
+        var unitTypeChanged = targetUnitTypeId != unit.UnitTypeId;
+
+        var areaChanged = request.AreaId.HasValue && request.AreaId.Value != unit.AreaId;
+        var requestedFloor = request.FloorLabel is not null ? ValidateOptionalLabel(request.FloorLabel, "Tầng (FloorLabel)") : null;
+        var requestedZone = request.ZoneLabel is not null ? ValidateOptionalLabel(request.ZoneLabel, "Khu vực (ZoneLabel)") : null;
+        var floorChanged = request.FloorLabel is not null && !string.Equals(requestedFloor ?? string.Empty, unit.FloorLabel ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        var zoneChanged = request.ZoneLabel is not null && !string.Equals(requestedZone ?? string.Empty, unit.ZoneLabel ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        var reqLen = request.CustomLengthM ?? request.LengthM;
+        var reqWid = request.CustomWidthM ?? request.WidthM;
+        var reqHei = request.CustomHeightM ?? request.HeightM;
+        var currentLen = unit.CustomLengthM ?? unit.UnitType.LengthM;
+        var currentWid = unit.CustomWidthM ?? unit.UnitType.WidthM;
+        var currentHei = unit.CustomHeightM ?? unit.UnitType.HeightM;
+        var currentArea = unit.CustomAreaM2 ?? Math.Round(currentLen * currentWid, 2);
+
+        var dimensionsChanged =
+            (reqLen.HasValue && reqLen.Value != currentLen) ||
+            (reqWid.HasValue && reqWid.Value != currentWid) ||
+            (reqHei.HasValue && reqHei.Value != currentHei) ||
+            (request.CustomAreaM2.HasValue && Math.Abs(request.CustomAreaM2.Value - currentArea) > _unitPolicySettings.AreaConsistencyToleranceM2);
+
+        var explicitCat = !string.IsNullOrWhiteSpace(request.StorageCategory)
+            ? request.StorageCategory.Trim()
+            : (!string.IsNullOrWhiteSpace(request.CategoryName) ? request.CategoryName.Trim() : null);
+        var currentCat = !string.IsNullOrWhiteSpace(unit.StorageCategory) ? unit.StorageCategory : unit.UnitType.Name;
+        var categoryChanged = explicitCat is not null && !string.Equals(explicitCat, currentCat, StringComparison.OrdinalIgnoreCase);
+
+        var rateExplicitlyChanged = request.CustomMonthlyRate.HasValue
+            && (!unit.CustomMonthlyRate.HasValue || request.CustomMonthlyRate.Value != unit.CustomMonthlyRate.Value);
+
+        // INV-02: Lock structural & commercial specs while occupied or reserved
+        if (isOccupancyLocked && (codeChanged || unitTypeChanged || areaChanged || floorChanged || zoneChanged || dimensionsChanged || categoryChanged || rateExplicitlyChanged))
+            throw AppException.FromError(ManagerErrors.UnitOccupiedSpecsLocked);
+
+        if (codeChanged)
         {
             var codeExists = await _dbContext.StorageUnits
                 .AnyAsync(u => u.FacilityId == unit.FacilityId && u.UnitCode.ToUpper() == newCode && u.Id != unitId, cancellationToken);
             if (codeExists)
-            {
                 throw AppException.FromError(ManagerErrors.UnitCodeAlreadyExists);
-            }
         }
-
-        var targetUnitTypeId = (request.UnitTypeId.HasValue && request.UnitTypeId.Value > 0)
-            ? request.UnitTypeId.Value
-            : unit.UnitTypeId;
 
         var unitType = await _dbContext.UnitTypes
-            .FirstOrDefaultAsync(ut => ut.Id == targetUnitTypeId, cancellationToken);
-        if (unitType == null)
-        {
-            throw AppException.FromError(ManagerErrors.UnitTypeNotFound);
-        }
+            .FirstOrDefaultAsync(ut => ut.Id == targetUnitTypeId, cancellationToken)
+            ?? throw AppException.FromError(ManagerErrors.UnitTypeNotFound);
 
-
-
+        FacilityArea? targetArea = unit.Area;
         if (request.AreaId.HasValue)
-
         {
-
-            var area = await _dbContext.FacilityAreas
-
-                .FirstOrDefaultAsync(a => a.Id == request.AreaId.Value && a.FacilityId == unit.FacilityId, cancellationToken);
-
-            if (area == null)
-
-            {
-
-                throw AppException.FromError(ManagerErrors.AreaNotFound);
-
-            }
-
+            targetArea = await _dbContext.FacilityAreas
+                .FirstOrDefaultAsync(a => a.Id == request.AreaId.Value && a.FacilityId == unit.FacilityId, cancellationToken)
+                ?? throw AppException.FromError(ManagerErrors.AreaNotFound);
         }
 
-
-
-        if (!string.IsNullOrWhiteSpace(request.PhysicalStatus))
-
+        // INV-03: Listing coherence with out_of_service / damaged
+        if (StorageUnitPolicy.RequiresUnlisted(targetStatus))
         {
-
-            var targetStatus = request.PhysicalStatus.Trim().ToLowerInvariant();
-
-            if (targetStatus == "under_inspection") targetStatus = StorageUnitStatusConstants.PendingInspection;
-
-            if (targetStatus == "under_maintenance" || targetStatus == "damaged") targetStatus = StorageUnitStatusConstants.Maintenance;
-
-            if (targetStatus == "vacant") targetStatus = StorageUnitStatusConstants.Available;
-
-
-
-            if ((unit.PhysicalStatus == StorageUnitStatusConstants.Occupied || unit.PhysicalStatus == StorageUnitStatusConstants.Reserved)
-
-                && targetStatus == StorageUnitStatusConstants.Available)
-
-            {
-
-                throw AppException.FromError(ManagerErrors.UnitOccupiedCannotModify);
-
-            }
-
-            unit.PhysicalStatus = targetStatus;
-
+            if (request.IsListed == true)
+                throw AppException.FromError(ManagerErrors.UnitOutOfServiceCannotBeListed);
+            unit.IsListed = false;
+        }
+        else if (request.IsListed.HasValue)
+        {
+            unit.IsListed = request.IsListed.Value;
         }
 
+        if (explicitCat is not null && !StorageUnitPolicy.IsValidStorageCategory(explicitCat, _unitPolicySettings.MaxCategoryLength))
+            throw AppException.FromError(ManagerErrors.UnitInvalidCategory);
 
+        // Validate dimensions when supplied (or recompute area safely)
+        var effectiveLen = reqLen ?? unit.CustomLengthM ?? unitType.LengthM;
+        var effectiveWid = reqWid ?? unit.CustomWidthM ?? unitType.WidthM;
+        var effectiveHei = reqHei ?? unit.CustomHeightM ?? unitType.HeightM;
+        var effectiveArea = (reqLen.HasValue || reqWid.HasValue || reqHei.HasValue || request.CustomAreaM2.HasValue)
+            ? ValidateDimensionsAndComputeArea(effectiveLen, effectiveWid, effectiveHei, request.CustomAreaM2)
+            : (unit.CustomAreaM2 ?? Math.Round(effectiveLen * effectiveWid, 2));
 
+        // Validate notes & image URL cleanly before mutating entity
+        string? targetNotes = null;
+        string? targetImg = null;
+        var updateNotesOrImage = request.Notes is not null || request.ImageUrl is not null;
+        if (updateNotesOrImage)
+        {
+            var (existingCleanNotes, existingImg) = ExtractNotesAndImageUrl(unit.Notes);
+            var existingEffectiveImg = !string.IsNullOrWhiteSpace(unit.ImageUrl) ? unit.ImageUrl : existingImg;
+            var (reqCleanNotes, reqExtractedImg) = request.Notes is not null
+                ? ExtractNotesAndImageUrl(request.Notes)
+                : (existingCleanNotes, null);
+
+            var rawTargetNotes = request.Notes is not null ? reqCleanNotes : existingCleanNotes;
+            var rawTargetImg = request.ImageUrl is not null
+                ? (string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim())
+                : (reqExtractedImg ?? existingEffectiveImg);
+
+            (targetNotes, targetImg) = ValidateNotesAndImage(rawTargetNotes, rawTargetImg);
+        }
+
+        // INV-06: Two-way map AreaId sync with collision guard
+        if (areaChanged && unit.UnitMapPosition is not null && request.AreaId.HasValue)
+        {
+            var existingInTargetArea = await _dbContext.UnitMapPositions
+                .AsNoTracking()
+                .Include(p => p.Unit)
+                .Where(p => p.AreaId == request.AreaId.Value && p.UnitId != unit.Id)
+                .ToListAsync(cancellationToken);
+
+            var overlapping = existingInTargetArea.FirstOrDefault(other =>
+                StorageUnitPolicy.DoRectanglesOverlap(
+                    unit.UnitMapPosition.X, unit.UnitMapPosition.Y, unit.UnitMapPosition.Width, unit.UnitMapPosition.Height,
+                    other.X, other.Y, other.Width, other.Height));
+            if (overlapping is not null)
+                throw AppException.FromError(ManagerErrors.MapLayoutOverlapDetected(newCode, overlapping.Unit.UnitCode));
+
+            unit.UnitMapPosition.AreaId = request.AreaId.Value;
+        }
+
+        // Apply mutations
         var now = DateTimeOffset.UtcNow;
+        unit.PhysicalStatus = targetStatus;
         unit.UnitCode = newCode;
         unit.UnitTypeId = targetUnitTypeId;
-        if (request.AreaId.HasValue) unit.AreaId = request.AreaId;
-        if (request.FloorLabel != null) unit.FloorLabel = request.FloorLabel.Trim();
-        if (request.ZoneLabel != null) unit.ZoneLabel = request.ZoneLabel.Trim();
-        if (request.IsListed.HasValue) unit.IsListed = request.IsListed.Value;
-
-        if (request.CustomLengthM.HasValue || request.LengthM.HasValue)
-        {
-            unit.CustomLengthM = request.CustomLengthM ?? request.LengthM;
-        }
-        if (request.CustomWidthM.HasValue || request.WidthM.HasValue)
-        {
-            unit.CustomWidthM = request.CustomWidthM ?? request.WidthM;
-        }
-        if (request.CustomHeightM.HasValue || request.HeightM.HasValue)
-        {
-            unit.CustomHeightM = request.CustomHeightM ?? request.HeightM;
-        }
-
-        var effectiveLen = unit.CustomLengthM ?? unitType.LengthM;
-        var effectiveWid = unit.CustomWidthM ?? unitType.WidthM;
-        var effectiveHei = unit.CustomHeightM ?? unitType.HeightM;
-        var effectiveArea = request.CustomAreaM2 ?? (unit.CustomLengthM.HasValue && unit.CustomWidthM.HasValue ? unit.CustomLengthM.Value * unit.CustomWidthM.Value : (effectiveLen * effectiveWid));
+        if (request.AreaId.HasValue) unit.AreaId = request.AreaId.Value;
+        if (request.FloorLabel is not null) unit.FloorLabel = requestedFloor;
+        if (request.ZoneLabel is not null) unit.ZoneLabel = requestedZone;
+        if (reqLen.HasValue) unit.CustomLengthM = reqLen;
+        if (reqWid.HasValue) unit.CustomWidthM = reqWid;
+        if (reqHei.HasValue) unit.CustomHeightM = reqHei;
         unit.CustomAreaM2 = effectiveArea;
 
-        if (!string.IsNullOrWhiteSpace(request.StorageCategory))
-        {
-            unit.StorageCategory = request.StorageCategory.Trim();
-        }
-        else if (!string.IsNullOrWhiteSpace(request.CategoryName))
-        {
-            unit.StorageCategory = request.CategoryName.Trim();
-        }
+        if (explicitCat is not null)
+            unit.StorageCategory = explicitCat;
 
         var effectiveCat = !string.IsNullOrWhiteSpace(unit.StorageCategory) ? unit.StorageCategory : unitType.Name;
-
         var canonicalEffectiveCat = StorageCategoryClassifier.ClassifyCanonicalGroup(effectiveCat);
-        if (!StorageCategoryClassifier.IsUnitTypeMatchingCategory(unitType.Code, unitType.Name, canonicalEffectiveCat))
+        if (!isOccupancyLocked && !StorageCategoryClassifier.IsUnitTypeMatchingCategory(unitType.Code, unitType.Name, canonicalEffectiveCat))
         {
             var allTypes = await _dbContext.UnitTypes.Where(t => t.IsActive).ToListAsync(cancellationToken);
             var bestTypeId = StorageCategoryClassifier.FindBestMatchingUnitTypeId(allTypes, effectiveCat, effectiveArea);
-            var resolvedType = allTypes.FirstOrDefault(t => t.Id == bestTypeId);
-            if (resolvedType != null)
+            if (allTypes.FirstOrDefault(t => t.Id == bestTypeId) is { } resolvedType)
             {
                 unitType = resolvedType;
                 unit.UnitTypeId = resolvedType.Id;
             }
         }
 
-        // Recalculate price if requested or not yet set
-        if (request.CustomMonthlyRate.HasValue && request.CustomMonthlyRate.Value > 0)
+        // INV-04: Preserve existing CustomMonthlyRate on non-pricing edits (and never mutate while occupied/reserved)
+        var shouldRecalculateRate = !isOccupancyLocked && (dimensionsChanged || categoryChanged || unitTypeChanged
+            || !unit.CustomMonthlyRate.HasValue || unit.CustomMonthlyRate.Value <= 0m);
+
+        if (request.CustomMonthlyRate.HasValue)
         {
+            if (request.CustomMonthlyRate.Value <= 0m || request.CustomMonthlyRate.Value > _unitPolicySettings.MaxMonthlyRate)
+                throw AppException.FromError(ManagerErrors.UnitInvalidMonthlyRate(_unitPolicySettings.MaxMonthlyRate));
             unit.CustomMonthlyRate = request.CustomMonthlyRate.Value;
         }
-        else
+        else if (shouldRecalculateRate)
         {
-            decimal basePricePerSqm = unit.BasePricePerSqm ?? 100m;
-            var pricingConfig = await _dbContext.PricingConfigs.OrderBy(x => x.Id).FirstOrDefaultAsync(cancellationToken);
-            if (pricingConfig != null && pricingConfig.PricePerSquareMeter > 0)
-            {
-                basePricePerSqm = pricingConfig.PricePerSquareMeter;
-            }
+            var (basePricePerSqm, categorySurcharge) = await ResolveUnitPricingComponentsAsync(effectiveCat, cancellationToken, unit.BasePricePerSqm, unit.CategorySurcharge);
             unit.BasePricePerSqm = basePricePerSqm;
-
-            decimal categorySurcharge = unit.CategorySurcharge ?? 0m;
-            var matchedCat = await _dbContext.StorageCategories
-                .FirstOrDefaultAsync(c => c.Name.ToLower() == effectiveCat.ToLower(), cancellationToken);
-            if (matchedCat != null)
-            {
-                categorySurcharge = matchedCat.SurchargeAmount;
-            }
             unit.CategorySurcharge = categorySurcharge;
-            unit.CustomMonthlyRate = (effectiveArea * basePricePerSqm + categorySurcharge);
+            unit.CustomMonthlyRate = effectiveArea * basePricePerSqm + categorySurcharge;
         }
 
-        if (request.Notes != null || request.ImageUrl != null)
+        if (updateNotesOrImage)
         {
-            var (existingCleanNotes, existingImg) = ExtractNotesAndImageUrl(unit.Notes);
-            var (reqCleanNotes, reqExtractedImg) = request.Notes != null
-                ? ExtractNotesAndImageUrl(request.Notes)
-                : (existingCleanNotes, null);
-
-            var targetNotes = request.Notes != null ? reqCleanNotes : existingCleanNotes;
-            var targetImg = request.ImageUrl != null
-                ? (string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim())
-                : (reqExtractedImg ?? existingImg);
-
-            unit.Notes = PackNotesAndImageUrl(targetNotes, targetImg);
+            unit.Notes = targetNotes;
             unit.ImageUrl = targetImg;
         }
-        unit.UpdatedAt = now;
 
+        if (statusChanged)
+        {
+            var rawReason = !string.IsNullOrWhiteSpace(request.StatusChangeReason)
+                ? request.StatusChangeReason.Trim()
+                : StorageUnitValidationConstants.DefaultManagerStatusChangeReason;
+            var boundedReason = rawReason.Length <= _unitPolicySettings.MaxNotesLength
+                ? rawReason
+                : rawReason[.._unitPolicySettings.MaxNotesLength];
+
+            _dbContext.UnitStatusHistories.Add(new UnitStatusHistory
+            {
+                StorageUnitId = unit.Id,
+                OldStatus = previousStatus,
+                NewStatus = targetStatus,
+                Reason = boundedReason,
+                ChangedBy = currentUserId,
+                ChangedAt = now
+            });
+        }
+
+        unit.UpdatedAt = now;
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        var (updatedCleanNotes, updatedImageUrl) = ExtractNotesAndImageUrl(unit.Notes);
-        var finalUpdatedImg = !string.IsNullOrWhiteSpace(unit.ImageUrl) ? unit.ImageUrl : updatedImageUrl;
-        return new ManagerStorageUnitDto
-        {
-            Id = unit.Id,
-            FacilityId = unit.FacilityId,
-            UnitCode = unit.UnitCode,
-            UnitTypeId = unit.UnitTypeId,
-            UnitTypeCode = unitType.Code,
-            UnitTypeName = effectiveCat,
-            WidthM = effectiveWid,
-            LengthM = effectiveLen,
-            HeightM = effectiveHei,
-            AreaM2 = effectiveArea,
-            VolumeM3 = (effectiveArea * effectiveHei),
-            CustomWidthM = unit.CustomWidthM,
-            CustomLengthM = unit.CustomLengthM,
-            CustomHeightM = unit.CustomHeightM,
-            CustomAreaM2 = unit.CustomAreaM2,
-            StorageCategory = effectiveCat,
-            CategoryName = effectiveCat,
-            CustomMonthlyRate = unit.CustomMonthlyRate,
-            BasePricePerSqm = unit.BasePricePerSqm,
-            CategorySurcharge = unit.CategorySurcharge,
-            AreaId = unit.AreaId,
-            AreaName = unit.Area?.Name,
-            FloorLabel = unit.FloorLabel,
-            ZoneLabel = unit.ZoneLabel,
-            PhysicalStatus = unit.PhysicalStatus,
-            IsListed = unit.IsListed,
-            Notes = updatedCleanNotes,
-            ImageUrl = finalUpdatedImg,
-            CreatedAt = unit.CreatedAt,
-            UpdatedAt = unit.UpdatedAt
-        };
+        return MapToManagerUnitDto(unit, unitType, targetArea?.Name);
     }
 
     public async Task DeleteUnitAsync(
@@ -780,109 +711,151 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
     public async Task<int> UpdateMapLayoutAsync(
-
         long facilityId,
-
         ManagerUpdateMapLayoutRequest request,
-
         long currentUserId,
-
         bool isSystemAdmin,
-
         CancellationToken cancellationToken = default)
-
     {
-
         await EnsureFacilityAccessAsync(facilityId, currentUserId, isSystemAdmin, cancellationToken);
 
+        var positions = request.Positions ?? [];
+        if (positions.Count == 0)
+            return 0;
 
-
-        var count = 0;
-
-        foreach (var pos in request.Positions)
-
+        // 1. Guard duplicate unit IDs inside the same batch
+        var seenUnits = new HashSet<long>();
+        foreach (var pos in positions)
         {
-
-            var unit = await _dbContext.StorageUnits
-
-                .FirstOrDefaultAsync(u => u.Id == pos.UnitId && u.FacilityId == facilityId, cancellationToken);
-
-            if (unit == null) continue;
-
-
-
-            var area = await _dbContext.FacilityAreas
-
-                .FirstOrDefaultAsync(a => a.Id == pos.AreaId && a.FacilityId == facilityId, cancellationToken);
-
-            if (area == null) continue;
-
-
-
-            var existing = await _dbContext.UnitMapPositions
-
-                .FirstOrDefaultAsync(p => p.UnitId == pos.UnitId, cancellationToken);
-
-
-
-            if (existing != null)
-
-            {
-
-                existing.AreaId = pos.AreaId;
-
-                existing.X = pos.X;
-
-                existing.Y = pos.Y;
-
-                existing.Width = pos.Width;
-
-                existing.Height = pos.Height;
-
-                existing.RotationDegrees = pos.RotationDegrees;
-
-                existing.Metadata = string.IsNullOrWhiteSpace(pos.Metadata) ? ManagerConstants.DefaultMapMetadata : pos.Metadata;
-
-            }
-
-            else
-
-            {
-
-                _dbContext.UnitMapPositions.Add(new UnitMapPosition
-
-                {
-
-                    UnitId = pos.UnitId,
-
-                    AreaId = pos.AreaId,
-
-                    X = pos.X,
-
-                    Y = pos.Y,
-
-                    Width = pos.Width,
-
-                    Height = pos.Height,
-
-                    RotationDegrees = pos.RotationDegrees,
-
-                    Metadata = string.IsNullOrWhiteSpace(pos.Metadata) ? ManagerConstants.DefaultMapMetadata : pos.Metadata
-
-                });
-
-            }
-
-            count++;
-
+            if (!seenUnits.Add(pos.UnitId))
+                throw AppException.FromError(ManagerErrors.MapLayoutDuplicateUnit(pos.UnitId));
         }
 
+        // 2. Batch-load facility units, areas, positions, and active occupancy locks (zero N+1)
+        var facilityUnits = await _dbContext.StorageUnits
+            .Where(u => u.FacilityId == facilityId)
+            .ToDictionaryAsync(u => u.Id, cancellationToken);
 
+        var facilityAreas = await _dbContext.FacilityAreas
+            .AsNoTracking()
+            .Where(a => a.FacilityId == facilityId)
+            .ToDictionaryAsync(a => a.Id, cancellationToken);
+
+        var existingPositions = await _dbContext.UnitMapPositions
+            .Where(p => p.Unit.FacilityId == facilityId)
+            .ToDictionaryAsync(p => p.UnitId, cancellationToken);
+
+        var incomingUnitIds = seenUnits.ToList();
+        var activeAllocatedUnitIds = (await _dbContext.UnitAllocations
+                .AsNoTracking()
+                .Where(ua => incomingUnitIds.Contains(ua.StorageUnitId) && ua.Status == AllocationStatusConstants.Active)
+                .Select(ua => ua.StorageUnitId)
+                .Distinct()
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        // 3. Validate coordinates, scope, metadata JSON, and occupancy cross-area lock
+        var normalizedMetadataByUnit = new Dictionary<long, string>(positions.Count);
+        foreach (var pos in positions)
+        {
+            if (!facilityUnits.TryGetValue(pos.UnitId, out var unit))
+                throw AppException.FromError(ManagerErrors.UnitNotFound);
+
+            if (!facilityAreas.TryGetValue(pos.AreaId, out _))
+                throw AppException.FromError(ManagerErrors.AreaNotFound);
+
+            ValidateMapPositionBounds(pos, unit.UnitCode);
+            normalizedMetadataByUnit[pos.UnitId] = ValidateAndNormalizeMetadataJson(pos.Metadata);
+
+            var currentAreaId = existingPositions.TryGetValue(pos.UnitId, out var existingPos)
+                ? existingPos.AreaId
+                : unit.AreaId;
+
+            var isChangingArea = currentAreaId.HasValue && currentAreaId.Value != pos.AreaId;
+            if (isChangingArea && (StorageUnitPolicy.IsSystemManagedStatus(unit.PhysicalStatus) || activeAllocatedUnitIds.Contains(unit.Id)))
+                throw AppException.FromError(ManagerErrors.UnitOccupiedCannotMoveArea);
+        }
+
+        // 4. Merge final map state and enforce zero rectangle overlap per AreaId (INV-06)
+        var finalRectsByArea = new Dictionary<long, List<(long UnitId, string UnitCode, decimal X, decimal Y, decimal W, decimal H)>>();
+        var incomingByUnitId = positions.ToDictionary(p => p.UnitId);
+
+        foreach (var existing in existingPositions.Values)
+        {
+            if (incomingByUnitId.ContainsKey(existing.UnitId))
+                continue;
+
+            var code = facilityUnits.TryGetValue(existing.UnitId, out var u) ? u.UnitCode : $"#{existing.UnitId}";
+            AddFinalRect(finalRectsByArea, existing.AreaId, (existing.UnitId, code, existing.X, existing.Y, existing.Width, existing.Height));
+        }
+
+        foreach (var pos in positions)
+        {
+            var code = facilityUnits[pos.UnitId].UnitCode;
+            AddFinalRect(finalRectsByArea, pos.AreaId, (pos.UnitId, code, pos.X, pos.Y, pos.Width, pos.Height));
+        }
+
+        foreach (var areaRects in finalRectsByArea.Values)
+        {
+            for (var i = 0; i < areaRects.Count; i++)
+            {
+                var a = areaRects[i];
+                for (var j = i + 1; j < areaRects.Count; j++)
+                {
+                    var b = areaRects[j];
+                    if (StorageUnitPolicy.DoRectanglesOverlap(a.X, a.Y, a.W, a.H, b.X, b.Y, b.W, b.H))
+                        throw AppException.FromError(ManagerErrors.MapLayoutOverlapDetected(a.UnitCode, b.UnitCode));
+                }
+            }
+        }
+
+        // 5. Persist positions & two-way sync StorageUnit.AreaId / FloorLabel / ZoneLabel
+        var now = DateTimeOffset.UtcNow;
+        foreach (var pos in positions)
+        {
+            var unit = facilityUnits[pos.UnitId];
+            var area = facilityAreas[pos.AreaId];
+            var metadata = normalizedMetadataByUnit[pos.UnitId];
+
+            if (existingPositions.TryGetValue(pos.UnitId, out var existing))
+            {
+                existing.AreaId = pos.AreaId;
+                existing.X = pos.X;
+                existing.Y = pos.Y;
+                existing.Width = pos.Width;
+                existing.Height = pos.Height;
+                existing.RotationDegrees = pos.RotationDegrees;
+                existing.Metadata = metadata;
+            }
+            else
+            {
+                _dbContext.UnitMapPositions.Add(new UnitMapPosition
+                {
+                    UnitId = pos.UnitId,
+                    AreaId = pos.AreaId,
+                    X = pos.X,
+                    Y = pos.Y,
+                    Width = pos.Width,
+                    Height = pos.Height,
+                    RotationDegrees = pos.RotationDegrees,
+                    Metadata = metadata
+                });
+            }
+
+            if (unit.AreaId != pos.AreaId)
+            {
+                unit.AreaId = pos.AreaId;
+                if (StorageUnitPolicy.TryParseZoneCode(area.Code, out var syncedFloor, out var syncedZone))
+                {
+                    unit.FloorLabel = syncedFloor;
+                    unit.ZoneLabel = syncedZone;
+                }
+                unit.UpdatedAt = now;
+            }
+        }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
-
-        return count;
-
+        return positions.Count;
     }
 
 
@@ -1812,6 +1785,240 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
+    private string ValidateAndNormalizeUnitCode(string? rawUnitCode)
+    {
+        var normalized = (rawUnitCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalized.Length > _unitPolicySettings.MaxUnitCodeLength)
+            throw AppException.FromError(ManagerErrors.UnitFieldTooLong("Mã kho (UnitCode)", _unitPolicySettings.MaxUnitCodeLength));
+
+        if (!StorageUnitPolicy.IsValidUnitCodeFormat(normalized, _unitPolicySettings.MaxUnitCodeLength))
+            throw AppException.FromError(ManagerErrors.UnitInvalidCodeFormat);
+
+        return normalized;
+    }
+
+    private string? ValidateOptionalLabel(string? rawValue, string fieldLabel)
+    {
+        if (rawValue is null)
+            return null;
+
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        if (trimmed.Length > _unitPolicySettings.MaxLabelLength)
+            throw AppException.FromError(ManagerErrors.UnitFieldTooLong(fieldLabel, _unitPolicySettings.MaxLabelLength));
+
+        return trimmed;
+    }
+
+    private (string? CleanNotes, string? ImageUrl) ValidateNotesAndImage(string? rawNotes, string? rawImageUrl)
+    {
+        var (extractedNotes, embeddedImg) = ExtractNotesAndImageUrl(rawNotes);
+        var cleanNotes = string.IsNullOrWhiteSpace(extractedNotes) ? null : extractedNotes.Trim();
+        if (cleanNotes is not null && cleanNotes.Length > _unitPolicySettings.MaxNotesLength)
+            throw AppException.FromError(ManagerErrors.UnitFieldTooLong("Ghi chú (Notes)", _unitPolicySettings.MaxNotesLength));
+
+        var candidateImg = !string.IsNullOrWhiteSpace(rawImageUrl)
+            ? rawImageUrl.Trim()
+            : (!string.IsNullOrWhiteSpace(embeddedImg) ? embeddedImg.Trim() : null);
+
+        if (candidateImg is not null && !StorageUnitPolicy.IsValidImageUrl(candidateImg, _unitPolicySettings.MaxImageUrlLength))
+            throw AppException.FromError(ManagerErrors.UnitInvalidImageUrl);
+
+        return (cleanNotes, candidateImg);
+    }
+
+    private decimal ValidateDimensionsAndComputeArea(decimal lengthM, decimal widthM, decimal heightM, decimal? requestedAreaM2)
+    {
+        if (lengthM < _unitPolicySettings.MinDimensionMeters || lengthM > _unitPolicySettings.MaxDimensionMeters)
+            throw AppException.FromError(ManagerErrors.UnitInvalidDimensions(
+                $"Chiều dài ô kho phải nằm trong khoảng {_unitPolicySettings.MinDimensionMeters:0.##}m đến {_unitPolicySettings.MaxDimensionMeters:0.##}m."));
+
+        if (widthM < _unitPolicySettings.MinDimensionMeters || widthM > _unitPolicySettings.MaxDimensionMeters)
+            throw AppException.FromError(ManagerErrors.UnitInvalidDimensions(
+                $"Chiều rộng ô kho phải nằm trong khoảng {_unitPolicySettings.MinDimensionMeters:0.##}m đến {_unitPolicySettings.MaxDimensionMeters:0.##}m."));
+
+        if (heightM < _unitPolicySettings.MinHeightMeters || heightM > _unitPolicySettings.MaxHeightMeters)
+            throw AppException.FromError(ManagerErrors.UnitInvalidDimensions(
+                $"Chiều cao trần ô kho phải nằm trong khoảng {_unitPolicySettings.MinHeightMeters:0.##}m đến {_unitPolicySettings.MaxHeightMeters:0.##}m."));
+
+        var computedArea = Math.Round(lengthM * widthM, 2);
+        if (requestedAreaM2.HasValue)
+        {
+            if (requestedAreaM2.Value <= 0m)
+                throw AppException.FromError(ManagerErrors.UnitInvalidDimensions("Diện tích ô kho phải lớn hơn 0 m²."));
+
+            if (Math.Abs(requestedAreaM2.Value - computedArea) > _unitPolicySettings.AreaConsistencyToleranceM2)
+                throw AppException.FromError(ManagerErrors.UnitInvalidDimensions(
+                    $"Diện tích ({requestedAreaM2.Value:0.##} m²) không khớp với Dài × Rộng ({computedArea:0.##} m²)."));
+        }
+
+        return computedArea;
+    }
+
+    private async Task<(decimal BasePricePerSqm, decimal CategorySurcharge)> ResolveUnitPricingComponentsAsync(
+        string categoryName,
+        CancellationToken cancellationToken,
+        decimal? existingBasePricePerSqm = null,
+        decimal? existingCategorySurcharge = null)
+    {
+        var basePricePerSqm = existingBasePricePerSqm is > 0m
+            ? existingBasePricePerSqm.Value
+            : _pricingDefaultsSettings.DefaultPricePerSquareMeter;
+
+        var pricingConfig = await _dbContext.PricingConfigs
+            .AsNoTracking()
+            .OrderBy(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (pricingConfig is { PricePerSquareMeter: > 0m })
+            basePricePerSqm = pricingConfig.PricePerSquareMeter;
+
+        var categorySurcharge = existingCategorySurcharge ?? 0m;
+        var matchedCat = await _dbContext.StorageCategories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Name.ToLower() == categoryName.ToLower(), cancellationToken);
+        if (matchedCat is not null)
+            categorySurcharge = matchedCat.SurchargeAmount;
+
+        return (basePricePerSqm, categorySurcharge);
+    }
+
+    private decimal ResolveAndValidateMonthlyRate(
+        decimal? explicitRate,
+        decimal areaM2,
+        decimal basePricePerSqm,
+        decimal categorySurcharge)
+    {
+        if (explicitRate.HasValue)
+        {
+            if (explicitRate.Value <= 0m || explicitRate.Value > _unitPolicySettings.MaxMonthlyRate)
+                throw AppException.FromError(ManagerErrors.UnitInvalidMonthlyRate(_unitPolicySettings.MaxMonthlyRate));
+            return explicitRate.Value;
+        }
+
+        return areaM2 * basePricePerSqm + categorySurcharge;
+    }
+
+    private async Task<bool> HasActiveOccupancyLockAsync(long unitId, CancellationToken cancellationToken)
+    {
+        var hasActiveAllocation = await _dbContext.UnitAllocations
+            .AsNoTracking()
+            .AnyAsync(ua => ua.StorageUnitId == unitId && ua.Status == AllocationStatusConstants.Active, cancellationToken);
+        if (hasActiveAllocation)
+            return true;
+
+        return await _dbContext.UnitTransferRequests
+            .AsNoTracking()
+            .AnyAsync(tr =>
+                tr.ToUnitId == unitId &&
+                (tr.Status == TransferRequestStatusConstants.PendingPayment ||
+                 tr.Status == TransferRequestStatusConstants.Paid ||
+                 tr.Status == TransferRequestStatusConstants.Approved ||
+                 tr.Status == TransferRequestStatusConstants.MovedOutInTransit),
+                cancellationToken);
+    }
+
+    private void ValidateMapPositionBounds(ManagerUnitMapPositionDto pos, string unitCode)
+    {
+        if (pos.X < 0m || pos.X > _unitPolicySettings.MaxMapCoordinate ||
+            pos.Y < 0m || pos.Y > _unitPolicySettings.MaxMapCoordinate)
+        {
+            throw AppException.FromError(ManagerErrors.MapLayoutInvalidPosition(
+                $"Tọa độ (X={pos.X}, Y={pos.Y}) của ô kho {unitCode} phải nằm trong khoảng [0, {_unitPolicySettings.MaxMapCoordinate:0.##}]."));
+        }
+
+        if (pos.Width <= 0m || pos.Width > _unitPolicySettings.MaxMapUnitDimension ||
+            pos.Height <= 0m || pos.Height > _unitPolicySettings.MaxMapUnitDimension)
+        {
+            throw AppException.FromError(ManagerErrors.MapLayoutInvalidPosition(
+                $"Kích thước hiển thị trên mặt bằng của ô kho {unitCode} phải lớn hơn 0 và không vượt quá {_unitPolicySettings.MaxMapUnitDimension:0.##}."));
+        }
+
+        if (pos.RotationDegrees < StorageUnitValidationConstants.MinRotationDegrees ||
+            pos.RotationDegrees >= StorageUnitValidationConstants.MaxRotationDegreesExclusive)
+        {
+            throw AppException.FromError(ManagerErrors.MapLayoutInvalidPosition(
+                $"Góc xoay của ô kho {unitCode} phải nằm trong khoảng [0, 360) độ."));
+        }
+    }
+
+    private static string ValidateAndNormalizeMetadataJson(string? rawMetadata)
+    {
+        if (string.IsNullOrWhiteSpace(rawMetadata))
+            return ManagerConstants.DefaultMapMetadata;
+
+        var trimmed = rawMetadata.Trim();
+        try
+        {
+            using var _ = JsonDocument.Parse(trimmed);
+            return trimmed;
+        }
+        catch (JsonException)
+        {
+            throw AppException.FromError(ManagerErrors.MapLayoutInvalidMetadata);
+        }
+    }
+
+    private static void AddFinalRect(
+        Dictionary<long, List<(long UnitId, string UnitCode, decimal X, decimal Y, decimal W, decimal H)>> map,
+        long areaId,
+        (long UnitId, string UnitCode, decimal X, decimal Y, decimal W, decimal H) rect)
+    {
+        if (!map.TryGetValue(areaId, out var list))
+        {
+            list = [];
+            map[areaId] = list;
+        }
+        list.Add(rect);
+    }
+
+    private static ManagerStorageUnitDto MapToManagerUnitDto(StorageUnit unit, UnitType unitType, string? areaName)
+    {
+        var (cleanNotes, embeddedImg) = ExtractNotesAndImageUrl(unit.Notes);
+        var finalCleanNotes = string.IsNullOrWhiteSpace(cleanNotes) ? null : cleanNotes;
+        var finalImg = !string.IsNullOrWhiteSpace(unit.ImageUrl) ? unit.ImageUrl : embeddedImg;
+        var len = unit.CustomLengthM ?? unitType.LengthM;
+        var wid = unit.CustomWidthM ?? unitType.WidthM;
+        var hei = unit.CustomHeightM ?? unitType.HeightM;
+        var area = unit.CustomAreaM2 ?? Math.Round(len * wid, 2);
+        var category = !string.IsNullOrWhiteSpace(unit.StorageCategory) ? unit.StorageCategory : unitType.Name;
+
+        return new ManagerStorageUnitDto
+        {
+            Id = unit.Id,
+            FacilityId = unit.FacilityId,
+            UnitCode = unit.UnitCode,
+            UnitTypeId = unit.UnitTypeId,
+            UnitTypeCode = unitType.Code,
+            UnitTypeName = category,
+            WidthM = wid,
+            LengthM = len,
+            HeightM = hei,
+            AreaM2 = area,
+            VolumeM3 = area * hei,
+            CustomWidthM = unit.CustomWidthM,
+            CustomLengthM = unit.CustomLengthM,
+            CustomHeightM = unit.CustomHeightM,
+            CustomAreaM2 = unit.CustomAreaM2,
+            StorageCategory = category,
+            CategoryName = category,
+            CustomMonthlyRate = unit.CustomMonthlyRate,
+            BasePricePerSqm = unit.BasePricePerSqm,
+            CategorySurcharge = unit.CategorySurcharge,
+            AreaId = unit.AreaId,
+            AreaName = areaName,
+            FloorLabel = unit.FloorLabel,
+            ZoneLabel = unit.ZoneLabel,
+            PhysicalStatus = unit.PhysicalStatus,
+            IsListed = unit.IsListed,
+            Notes = finalCleanNotes,
+            ImageUrl = finalImg,
+            CreatedAt = unit.CreatedAt,
+            UpdatedAt = unit.UpdatedAt
+        };
+    }
+
     private static (string? CleanNotes, string? ImageUrl) ExtractNotesAndImageUrl(string? rawNotes)
     {
         if (string.IsNullOrWhiteSpace(rawNotes))
@@ -1828,22 +2035,6 @@ public partial class FacilityManagerService : IFacilityManagerService
         }
 
         return (rawNotes, null);
-    }
-
-    private static string? PackNotesAndImageUrl(string? rawNotes, string? imageUrl)
-    {
-        var (cleanNotes, embeddedImg) = ExtractNotesAndImageUrl(rawNotes);
-        var finalImg = !string.IsNullOrWhiteSpace(imageUrl) ? imageUrl.Trim() : embeddedImg;
-        var trimmedNotes = cleanNotes?.Trim();
-
-        if (!string.IsNullOrWhiteSpace(finalImg))
-        {
-            return string.IsNullOrWhiteSpace(trimmedNotes)
-                ? $"[IMG:{finalImg}]"
-                : $"[IMG:{finalImg}] {trimmedNotes}";
-        }
-
-        return string.IsNullOrWhiteSpace(trimmedNotes) ? null : trimmedNotes;
     }
 
     public async Task ValidateFacilityAccessAsync(
