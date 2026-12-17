@@ -29,7 +29,7 @@ public static class OperationsErrors
     public static readonly Error InvalidMoney = Error.Validation("Operations.InvalidMoney", "Monetary amounts must be non-negative, within numeric(14,2), and use at most two decimal places.");
     public static readonly Error InvalidFeeRule = Error.Validation("Operations.InvalidFeeRule", "The fee type, calculation method or applicable amount is invalid.");
     public static readonly Error InvalidConditions = Error.Validation("Operations.InvalidConditions", "Fee conditions must be a valid JSON object.");
-    public static readonly Error InvalidLateFee = Error.Validation("Operations.InvalidLateFee", "Late fees must be 150 percent of daily rent, from the first overdue day.");
+    public static readonly Error InvalidLateFee = Error.Validation("Operations.InvalidLateFee", "Late fees must specify a valid flat/per-day amount or percentage rate with valid conditions.");
     public static readonly Error InvalidPromotion = Error.Validation("Operations.InvalidPromotion", "The promotion discount, limits or effective period is invalid.");
     public static readonly Error InvalidPromotionRule = Error.Validation("Operations.InvalidPromotionRule", "Promotion rules support one facility eq, unit_type eq and minimum_months gte rule each, with positive integer values.");
     public static readonly Error InvalidFacility = Error.Validation("Operations.InvalidFacility", "The facility details, coordinates, hours, status or time zone are invalid.");

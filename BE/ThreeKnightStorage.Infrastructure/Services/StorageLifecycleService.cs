@@ -669,7 +669,7 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
             .FirstOrDefault();
     }
 
-    private static decimal ComputeDailyLateFee(FeeRule? rule, decimal monthlyRate)
+    public static decimal ComputeDailyLateFee(FeeRule? rule, decimal monthlyRate)
     {
         if (rule == null)
             return 0m;
@@ -678,7 +678,33 @@ public sealed class StorageLifecycleService : IStorageLifecycleService
         if (method == FeeCalculationMethod.Percentage.ToDbValue() || method == "percentage" || method == "percent")
         {
             var pct = rule.RatePercent ?? 0m;
-            return Math.Round(monthlyRate * (pct / 100m), 0, MidpointRounding.AwayFromZero);
+            if (pct <= 0m)
+                return 0m;
+
+            var useDailyRentBase = true;
+            if (!string.IsNullOrWhiteSpace(rule.Conditions))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(rule.Conditions);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object
+                        && doc.RootElement.TryGetProperty("base", out var basis)
+                        && basis.ValueKind == JsonValueKind.String
+                        && string.Equals(basis.GetString(), "monthly_rent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        useDailyRentBase = false;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Ignore malformed conditions JSON and default to daily rent base
+                }
+            }
+
+            var baseAmount = useDailyRentBase
+                ? monthlyRate / BillingConstants.DaysPerBillingMonth
+                : monthlyRate;
+            return Math.Round(baseAmount * (pct / 100m), 0, MidpointRounding.AwayFromZero);
         }
 
         return Math.Max(0m, rule.Amount ?? 0m);

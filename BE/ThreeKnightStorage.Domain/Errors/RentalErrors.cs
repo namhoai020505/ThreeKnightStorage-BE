@@ -165,6 +165,9 @@ public static class RentalErrors
     public static readonly Error AgreementNotActive =
         Error.Conflict("Rental.AgreementNotActive", "This operation requires an active rental agreement.");
 
+    public static readonly Error AgreementDefaultedCannotRenew =
+        Error.Conflict("Rental.AgreementDefaultedCannotRenew", "Hợp đồng đã chuyển sang trạng thái quá hạn nghiêm trọng (>30 ngày) và đang chờ thanh lý, không thể tự gia hạn trực tuyến. Vui lòng liên hệ quản lý cơ sở.");
+
     public static readonly Error AccessPointNotFound =
         Error.Validation("Rental.AccessPointNotFound", "Access point was not found for this agreement's facility.");
 
