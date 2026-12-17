@@ -81,9 +81,20 @@ public class Cum1E2ETests(Cum1WebFactory factory) : IClassFixture<Cum1WebFactory
             unitTypeId = availableUnit.UnitTypeId;
             secondUnitTypeId = unitTypeId;
 
+            var nowUtc = DateTimeOffset.UtcNow;
             var staffRole = await db.Roles.FirstAsync(r => r.Code == RoleConstants.Staff);
-            var staffUr = await db.UserRoles.FirstAsync(ur => ur.RoleId == staffRole.Id);
-            staffUserId = staffUr.UserId;
+            var staffUserIds = await db.UserRoles
+                .Where(ur => ur.RoleId == staffRole.Id)
+                .Select(ur => ur.UserId)
+                .ToListAsync();
+            var assignedStaff = await db.StaffFacilityAssignments
+                .Where(a => a.FacilityId == facilityId
+                         && staffUserIds.Contains(a.EmployeeId)
+                         && a.StartsAt <= nowUtc
+                         && (a.EndsAt == null || a.EndsAt > nowUtc))
+                .Select(a => a.EmployeeId)
+                .FirstOrDefaultAsync();
+            staffUserId = assignedStaff > 0 ? assignedStaff : staffUserIds.First();
         }
 
         // Login as newly registered customer

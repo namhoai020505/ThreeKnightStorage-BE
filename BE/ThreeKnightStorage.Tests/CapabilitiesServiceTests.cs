@@ -52,8 +52,10 @@ public class CapabilitiesServiceTests
         Assert.NotNull(result);
         Assert.Equal(10, result.UserId);
         Assert.Contains(RoleConstants.FacilityManager, result.Roles);
-        Assert.Contains("pricing:rates_manage", result.Permissions);
-        Assert.Contains("pricing:ranges_view", result.Permissions);
+        Assert.Contains("pricing:rates_view", result.Permissions);
+        Assert.Contains("pricing:rate_change_request", result.Permissions);
+        Assert.DoesNotContain("pricing:rates_manage", result.Permissions);
+        Assert.DoesNotContain("pricing:ranges_view", result.Permissions);
         Assert.Contains("pricing:fees_view", result.Permissions);
         Assert.Contains("policies:view", result.Permissions);
         Assert.DoesNotContain("promotions:manage", result.Permissions);
@@ -83,7 +85,9 @@ public class CapabilitiesServiceTests
         var opsCaps = await service.GetUserCapabilitiesAsync(50);
         Assert.Contains("operations:facilities_manage", opsCaps.Permissions);
         Assert.Contains("operations:policies_manage", opsCaps.Permissions);
-        Assert.Contains("pricing:ranges_manage", opsCaps.Permissions);
+        Assert.Contains("pricing:rates_manage", opsCaps.Permissions);
+        Assert.Contains("pricing:rate_change_approve", opsCaps.Permissions);
+        Assert.DoesNotContain("pricing:ranges_manage", opsCaps.Permissions);
         Assert.Contains("pricing:fees_manage", opsCaps.Permissions);
         Assert.Contains("promotions:manage", opsCaps.Permissions);
         Assert.Contains("reports:system_export", opsCaps.Permissions);

@@ -15,7 +15,10 @@ public static class OperationsErrors
     public static readonly Error FeePeriodOverlaps = Error.Conflict("Operations.FeePeriodOverlaps", "A fee rule already exists for this scope, code and overlapping effective period.");
     public static readonly Error RateOverlap = Error.Conflict("Operations.RateOverlap", "A rate already exists for this facility, unit type and overlapping effective period.");
     public static readonly Error FeeOverlap = Error.Conflict("Operations.FeeOverlap", "A fee rule already exists for this scope, code and overlapping effective period.");
-    public static readonly Error RateInUse = Error.Conflict("Operations.RateInUse", "A rate referenced by a reservation cannot be changed; create a new rate period instead.");
+    public static readonly Error RateInUse = Error.Conflict("Operations.RateInUse", "Biểu giá này đã được gắn với đơn đặt chỗ nên không thể sửa trực tiếp; vui lòng tạo phiên bản hiệu lực mới từ ngày sau các đơn hiện có.");
+    public static Error RateInUseUntilDate(DateOnly latestReservationStartDate, DateOnly earliestSafeValidFrom) => Error.Conflict(
+        "Operations.RateInUse",
+        $"Biểu giá hiện hành đang gắn với đơn đặt chỗ có ngày bắt đầu đến {latestReservationStartDate:dd/MM/yyyy}. Vui lòng chọn ngày áp dụng từ {earliestSafeValidFrom:dd/MM/yyyy} trở đi để không ảnh hưởng đơn cũ.");
     public static readonly Error PriceOutsideRange = Error.Validation("Operations.PriceOutsideRange", "The monthly rate must fall within an effective price range for this unit type.");
     public static readonly Error DuplicatePromotionCode = Error.Conflict("Operations.DuplicatePromotionCode", "A promotion with this code already exists.");
     public static readonly Error DuplicateFacilityCode = Error.Conflict("Operations.DuplicateFacilityCode", "A facility with this code already exists.");
@@ -46,4 +49,38 @@ public static class OperationsErrors
     public static Error DateRangeTooLargeFor(int maxDays) => Error.Validation(DateRangeTooLargeCode, $"Date range cannot exceed {maxDays} days.");
     public static readonly Error InvalidTransferLimitValue = Error.Validation("Operations.InvalidTransferLimitValue", "Giá trị giới hạn chuyển kho nằm ngoài phạm vi hợp lệ.");
     public static readonly Error TransferLimitReasonRequired = Error.Validation("Operations.TransferLimitReasonRequired", "Vui lòng nhập lý do điều chỉnh giới hạn chuyển kho.");
+
+    public static readonly Error PriceRangeDecommissioned = Error.Forbidden(
+        "Operations.PriceRangeDecommissioned",
+        "Chức năng khung giá sàn-trần (PriceRange) đã ngừng sử dụng. Vui lòng thiết lập trực tiếp biểu giá thuê cho từng loại ô kho.");
+    public static readonly Error DirectFacilityRateUpdateForbidden = Error.Forbidden(
+        "Operations.DirectFacilityRateUpdateForbidden",
+        "Quản lý cơ sở không được tự ý cập nhật trực tiếp biểu giá. Vui lòng gửi đề xuất đổi giá kèm lý do đầy đủ để Quản lý vận hành duyệt.");
+    public static readonly Error RateChangeRequestNotFound = Error.NotFound(
+        "Operations.RateChangeRequestNotFound",
+        "Không tìm thấy đề xuất thay đổi biểu giá.");
+    public static readonly Error RateChangeRequestNotPending = Error.Conflict(
+        "Operations.RateChangeRequestNotPending",
+        "Đề xuất thay đổi biểu giá không còn ở trạng thái chờ duyệt.");
+    public static readonly Error PendingRateChangeRequestExists = Error.Conflict(
+        "Operations.PendingRateChangeRequestExists",
+        "Đang có một đề xuất đổi giá chờ duyệt cho loại kho này tại cơ sở. Vui lòng chờ duyệt hoặc hủy đề xuất cũ trước khi tạo mới.");
+    public static readonly Error RateChangeNoModification = Error.Validation(
+        "Operations.RateChangeNoModification",
+        "Mức giá và thời gian hiệu lực đề xuất không có sự thay đổi so với biểu giá hiện hành.");
+    public static readonly Error InvalidRateChangeStatusFilter = Error.Validation(
+        "Operations.InvalidRateChangeStatusFilter",
+        "Trạng thái lọc đề xuất đổi giá không hợp lệ (chỉ chấp nhận: pending, approved, rejected, cancelled).");
+    public static Error RateChangeReasonTooShort(int minLength) => Error.Validation(
+        "Operations.RateChangeReasonRequired",
+        $"Vui lòng nhập lý do đề xuất đổi giá đầy đủ (tối thiểu {minLength} ký tự).");
+    public static Error RateChangeReasonTooLong(int maxLength) => Error.Validation(
+        "Operations.RateChangeReasonTooLong",
+        $"Lý do đề xuất đổi giá không được vượt quá {maxLength} ký tự.");
+    public static Error RateChangeReviewNoteRequired(int minLength) => Error.Validation(
+        "Operations.RateChangeReviewNoteRequired",
+        $"Vui lòng nhập lý do từ chối đề xuất đổi giá (tối thiểu {minLength} ký tự).");
+    public static Error RateChangeReviewNoteTooLong(int maxLength) => Error.Validation(
+        "Operations.RateChangeReviewNoteTooLong",
+        $"Ghi chú phê duyệt/từ chối không được vượt quá {maxLength} ký tự.");
 }

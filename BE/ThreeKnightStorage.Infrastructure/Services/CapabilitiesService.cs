@@ -39,7 +39,7 @@ public sealed class CapabilitiesService(ThreeKnightStorageDbContext db) : ICapab
         "ticket:complete"
     };
 
-    // Facility Manager: scoped to assigned facilities (operations + facility rates within PriceRange)
+    // Facility Manager: scoped to assigned facilities (views rates & submits rate change proposals for Operations approval)
     private static readonly IReadOnlyList<string> ManagerPermissions = new[]
     {
         "shift:view",
@@ -54,20 +54,20 @@ public sealed class CapabilitiesService(ThreeKnightStorageDbContext db) : ICapab
         "facility:refund_approvals",
         "facility:charge_proposals",
         "facility:debts",
-        "pricing:rates_manage",
-        "pricing:ranges_view",
+        "pricing:rates_view",
+        "pricing:rate_change_request",
         "pricing:fees_view",
         "policies:view"
     };
 
-    // Business Operations Manager: system-wide facilities, policies, price ranges, fees, promotions & reports
+    // Business Operations Manager: system-wide facilities, policies, direct facility rates, rate-change approvals, fees, promotions & reports
     private static readonly IReadOnlyList<string> OperationsPermissions = new[]
     {
         "operations:dashboard",
         "operations:facilities_manage",
         "operations:policies_manage",
-        "pricing:ranges_manage",
         "pricing:rates_manage",
+        "pricing:rate_change_approve",
         "pricing:fees_manage",
         "pricing:fees_view",
         "promotions:manage",

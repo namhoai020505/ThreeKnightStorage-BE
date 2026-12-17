@@ -226,13 +226,16 @@ public class Phase2DomainAndSchemaTests
         Assert.Equal("core", model.GetDefaultSchema());
 
         var entityTypes = model.GetEntityTypes().ToList();
-        Assert.Equal(64, entityTypes.Count);
+        Assert.Equal(65, entityTypes.Count);
+        Assert.Contains(entityTypes, et => et.ClrType == typeof(FacilityRateChangeRequest));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(PricingConfig));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(StorageCategory));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(ShiftSwapRequest));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaim));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaimItem));
         Assert.Contains(entityTypes, et => et.ClrType == typeof(CompensationClaimEvidence));
+        var facilityRateDesignEntity = designModel.FindEntityType(typeof(FacilityRate))!;
+        Assert.DoesNotContain(facilityRateDesignEntity.GetDeclaredTriggers(), t => t.GetDatabaseName() == "trg_facility_rates_validate_price_range");
         var claimDesignEntity = designModel.FindEntityType(typeof(CompensationClaim))!;
         Assert.Contains(claimDesignEntity.GetCheckConstraints(), cc =>
             cc.Name == "CK_compensation_claims_offset_requires_consent");

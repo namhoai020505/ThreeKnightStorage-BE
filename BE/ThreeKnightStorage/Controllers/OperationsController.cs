@@ -11,8 +11,8 @@ using ThreeKnightStorage.Domain.Constants;
 namespace ThreeKnightStorage.Controllers;
 
 /// <summary>
-/// Dedicated controller for Role 4: Business Operations Manager (+ scoped Facility Manager read/rate actions).
-/// Manages system-wide facilities, general rental policies, price ranges, rates, extra/overdue/transfer/cleaning fees,
+/// Dedicated controller for Role 4: Business Operations Manager (+ scoped Facility Manager rate read & rate-change proposal actions).
+/// Manages system-wide facilities, general rental policies, direct facility rates, rate-change approvals, extra/overdue/transfer/cleaning fees,
 /// discounts/fee-waiver promotions, system KPI monitoring, and system-wide reports + CSV export.
 /// Strictly separated from System Administrator (Role 5) and branch-level Facility Manager operational endpoints.
 /// </summary>
@@ -153,33 +153,9 @@ public sealed class OperationsController(
     }
 
     // ==========================================
-    // 3. Price Ranges & Facility Rates
+    // 3. Facility Rates (Direct CRUD by Business Operations Manager ONLY)
+    //    & Rate Change Approval Workflow (Facility Manager proposes -> Operations approves/rejects)
     // ==========================================
-
-    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
-    [HttpGet("price-ranges")]
-    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsPriceRangeDto>>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetPriceRanges(
-        [FromQuery] OperationsPriceRangeQueryParameters query,
-        CancellationToken cancellationToken)
-    {
-        var result = await operationsService.GetPriceRangesAsync(query, cancellationToken);
-        return Ok(ApiResponse<PagedResult<OperationsPriceRangeDto>>.Ok(result, "Retrieved rental price ranges successfully."));
-    }
-
-    [Authorize(Roles = RoleConstants.OperationsOnly)]
-    [HttpPut("price-ranges")]
-    [ProducesResponseType(typeof(ApiResponse<OperationsPriceRangeDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> UpsertPriceRange(
-        [FromBody] OperationsUpsertPriceRangeRequest request,
-        CancellationToken cancellationToken)
-    {
-        if (!TryGetUserId(out var actorUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
-
-        var result = await operationsService.UpsertPriceRangeAsync(request, actorUserId, cancellationToken);
-        return Ok(ApiResponse<OperationsPriceRangeDto>.Ok(result, "Rental price range saved successfully."));
-    }
 
     [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
     [HttpGet("pricing/rates")]
@@ -205,7 +181,7 @@ public sealed class OperationsController(
         return Ok(ApiResponse<PagedResult<OperationsRateDto>>.Ok(result, "Retrieved facility rates successfully."));
     }
 
-    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPut("pricing/rates")]
     [HttpPut("/api/manager/facilities/{facilityId:long}/pricing/rates")]
     [HttpPut("/api/manager/pricing/rates")]
@@ -216,18 +192,16 @@ public sealed class OperationsController(
         CancellationToken cancellationToken)
     {
         if (!TryGetUserId(out var actorUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
         if (facilityId.HasValue)
             request.FacilityId = facilityId.Value;
-
-        await managerService.ValidateFacilityAccessAsync(request.FacilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
 
         var result = await operationsService.UpsertRateAsync(request, actorUserId, cancellationToken);
         return Ok(ApiResponse<OperationsRateDto>.Ok(result, "Facility rate saved successfully."));
     }
 
-    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
     [HttpPost("pricing/rates/bulk-sync")]
     [HttpPost("/api/manager/facilities/{facilityId:long}/pricing/rates/bulk-sync")]
     [HttpPost("/api/manager/pricing/rates/bulk-sync")]
@@ -238,15 +212,110 @@ public sealed class OperationsController(
         CancellationToken cancellationToken)
     {
         if (!TryGetUserId(out var actorUserId))
-            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
 
         if (facilityId.HasValue && facilityId.Value > 0)
             request.FacilityId = facilityId.Value;
 
-        await managerService.ValidateFacilityAccessAsync(request.FacilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
-
         var result = await operationsService.BulkUpsertRatesAsync(request, actorUserId, cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<OperationsRateDto>>.Ok(result, "Bulk facility rates synchronized successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpGet("pricing/rate-change-requests")]
+    [HttpGet("/api/manager/facilities/{facilityId:long}/pricing/rate-change-requests")]
+    [HttpGet("/api/manager/pricing/rate-change-requests")]
+    [ProducesResponseType(typeof(ApiResponse<PagedResult<OperationsRateChangeRequestDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetRateChangeRequests(
+        [FromRoute] long? facilityId,
+        [FromQuery] OperationsRateChangeRequestQueryParameters query,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var isOps = IsBusinessOperationsManager();
+        var targetFacilityId = facilityId ?? query.FacilityId;
+        if (targetFacilityId.HasValue)
+        {
+            await managerService.ValidateFacilityAccessAsync(targetFacilityId.Value, actorUserId, isOps, cancellationToken);
+            query.FacilityId = targetFacilityId.Value;
+        }
+
+        var result = await operationsService.GetRateChangeRequestsAsync(
+            query,
+            scopedManagerUserId: isOps ? null : actorUserId,
+            cancellationToken);
+        return Ok(ApiResponse<PagedResult<OperationsRateChangeRequestDto>>.Ok(result, "Retrieved rate change requests successfully."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("pricing/rate-change-requests")]
+    [HttpPost("/api/manager/facilities/{facilityId:long}/pricing/rate-change-requests")]
+    [HttpPost("/api/manager/pricing/rate-change-requests")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsRateChangeRequestDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CreateRateChangeRequest(
+        [FromRoute] long? facilityId,
+        [FromBody] CreateRateChangeRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        if (facilityId.HasValue)
+            request.FacilityId = facilityId.Value;
+
+        await managerService.ValidateFacilityAccessAsync(request.FacilityId, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+
+        var result = await operationsService.CreateRateChangeRequestAsync(request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsRateChangeRequestDto>.Ok(result, "Đã gửi đề xuất thay đổi biểu giá chờ Quản lý vận hành phê duyệt."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPost("pricing/rate-change-requests/{id:long}/approve")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsRateChangeRequestDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ApproveRateChangeRequest(
+        [FromRoute] long id,
+        [FromBody] ApproveRateChangeRequestDto? request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.ApproveRateChangeRequestAsync(id, request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsRateChangeRequestDto>.Ok(result, "Đã phê duyệt và áp dụng biểu giá mới thành công."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOnly)]
+    [HttpPost("pricing/rate-change-requests/{id:long}/reject")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsRateChangeRequestDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> RejectRateChangeRequest(
+        [FromRoute] long id,
+        [FromBody] RejectRateChangeRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify operator identity from token."));
+
+        var result = await operationsService.RejectRateChangeRequestAsync(id, request, actorUserId, cancellationToken);
+        return Ok(ApiResponse<OperationsRateChangeRequestDto>.Ok(result, "Đã từ chối đề xuất thay đổi biểu giá."));
+    }
+
+    [Authorize(Roles = RoleConstants.OperationsOrFacilityManager)]
+    [HttpPost("pricing/rate-change-requests/{id:long}/cancel")]
+    [HttpPost("/api/manager/pricing/rate-change-requests/{id:long}/cancel")]
+    [ProducesResponseType(typeof(ApiResponse<OperationsRateChangeRequestDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CancelRateChangeRequest(
+        [FromRoute] long id,
+        [FromBody] CancelRateChangeRequestDto? request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var actorUserId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await operationsService.CancelRateChangeRequestAsync(
+            id, request, actorUserId, IsBusinessOperationsManager(), cancellationToken);
+        return Ok(ApiResponse<OperationsRateChangeRequestDto>.Ok(result, "Đã hủy đề xuất thay đổi biểu giá."));
     }
 
     // ==========================================

@@ -114,6 +114,21 @@ public class NotificationSettings
             SubjectTemplate = "[Nội bộ - Đổi biểu giá] {FacilityName} - {UnitTypeName} hiệu lực {EffectiveFrom}",
             BodyTemplate = "Quản lý vận hành đã cập nhật giá thuê {UnitTypeName} tại {FacilityName} thành {MonthlyRate}/tháng (Cọc: {DepositAmount}, Phí giữ chỗ: {BookingFee}), áp dụng từ ngày {EffectiveFrom}{EffectiveToClause}. Nhân sự lưu ý cập nhật tư vấn khách hàng."
         },
+        [NotificationTemplateCodes.RateChangeRequestSubmitted] = new()
+        {
+            SubjectTemplate = "[Đề xuất đổi giá #{RequestId}] {FacilityName} - {UnitTypeName}",
+            BodyTemplate = "Quản lý cơ sở {RequesterName} ({FacilityName}) đề xuất đổi giá {UnitTypeName} từ {CurrentMonthlyRate} thành {ProposedMonthlyRate}/tháng (hiệu lực từ {EffectiveFrom}{EffectiveToClause}). Lý do: {Reason}"
+        },
+        [NotificationTemplateCodes.RateChangeRequestApproved] = new()
+        {
+            SubjectTemplate = "[Đã duyệt đổi giá #{RequestId}] {FacilityName} - {UnitTypeName}",
+            BodyTemplate = "Quản lý vận hành đã phê duyệt và áp dụng đề xuất đổi giá {UnitTypeName} tại {FacilityName} thành {ProposedMonthlyRate}/tháng (hiệu lực từ {EffectiveFrom}{EffectiveToClause}).{ReviewNoteClause}"
+        },
+        [NotificationTemplateCodes.RateChangeRequestRejected] = new()
+        {
+            SubjectTemplate = "[Từ chối đổi giá #{RequestId}] {FacilityName} - {UnitTypeName}",
+            BodyTemplate = "Đề xuất đổi giá {UnitTypeName} tại {FacilityName} ({ProposedMonthlyRate}/tháng) chưa được chấp thuận. Lý do từ chối: {ReviewNote}"
+        },
         [NotificationTemplateCodes.FeeRuleUpdated] = new()
         {
             SubjectTemplate = "[Cập nhật biểu phí] {FeeLabel} áp dụng từ {EffectiveFrom}",

@@ -355,6 +355,9 @@ if (seedRequested)
     return;
 }
 
+await ThreeKnightStorage.Infrastructure.Persistence.PricingWorkflowSchemaBootstrap
+    .EnsurePricingWorkflowSchemaAsync(app.Services);
+
 try
 {
     Console.WriteLine($"Starting ThreeKnightStorage API on environment: {app.Environment.EnvironmentName} (Root: {app.Environment.ContentRootPath})...");

@@ -75,22 +75,18 @@ public sealed class BusinessOperationsRoleSeparationTests
         var notifSvc = new NotificationService(db, Options.Create(settings), realtimeMock.Object);
         var ops = new BusinessOperationsService(db, notifSvc, Options.Create(settings));
 
-        // 1. PriceRange created -> notifies ALL active Managers & Staff (20, 21, 30, 31), excludes locked staff (32)
+        // 1. PriceRange is decommissioned -> throws Forbidden even for Business Operations Manager
         var effective = today.AddDays(10);
-        await ops.UpsertPriceRangeAsync(new OperationsUpsertPriceRangeRequest
-        {
-            UnitTypeId = 1,
-            MinMonthlyRate = 600_000m,
-            MaxMonthlyRate = 1_800_000m,
-            ValidFrom = effective
-        }, actorUserId: 1);
+        await Assert.ThrowsAsync<ThreeKnightStorage.Domain.Exceptions.AppForbiddenException>(() =>
+            ops.UpsertPriceRangeAsync(new OperationsUpsertPriceRangeRequest
+            {
+                UnitTypeId = 1,
+                MinMonthlyRate = 600_000m,
+                MaxMonthlyRate = 1_800_000m,
+                ValidFrom = effective
+            }, actorUserId: 1));
 
-        var rangeNotifs = await db.Notifications
-            .Where(n => n.TemplateCode == NotificationTemplateCodes.PriceRangeUpdatedInternal)
-            .ToListAsync();
-        Assert.Equal([20L, 21L, 30L, 31L], rangeNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
-
-        // 2. FacilityRate created -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
+        // 2. FacilityRate created directly (with ZERO PriceRange rows!) -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
         await ops.UpsertRateAsync(new OperationsUpsertRateRequest
         {
             FacilityId = 1,
@@ -227,21 +223,25 @@ public sealed class BusinessOperationsRoleSeparationTests
         })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/manager/facilities/1/transfer-requests")).StatusCode);
 
-        // 2. Business Operations Manager: CAN manage price ranges, policies, facilities, system reports & CSV export;
+        // 2. Business Operations Manager: CAN set facility rates directly (no price ranges), approve rate changes,
+        //    manage policies, facilities, system reports & CSV export;
         //    FORBIDDEN on Admin users/audit AND Facility Manager branch transfer approval!
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opsToken);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/admin/users")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/admin/audit-logs")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/manager/facilities/1/transfer-requests")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/operations/price-ranges")).StatusCode);
 
-        var rangeResp = await client.PutAsJsonAsync("/api/operations/price-ranges", new OperationsUpsertPriceRangeRequest
+        var directRateResp = await client.PutAsJsonAsync("/api/operations/pricing/rates", new OperationsUpsertRateRequest
         {
+            FacilityId = 1,
             UnitTypeId = 1,
-            MinMonthlyRate = 500_000m,
-            MaxMonthlyRate = 2_500_000m,
-            ValidFrom = today.AddDays(10)
+            MonthlyRate = 3_000_000m,
+            DepositAmount = 3_000_000m,
+            BookingFee = 50_000m,
+            ValidFrom = today.AddDays(15)
         });
-        rangeResp.EnsureSuccessStatusCode();
+        directRateResp.EnsureSuccessStatusCode();
 
         var policyResp = await client.PostAsJsonAsync("/api/operations/policies", new OperationsCreatePolicyRequest
         {
@@ -263,11 +263,12 @@ public sealed class BusinessOperationsRoleSeparationTests
         var csvText = await csvResp.Content.ReadAsStringAsync();
         Assert.Contains("Section,Code,Name,Status", csvText);
 
-        // 3. Facility Manager: CAN view price-ranges/policies & update own Facility 1 rate within PriceRange;
-        //    FORBIDDEN on creating PolicyVersion, PriceRange, Promotions, Admin users, and unassigned Facility 2 rate!
+        // 3. Facility Manager: CAN view own facility rates/policies & submit rate change proposals for Operations approval;
+        //    FORBIDDEN on direct rate mutation, creating PolicyVersion, approving rate changes, and unassigned Facility 2 proposals!
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/operations/price-ranges")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/operations/price-ranges")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/operations/policies")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/manager/facilities/1/pricing/rates")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/operations/policies", new OperationsCreatePolicyRequest
         {
             PolicyType = OperationsConstants.PolicyTypeRenewal,
@@ -276,39 +277,59 @@ public sealed class BusinessOperationsRoleSeparationTests
             ValidFrom = today.AddDays(10)
         })).StatusCode);
 
-        // Facility Manager setting own Facility 1 rate OUTSIDE PriceRange (500k - 2.5M) -> 422 Validation
-        var mgrRateOutOfRange = await client.PutAsJsonAsync("/api/manager/facilities/1/pricing/rates", new OperationsUpsertRateRequest
-        {
-            FacilityId = 1,
-            UnitTypeId = 1,
-            MonthlyRate = 3_000_000m,
-            DepositAmount = 3_000_000m,
-            BookingFee = 50_000m,
-            ValidFrom = today.AddDays(15)
-        });
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, mgrRateOutOfRange.StatusCode);
-
-        var mgrRateOwnFacility = await client.PutAsJsonAsync("/api/manager/facilities/1/pricing/rates", new OperationsUpsertRateRequest
+        // Facility Manager attempting direct rate mutation on own Facility 1 -> 403 Forbidden
+        var mgrDirectRate = await client.PutAsJsonAsync("/api/manager/facilities/1/pricing/rates", new OperationsUpsertRateRequest
         {
             FacilityId = 1,
             UnitTypeId = 1,
             MonthlyRate = 1_200_000m,
             DepositAmount = 1_200_000m,
             BookingFee = 50_000m,
-            ValidFrom = today.AddDays(15)
+            ValidFrom = today.AddDays(20)
         });
-        mgrRateOwnFacility.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, mgrDirectRate.StatusCode);
 
-        // Facility Manager updating unassigned Facility 2 rate -> 403 Forbidden
-        var mgrRateOtherFacility = await client.PutAsJsonAsync("/api/manager/facilities/2/pricing/rates", new OperationsUpsertRateRequest
+        // Facility Manager submits a rate change proposal with full reason for Facility 1 -> 200 OK (pending)
+        var mgrProposal = await client.PostAsJsonAsync("/api/manager/facilities/1/pricing/rate-change-requests", new CreateRateChangeRequestDto
+        {
+            FacilityId = 1,
+            UnitTypeId = 1,
+            ProposedMonthlyRate = 1_250_000m,
+            ProposedDepositAmount = 1_250_000m,
+            ProposedBookingFee = 60_000m,
+            ValidFrom = today.AddDays(20),
+            Reason = "Chi phí vận hành điều hòa và giá thuê khu vực tăng 15% trong quý tới."
+        });
+        mgrProposal.EnsureSuccessStatusCode();
+        var createdProposal = (await mgrProposal.Content.ReadFromJsonAsync<ApiResponse<OperationsRateChangeRequestDto>>(JsonOpts))!.Data!;
+        Assert.Equal(RateChangeRequestConstants.Pending, createdProposal.Status);
+
+        // Facility Manager cannot self-approve -> 403 Forbidden
+        var mgrSelfApprove = await client.PostAsJsonAsync($"/api/operations/pricing/rate-change-requests/{createdProposal.Id}/approve", new ApproveRateChangeRequestDto());
+        Assert.Equal(HttpStatusCode.Forbidden, mgrSelfApprove.StatusCode);
+
+        // Facility Manager proposing rate change on unassigned Facility 2 -> 403 Forbidden
+        var mgrProposalOtherFacility = await client.PostAsJsonAsync("/api/manager/facilities/2/pricing/rate-change-requests", new CreateRateChangeRequestDto
         {
             FacilityId = 2,
             UnitTypeId = 1,
-            MonthlyRate = 1_200_000m,
-            DepositAmount = 1_200_000m,
-            BookingFee = 50_000m,
-            ValidFrom = today.AddDays(15)
+            ProposedMonthlyRate = 1_200_000m,
+            ProposedDepositAmount = 1_200_000m,
+            ProposedBookingFee = 50_000m,
+            ValidFrom = today.AddDays(20),
+            Reason = "Đề xuất thử truy cập trái phép sang cơ sở chưa được phân công."
         });
-        Assert.Equal(HttpStatusCode.Forbidden, mgrRateOtherFacility.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, mgrProposalOtherFacility.StatusCode);
+
+        // Business Operations Manager approves the proposal -> rate applied atomically
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opsToken);
+        var opsApprove = await client.PostAsJsonAsync($"/api/operations/pricing/rate-change-requests/{createdProposal.Id}/approve", new ApproveRateChangeRequestDto
+        {
+            ReviewNote = "Đã kiểm tra mặt bằng chi phí, đồng ý áp dụng."
+        });
+        opsApprove.EnsureSuccessStatusCode();
+        var approvedDto = (await opsApprove.Content.ReadFromJsonAsync<ApiResponse<OperationsRateChangeRequestDto>>(JsonOpts))!.Data!;
+        Assert.Equal(RateChangeRequestConstants.Approved, approvedDto.Status);
+        Assert.NotNull(approvedDto.AppliedRateId);
     }
 }

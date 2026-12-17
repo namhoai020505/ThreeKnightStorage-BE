@@ -83,16 +83,20 @@ public class BusinessOperationsServiceTests
     }
 
     [Fact]
-    public async Task UpsertRate_OutsideApprovedPriceRange_Rejects()
+    public async Task UpsertRate_WithoutPriceRangeConstraint_SucceedsForAnyValidNonNegativeRate()
     {
         await using var db = CreateDbContext();
         await SeedRateScopeAsync(db);
+        db.PriceRanges.RemoveRange(db.PriceRanges);
+        await db.SaveChangesAsync();
+
         var request = NewRate();
         request.MonthlyRate = 2_000_001m;
 
-        await Assert.ThrowsAsync<AppValidationException>(() => new BusinessOperationsService(db).UpsertRateAsync(request, ActorId));
+        var created = await new BusinessOperationsService(db).UpsertRateAsync(request, ActorId);
 
-        Assert.Empty(await db.FacilityRates.ToListAsync());
+        Assert.Equal(2_000_001m, created.MonthlyRate);
+        Assert.Single(await db.FacilityRates.ToListAsync());
     }
 
     [Theory]

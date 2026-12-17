@@ -12,7 +12,6 @@ public sealed class FacilityRateConfiguration : IEntityTypeConfiguration<Facilit
         entity.ToTable("facility_rates", "core", tb =>
         {
             tb.HasTrigger("trg_facility_rate_no_overlap");
-            tb.HasTrigger("trg_facility_rates_validate_price_range");
             tb.HasCheckConstraint("CK_facility_rates_amounts", "[monthly_rate] >= 0 AND [deposit_amount] >= 0 AND [booking_fee] >= 0");
             tb.HasCheckConstraint("CK_facility_rates_dates", "[valid_to] IS NULL OR [valid_to] > [valid_from]");
         });

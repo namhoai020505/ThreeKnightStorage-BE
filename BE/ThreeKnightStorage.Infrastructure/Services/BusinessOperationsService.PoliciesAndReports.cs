@@ -358,98 +358,16 @@ public sealed partial class BusinessOperationsService
         return candidate;
     }
 
-    public async Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(
+    public Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(
         OperationsPriceRangeQueryParameters query,
-        CancellationToken ct = default)
-    {
-        var rows = db.PriceRanges.AsNoTracking().Include(r => r.UnitType).AsQueryable();
+        CancellationToken ct = default) =>
+        throw AppException.FromError(OperationsErrors.PriceRangeDecommissioned);
 
-        if (query.UnitTypeId.HasValue)
-            rows = rows.Where(r => r.UnitTypeId == query.UnitTypeId.Value);
-
-        if (query.EffectiveOn.HasValue)
-        {
-            var eff = query.EffectiveOn.Value;
-            rows = rows.Where(r => r.ValidFrom <= eff && (r.ValidTo == null || r.ValidTo > eff));
-        }
-
-        return await PageAsync(
-            rows.OrderBy(r => r.UnitTypeId).ThenByDescending(r => r.ValidFrom).ThenByDescending(r => r.Id),
-            query.PageNumber,
-            query.PageSize,
-            MapPriceRange,
-            ct);
-    }
-
-    public async Task<OperationsPriceRangeDto> UpsertPriceRangeAsync(
+    public Task<OperationsPriceRangeDto> UpsertPriceRangeAsync(
         OperationsUpsertPriceRangeRequest request,
         long actorUserId,
-        CancellationToken ct = default)
-    {
-        Validate(request);
-        await EnsureActorAsync(actorUserId, ct);
-
-        if (request.MaxMonthlyRate < request.MinMonthlyRate)
-            throw AppException.FromError(OperationsErrors.InvalidPriceRange);
-
-        if (request.ValidTo.HasValue && request.ValidTo.Value <= request.ValidFrom)
-            throw AppException.FromError(OperationsErrors.InvalidDates);
-
-        var unitType = await db.UnitTypes.FirstOrDefaultAsync(t => t.Id == request.UnitTypeId && t.IsActive, ct)
-            ?? throw AppException.FromError(OperationsErrors.UnitTypeNotFound);
-
-        var existing = request.Id.HasValue
-            ? await db.PriceRanges.FirstOrDefaultAsync(r => r.Id == request.Id.Value, ct)
-            : await db.PriceRanges.FirstOrDefaultAsync(r => r.UnitTypeId == request.UnitTypeId && r.ValidFrom == request.ValidFrom, ct);
-
-        if (request.Id.HasValue && existing is null)
-            throw AppException.FromError(OperationsErrors.PriceRangeNotFound);
-
-        var unchanged = existing is not null
-            && existing.UnitTypeId == request.UnitTypeId
-            && existing.MinMonthlyRate == request.MinMonthlyRate
-            && existing.MaxMonthlyRate == request.MaxMonthlyRate
-            && existing.ValidFrom == request.ValidFrom
-            && existing.ValidTo == request.ValidTo;
-        if (unchanged)
-        {
-            existing!.UnitType = unitType;
-            return MapPriceRange(existing);
-        }
-
-        var currentId = existing?.Id ?? 0;
-        var overlaps = await db.PriceRanges.AnyAsync(
-            p => p.Id != currentId
-              && p.UnitTypeId == request.UnitTypeId
-              && (p.ValidTo == null || request.ValidFrom < p.ValidTo)
-              && (request.ValidTo == null || p.ValidFrom < request.ValidTo), ct);
-        if (overlaps)
-            throw AppException.FromError(OperationsErrors.PriceRangeOverlap);
-
-        var isPricingChanged = existing is null
-            || existing.MinMonthlyRate != request.MinMonthlyRate
-            || existing.MaxMonthlyRate != request.MaxMonthlyRate
-            || existing.ValidFrom != request.ValidFrom;
-
-        var old = existing is null ? null : JsonSerializer.Serialize(MapPriceRange(existing));
-        var range = existing ?? new PriceRange { CreatedAt = DateTimeOffset.UtcNow, CreatedBy = actorUserId };
-        range.UnitTypeId = unitType.Id;
-        range.UnitType = unitType;
-        range.MinMonthlyRate = request.MinMonthlyRate;
-        range.MaxMonthlyRate = request.MaxMonthlyRate;
-        range.ValidFrom = request.ValidFrom;
-        range.ValidTo = request.ValidTo;
-
-        if (existing is null)
-            db.PriceRanges.Add(range);
-
-        await SaveWithAuditAsync(actorUserId, nameof(PriceRange), existing?.Id.ToString() ?? $"{range.UnitTypeId}:{range.ValidFrom:yyyy-MM-dd}", old, MapPriceRange(range), ct);
-
-        if (isPricingChanged)
-            await NotifyPriceRangeChangedAsync(range, ct);
-
-        return MapPriceRange(range);
-    }
+        CancellationToken ct = default) =>
+        throw AppException.FromError(OperationsErrors.PriceRangeDecommissioned);
 
     public async Task<OperationsSystemReportDto> GetSystemReportAsync(
         OperationsSystemReportQueryParameters query,
@@ -693,44 +611,6 @@ public sealed partial class BusinessOperationsService
         return new OperationsReportExportResult(fileName, OperationsConstants.ReportCsvContentType, bytes);
     }
 
-    private async Task NotifyPriceRangeChangedAsync(PriceRange range, CancellationToken ct)
-    {
-        if (notificationService is null || !_notificationSettings.NotifyInternalStaffOnPricingChange)
-            return;
-
-        var culture = ResolveNotificationCulture();
-        var effectiveFrom = range.ValidFrom.ToString(_notificationSettings.DateFormat, culture);
-        var effectiveToClause = range.ValidTo.HasValue
-            ? $" đến {range.ValidTo.Value.ToString(_notificationSettings.DateFormat, culture)}"
-            : string.Empty;
-
-        await notificationService.DispatchToRolesAsync(
-            new NotificationDispatchRequest(
-                TemplateCode: NotificationTemplateCodes.PriceRangeUpdatedInternal,
-                Tokens: new Dictionary<string, string?>
-                {
-                    ["UnitTypeName"] = range.UnitType?.Name ?? range.UnitTypeId.ToString(CultureInfo.InvariantCulture),
-                    ["MinMonthlyRate"] = FormatMoney(range.MinMonthlyRate, culture),
-                    ["MaxMonthlyRate"] = FormatMoney(range.MaxMonthlyRate, culture),
-                    ["EffectiveFrom"] = effectiveFrom,
-                    ["EffectiveToClause"] = effectiveToClause
-                },
-                Data: new
-                {
-                    priceRangeId = range.Id,
-                    unitTypeId = range.UnitTypeId,
-                    unitTypeName = range.UnitType?.Name,
-                    minMonthlyRate = range.MinMonthlyRate,
-                    maxMonthlyRate = range.MaxMonthlyRate,
-                    validFrom = range.ValidFrom,
-                    validTo = range.ValidTo
-                },
-                DeduplicationKeyPrefix: $"pricerange-upd-{range.Id}-{range.ValidFrom:yyyyMMdd}-{range.MinMonthlyRate:0}-{range.MaxMonthlyRate:0}"),
-            _notificationSettings.InternalPricingNotificationRoles,
-            scopeFacilityId: null,
-            ct);
-    }
-
     private async Task NotifyPolicyPublishedAsync(PolicyVersion policy, bool notifyCustomers, CancellationToken ct)
     {
         if (notificationService is null)
@@ -825,19 +705,5 @@ public sealed partial class BusinessOperationsService
         ValidTo = p.ValidTo,
         CreatedBy = p.CreatedBy,
         CreatedAt = p.CreatedAt
-    };
-
-    private static OperationsPriceRangeDto MapPriceRange(PriceRange r) => new()
-    {
-        Id = r.Id,
-        UnitTypeId = r.UnitTypeId,
-        UnitTypeCode = r.UnitType?.Code ?? string.Empty,
-        UnitTypeName = r.UnitType?.Name ?? string.Empty,
-        MinMonthlyRate = r.MinMonthlyRate,
-        MaxMonthlyRate = r.MaxMonthlyRate,
-        ValidFrom = r.ValidFrom,
-        ValidTo = r.ValidTo,
-        CreatedBy = r.CreatedBy,
-        CreatedAt = r.CreatedAt
     };
 }

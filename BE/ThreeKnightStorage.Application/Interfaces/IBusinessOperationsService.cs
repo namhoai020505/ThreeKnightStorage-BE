@@ -26,7 +26,33 @@ public interface IBusinessOperationsService
     Task<OperationsTransferLimitsOverviewDto> GetTransferLimitsAsync(DateOnly? effectiveOn = null, CancellationToken cancellationToken = default);
     Task<OperationsTransferLimitsOverviewDto> UpsertTransferLimitsAsync(OperationsUpsertTransferLimitsRequest request, long actorUserId, CancellationToken cancellationToken = default);
 
-    // Rental Price Ranges (PriceRange)
+    // Facility Rate Change Approval Workflow (Facility Manager -> Business Operations Manager)
+    Task<PagedResult<OperationsRateChangeRequestDto>> GetRateChangeRequestsAsync(
+        OperationsRateChangeRequestQueryParameters query,
+        long? scopedManagerUserId = null,
+        CancellationToken cancellationToken = default);
+    Task<OperationsRateChangeRequestDto> CreateRateChangeRequestAsync(
+        CreateRateChangeRequestDto request,
+        long actorUserId,
+        CancellationToken cancellationToken = default);
+    Task<OperationsRateChangeRequestDto> ApproveRateChangeRequestAsync(
+        long requestId,
+        ApproveRateChangeRequestDto? request,
+        long actorUserId,
+        CancellationToken cancellationToken = default);
+    Task<OperationsRateChangeRequestDto> RejectRateChangeRequestAsync(
+        long requestId,
+        RejectRateChangeRequestDto request,
+        long actorUserId,
+        CancellationToken cancellationToken = default);
+    Task<OperationsRateChangeRequestDto> CancelRateChangeRequestAsync(
+        long requestId,
+        CancelRateChangeRequestDto? request,
+        long actorUserId,
+        bool isBusinessOperationsManager,
+        CancellationToken cancellationToken = default);
+
+    // Legacy Price Ranges (decommissioned)
     Task<PagedResult<OperationsPriceRangeDto>> GetPriceRangesAsync(OperationsPriceRangeQueryParameters query, CancellationToken cancellationToken = default);
     Task<OperationsPriceRangeDto> UpsertPriceRangeAsync(OperationsUpsertPriceRangeRequest request, long actorUserId, CancellationToken cancellationToken = default);
 

@@ -23,10 +23,12 @@ public sealed partial class BusinessOperationsService(
     ThreeKnightStorageDbContext db,
     INotificationService? notificationService = null,
     IOptions<NotificationSettings>? notificationOptions = null,
-    IOptions<RentalSettings>? rentalOptions = null) : IBusinessOperationsService
+    IOptions<RentalSettings>? rentalOptions = null,
+    IOptions<RateChangePolicySettings>? rateChangePolicyOptions = null) : IBusinessOperationsService
 {
     private readonly NotificationSettings _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
     private readonly RentalSettings _rentalSettings = rentalOptions?.Value ?? new RentalSettings();
+    private readonly RateChangePolicySettings _rateChangePolicySettings = rateChangePolicyOptions?.Value ?? new RateChangePolicySettings();
     public async Task<PagedResult<OperationsRateDto>> GetRatesAsync(
         OperationsRateQueryParameters query, CancellationToken ct = default)
     {
@@ -72,21 +74,61 @@ public sealed partial class BusinessOperationsService(
             // and introduce a new one without invalidating any reservation's start date.
             if (existing.FacilityId != request.FacilityId || existing.UnitTypeId != request.UnitTypeId ||
                 existing.MonthlyRate != request.MonthlyRate || existing.DepositAmount != deposit ||
-                existing.BookingFee != request.BookingFee || existing.ValidFrom != request.ValidFrom ||
-                (request.ValidTo.HasValue && await db.Reservations.AnyAsync(r =>
-                    r.FacilityRateId == existing.Id && r.StartDate >= request.ValidTo.Value, ct)))
-                throw AppException.FromError(OperationsErrors.RateInUse);
+                existing.BookingFee != request.BookingFee || existing.ValidFrom != request.ValidFrom)
+            {
+                var latestResStart = await db.Reservations
+                    .Where(r => r.FacilityRateId == existing.Id)
+                    .MaxAsync(r => r.StartDate, ct);
+                throw AppException.FromError(OperationsErrors.RateInUseUntilDate(latestResStart, latestResStart.AddDays(1)));
+            }
+
+            if (request.ValidTo.HasValue)
+            {
+                var conflictingDates = await db.Reservations
+                    .Where(r => r.FacilityRateId == existing.Id && r.StartDate >= request.ValidTo.Value)
+                    .Select(r => r.StartDate)
+                    .ToListAsync(ct);
+                if (conflictingDates.Count > 0)
+                {
+                    var latestResStart = conflictingDates.Max();
+                    throw AppException.FromError(OperationsErrors.RateInUseUntilDate(latestResStart, latestResStart.AddDays(1)));
+                }
+            }
         }
-        if (!await db.PriceRanges.AnyAsync(p => p.UnitTypeId == request.UnitTypeId &&
-            p.ValidFrom <= request.ValidFrom && (p.ValidTo == null || p.ValidTo > request.ValidFrom) &&
-            p.MinMonthlyRate <= request.MonthlyRate && p.MaxMonthlyRate >= request.MonthlyRate, ct))
-            throw AppException.FromError(OperationsErrors.PriceOutsideRange);
+
+        // If inserting a newer effective version while an earlier open-ended rate exists,
+        // automatically close that open-ended rate at request.ValidFrom (preserving historical reservations).
+        FacilityRate? priorOpenRate = null;
+        if (existing is null && _rateChangePolicySettings.AutoCloseOpenEndedRateOnApproval)
+        {
+            priorOpenRate = await db.FacilityRates.FirstOrDefaultAsync(
+                r => r.FacilityId == request.FacilityId
+                  && r.UnitTypeId == request.UnitTypeId
+                  && r.ValidFrom < request.ValidFrom
+                  && r.ValidTo == null,
+                ct);
+
+            if (priorOpenRate is not null)
+            {
+                var conflictingDates = await db.Reservations
+                    .Where(r => r.FacilityRateId == priorOpenRate.Id && r.StartDate >= request.ValidFrom)
+                    .Select(r => r.StartDate)
+                    .ToListAsync(ct);
+                if (conflictingDates.Count > 0)
+                {
+                    var latestResStart = conflictingDates.Max();
+                    throw AppException.FromError(OperationsErrors.RateInUseUntilDate(latestResStart, latestResStart.AddDays(1)));
+                }
+            }
+        }
 
         var id = existing?.Id ?? 0;
+        var closedPriorId = priorOpenRate?.Id ?? 0;
         // Effective periods use [ValidFrom, ValidTo), matching the SQL triggers.
-        if (await db.FacilityRates.AnyAsync(r => r.Id != id && r.FacilityId == request.FacilityId &&
-            r.UnitTypeId == request.UnitTypeId && (r.ValidTo == null || request.ValidFrom < r.ValidTo) &&
-            (request.ValidTo == null || r.ValidFrom < request.ValidTo), ct))
+        if (await db.FacilityRates.AnyAsync(r => r.Id != id && r.Id != closedPriorId
+            && r.FacilityId == request.FacilityId && r.UnitTypeId == request.UnitTypeId
+            && (r.ValidTo == null || request.ValidFrom < r.ValidTo)
+            && (request.ValidTo == null || r.ValidFrom < request.ValidTo), ct))
             throw AppException.FromError(OperationsErrors.RateOverlap);
 
         var isNewOrPricingChanged = existing is null
@@ -106,9 +148,40 @@ public sealed partial class BusinessOperationsService(
         rate.BookingFee = request.BookingFee;
         rate.ValidFrom = request.ValidFrom;
         rate.ValidTo = request.ValidTo;
-        if (existing is null) db.FacilityRates.Add(rate);
-        await SaveWithAuditAsync(actorUserId, nameof(FacilityRate), existing?.Id.ToString() ??
-            $"{rate.FacilityId}:{rate.UnitTypeId}:{rate.ValidFrom:yyyy-MM-dd}", old, MapRate(rate), ct);
+
+        IDbContextTransaction? autoCloseTx = null;
+        if (priorOpenRate is not null && db.Database.IsSqlServer() && db.Database.CurrentTransaction is null)
+        {
+            autoCloseTx = await db.Database.BeginTransactionAsync(ct);
+        }
+
+        try
+        {
+            if (priorOpenRate is not null)
+            {
+                // Persist closed ValidTo first so SQL Server trg_facility_rate_no_overlap sees non-overlapping ranges.
+                priorOpenRate.ValidTo = request.ValidFrom;
+                await db.SaveChangesAsync(ct);
+            }
+
+            if (existing is null) db.FacilityRates.Add(rate);
+            await SaveWithAuditAsync(actorUserId, nameof(FacilityRate), existing?.Id.ToString() ??
+                $"{rate.FacilityId}:{rate.UnitTypeId}:{rate.ValidFrom:yyyy-MM-dd}", old, MapRate(rate), ct);
+
+            if (autoCloseTx is not null)
+                await autoCloseTx.CommitAsync(ct);
+        }
+        catch
+        {
+            if (autoCloseTx is not null)
+                await autoCloseTx.RollbackAsync(ct);
+            throw;
+        }
+        finally
+        {
+            if (autoCloseTx is not null)
+                await autoCloseTx.DisposeAsync();
+        }
 
         if (isNewOrPricingChanged)
             await NotifyRateChangedAsync(rate, ct);

@@ -27,6 +27,7 @@ public partial class ThreeKnightStorageDbContext : DbContext
     public virtual DbSet<Facility> Facilities { get; set; }
     public virtual DbSet<FacilityArea> FacilityAreas { get; set; }
     public virtual DbSet<FacilityRate> FacilityRates { get; set; }
+    public virtual DbSet<FacilityRateChangeRequest> FacilityRateChangeRequests { get; set; }
     public virtual DbSet<FeeRule> FeeRules { get; set; }
     public virtual DbSet<HandoverRecord> HandoverRecords { get; set; }
     public virtual DbSet<IdentityVerification> IdentityVerifications { get; set; }

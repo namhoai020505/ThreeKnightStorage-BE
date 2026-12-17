@@ -44,6 +44,9 @@ public static class NotificationTemplateCodes
     // Flow 4: Pricing, Fees, Policies & Promotions
     public const string PriceRateUpdated = "price_rate_updated";
     public const string PriceRateUpdatedInternal = "price_rate_updated_internal";
+    public const string RateChangeRequestSubmitted = "rate_change_request_submitted";
+    public const string RateChangeRequestApproved = "rate_change_request_approved";
+    public const string RateChangeRequestRejected = "rate_change_request_rejected";
     public const string FeeRuleUpdated = "fee_rule_updated";
     public const string FeeRuleUpdatedInternal = "fee_rule_updated_internal";
     public const string PriceRangeUpdatedInternal = "price_range_updated_internal";

@@ -334,6 +334,40 @@ CREATE INDEX facility_rates_unit_type_id_idx ON [core].facility_rates (unit_type
 CREATE INDEX facility_rates_created_by_idx ON [core].facility_rates (created_by)
     WHERE created_by IS NOT NULL;
 
+CREATE TABLE [core].facility_rate_change_requests (
+    id bigint IDENTITY(1,1) PRIMARY KEY,
+    facility_id bigint NOT NULL REFERENCES [core].facilities(id) ON DELETE NO ACTION,
+    unit_type_id bigint NOT NULL REFERENCES [core].unit_types(id) ON DELETE NO ACTION,
+    target_rate_id bigint REFERENCES [core].facility_rates(id) ON DELETE NO ACTION,
+    current_monthly_rate numeric(14, 2),
+    current_deposit_amount numeric(14, 2),
+    current_booking_fee numeric(14, 2),
+    proposed_monthly_rate numeric(14, 2) NOT NULL CHECK (proposed_monthly_rate >= 0),
+    proposed_deposit_amount numeric(14, 2) NOT NULL CHECK (proposed_deposit_amount >= 0),
+    proposed_booking_fee numeric(14, 2) NOT NULL DEFAULT 0 CHECK (proposed_booking_fee >= 0),
+    valid_from date NOT NULL,
+    valid_to date,
+    reason nvarchar(1000) NOT NULL,
+    status nvarchar(32) NOT NULL DEFAULT N'pending',
+    requested_by bigint NOT NULL REFERENCES [core].users(id) ON DELETE NO ACTION,
+    reviewed_by bigint REFERENCES [core].users(id) ON DELETE NO ACTION,
+    reviewed_at datetimeoffset(7),
+    review_note nvarchar(1000),
+    applied_rate_id bigint REFERENCES [core].facility_rates(id) ON DELETE NO ACTION,
+    created_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at datetimeoffset(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_facility_rate_change_requests_status CHECK (status IN (N'pending', N'approved', N'rejected', N'cancelled')),
+    CONSTRAINT CK_facility_rate_change_requests_dates CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+
+CREATE INDEX facility_rate_change_requests_facility_status_idx
+    ON [core].facility_rate_change_requests (facility_id, status, created_at DESC);
+CREATE INDEX facility_rate_change_requests_status_created_idx
+    ON [core].facility_rate_change_requests (status, created_at DESC);
+CREATE UNIQUE INDEX UX_facility_rate_change_requests_pending_unit_type
+    ON [core].facility_rate_change_requests (facility_id, unit_type_id)
+    WHERE status = N'pending';
+
 CREATE TABLE [core].policy_versions (
     id bigint IDENTITY(1,1) PRIMARY KEY,
     policy_type nvarchar(255) NOT NULL CHECK (policy_type IN (
@@ -1791,29 +1825,6 @@ BEGIN
 END;
 GO
 
-CREATE OR ALTER TRIGGER [core].[trg_facility_rates_validate_price_range]
-ON [core].[facility_rates]
-AFTER INSERT, UPDATE
-AS
-BEGIN
-    SET NOCOUNT ON;
-    IF EXISTS (
-        SELECT 1
-        FROM inserted i
-        WHERE NOT EXISTS (
-            SELECT 1 FROM [core].[price_ranges] pr
-            WHERE pr.unit_type_id = i.unit_type_id
-              AND pr.valid_from <= i.valid_from
-              AND (pr.valid_to IS NULL OR i.valid_from < pr.valid_to)
-              AND i.monthly_rate BETWEEN pr.min_monthly_rate AND pr.max_monthly_rate
-        )
-    )
-    BEGIN
-        THROW 51022, 'Facility monthly rate is outside the active corporate price range.', 1;
-    END
-END;
-GO
-
 CREATE OR ALTER TRIGGER [core].[trg_reservations_validate_rate]
 ON [core].[reservations]
 AFTER INSERT, UPDATE
@@ -3100,8 +3111,8 @@ IF DB_NAME() <> N'ThreeKnightStorage'
 IF SCHEMA_ID(N'core') IS NULL OR SCHEMA_ID(N'api') IS NULL OR SCHEMA_ID(N'auth_private') IS NULL
     THROW 51002, 'Validation failed: one or more required schemas are missing.', 1;
 
-IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 64
-    THROW 51003, 'Validation failed: expected 64 core tables.', 1;
+IF (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'core')) <> 65
+    THROW 51003, 'Validation failed: expected 65 core tables.', 1;
 
 IF (SELECT COUNT(*) FROM [core].[roles]) <> 5
     THROW 51008, 'Validation failed: expected 5 canonical roles.', 1;
@@ -3121,11 +3132,11 @@ IF (
 IF (SELECT COUNT(*) FROM sys.sequences WHERE schema_id = SCHEMA_ID(N'core')) <> 5
     THROW 51004, 'Validation failed: expected 5 core sequences.', 1;
 
-IF (SELECT COUNT(*) FROM sys.triggers WHERE parent_class_desc = N'OBJECT_OR_COLUMN' AND OBJECT_SCHEMA_NAME(parent_id) = N'core') <> 35
-    THROW 51005, 'Validation failed: expected 35 core DML triggers.', 1;
+IF (SELECT COUNT(*) FROM sys.triggers WHERE parent_class_desc = N'OBJECT_OR_COLUMN' AND OBJECT_SCHEMA_NAME(parent_id) = N'core') <> 34
+    THROW 51005, 'Validation failed: expected 34 core DML triggers.', 1;
 
 IF (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'core')) <> 3
     THROW 51006, 'Validation failed: expected 3 core stored procedures.', 1;
 
-PRINT N'ThreeKnightStorage FULL installation completed successfully (64 tables, 5 roles, 7 test accounts).';
+PRINT N'ThreeKnightStorage FULL installation completed successfully (65 tables, 5 roles, 7 test accounts).';
 GO

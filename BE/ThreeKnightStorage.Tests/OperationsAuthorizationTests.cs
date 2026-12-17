@@ -33,6 +33,20 @@ public class OperationsAuthorizationTests : IClassFixture<OperationsAuthorizatio
         yield return new object[] { "PUT", "/api/manager/facilities/1/pricing/rates",
             """{"facilityId":1,"unitTypeId":1,"monthlyRate":1000000,"validFrom":"2026-01-01"}""",
             nameof(IBusinessOperationsService.UpsertRateAsync) };
+        yield return new object[] { "GET", "/api/manager/facilities/1/pricing/rate-change-requests", "",
+            nameof(IBusinessOperationsService.GetRateChangeRequestsAsync) };
+        yield return new object[] { "POST", "/api/manager/facilities/1/pricing/rate-change-requests",
+            """{"facilityId":1,"unitTypeId":1,"proposedMonthlyRate":1100000,"validFrom":"2026-06-01","reason":"Điều chỉnh theo chi phí vận hành thực tế cơ sở."}""",
+            nameof(IBusinessOperationsService.CreateRateChangeRequestAsync) };
+        yield return new object[] { "POST", "/api/operations/pricing/rate-change-requests/7/approve",
+            """{"reviewNote":"Đồng ý áp dụng"}""",
+            nameof(IBusinessOperationsService.ApproveRateChangeRequestAsync) };
+        yield return new object[] { "POST", "/api/operations/pricing/rate-change-requests/7/reject",
+            """{"reviewNote":"Chưa đủ căn cứ chi phí"}""",
+            nameof(IBusinessOperationsService.RejectRateChangeRequestAsync) };
+        yield return new object[] { "POST", "/api/manager/pricing/rate-change-requests/7/cancel",
+            """{}""",
+            nameof(IBusinessOperationsService.CancelRateChangeRequestAsync) };
         yield return new object[] { "GET", "/api/manager/pricing/fees", "", nameof(IBusinessOperationsService.GetFeesAsync) };
         yield return new object[] { "GET", "/api/manager/promotions", "", nameof(IBusinessOperationsService.GetPromotionsAsync) };
         yield return new object[] { "POST", "/api/manager/promotions",
@@ -44,13 +58,19 @@ public class OperationsAuthorizationTests : IClassFixture<OperationsAuthorizatio
 
     public static IEnumerable<object[]> AnonymousRoutes() => Routes().Select(route => route.Take(3).ToArray());
 
+    private static bool IsOperationsOnlyRoute(string method, string path) =>
+        (method != "GET" && path.Contains("/promotions"))
+        || (method == "PUT" && path.Contains("/pricing/rates"))
+        || path.EndsWith("/approve", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith("/reject", StringComparison.OrdinalIgnoreCase);
+
     public static IEnumerable<object[]> ForbiddenRoutes() => Routes().SelectMany(route =>
     {
         var method = (string)route[0];
         var path = (string)route[1];
         // System Administrator is strictly separated from Business Operations pricing/promotions endpoints
         var roles = new List<string> { RoleConstants.Customer, RoleConstants.FacilityStaff, RoleConstants.SystemAdministrator };
-        if (method != "GET" && path.Contains("/promotions"))
+        if (IsOperationsOnlyRoute(method, path))
         {
             roles.Add(RoleConstants.FacilityManager);
         }
@@ -61,8 +81,8 @@ public class OperationsAuthorizationTests : IClassFixture<OperationsAuthorizatio
     {
         var method = (string)route[0];
         var path = (string)route[1];
-        // Business Operations Manager owns promotions & global pricing; Facility Manager can read & update own facility rates (within PriceRange)
-        var roles = (method != "GET" && path.Contains("/promotions"))
+        // Business Operations Manager owns direct rates, approvals & promotions; Facility Manager views rates & submits/cancels proposals
+        var roles = IsOperationsOnlyRoute(method, path)
             ? new[] { RoleConstants.BusinessOperationsManager }
             : new[] { RoleConstants.BusinessOperationsManager, RoleConstants.FacilityManager };
         return roles.Select(role => route.Concat(new object[] { role }).ToArray());
@@ -136,6 +156,16 @@ public sealed class OperationsAuthorizationFixture : IDisposable
             .ReturnsAsync(new PagedResult<OperationsRateDto>());
         Service.Setup(s => s.UpsertRateAsync(It.IsAny<OperationsUpsertRateRequest>(), UserId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OperationsRateDto());
+        Service.Setup(s => s.GetRateChangeRequestsAsync(It.IsAny<OperationsRateChangeRequestQueryParameters>(), It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PagedResult<OperationsRateChangeRequestDto>());
+        Service.Setup(s => s.CreateRateChangeRequestAsync(It.IsAny<CreateRateChangeRequestDto>(), UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OperationsRateChangeRequestDto());
+        Service.Setup(s => s.ApproveRateChangeRequestAsync(7, It.IsAny<ApproveRateChangeRequestDto?>(), UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OperationsRateChangeRequestDto());
+        Service.Setup(s => s.RejectRateChangeRequestAsync(7, It.IsAny<RejectRateChangeRequestDto>(), UserId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OperationsRateChangeRequestDto());
+        Service.Setup(s => s.CancelRateChangeRequestAsync(7, It.IsAny<CancelRateChangeRequestDto?>(), UserId, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OperationsRateChangeRequestDto());
         Service.Setup(s => s.GetFeesAsync(It.IsAny<OperationsFeeQueryParameters>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PagedResult<OperationsFeeDto>());
         Service.Setup(s => s.UpsertFeeAsync(It.IsAny<OperationsUpsertFeeRequest>(), UserId, It.IsAny<CancellationToken>()))
