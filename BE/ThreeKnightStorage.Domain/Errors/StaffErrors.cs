@@ -102,6 +102,11 @@ public static class StaffErrors
     public static readonly Error InvalidAccessEventResult =
         Error.Validation("Staff.InvalidAccessEventResult", "Access event result must be granted, denied, or error.");
 
+    public static readonly Error FeeRuleNotEffective =
+        Error.Validation(
+            "Staff.FeeRuleNotEffective",
+            "Biểu phí đã chọn chưa đến ngày áp dụng, đã hết hiệu lực hoặc không áp dụng tại cơ sở này.");
+
     public static Error HandoverConditionPhotosRequired(int minCount) =>
         Error.Validation(
             "Staff.HandoverConditionPhotosRequired",

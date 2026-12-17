@@ -1884,4 +1884,249 @@ public class FacilityStaffServiceTests
         Assert.Equal(RefundStatusConstants.Completed, inspItem.PayoutStatus);
         Assert.NotNull(inspItem.RefundedAt);
     }
+
+    [Fact]
+    public async Task GetEffectiveIncidentFeeRules_ReturnsOnlyActiveCurrentlyEffectiveIncidentRulesForFacility()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var tz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone("Asia/Ho_Chi_Minh");
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tz).DateTime);
+
+        var staffUser = new User { Id = 3, Email = "staff@system.local", PasswordHash = "hash", Status = "active" };
+        var fac1 = new Facility { Id = 1, Code = "HCM-TD", Name = "Kho Thủ Đức", AddressLine = "01 VVN", City = "HCM", Timezone = "Asia/Ho_Chi_Minh", Status = "active" };
+        var fac2 = new Facility { Id = 2, Code = "HN-CG", Name = "Kho Cầu Giấy", AddressLine = "88 CG", City = "HN", Timezone = "Asia/Ho_Chi_Minh", Status = "active" };
+
+        db.Users.Add(staffUser);
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 3, EmployeeCode = "EMP-003", FullName = "Staff HCM", EmploymentStatus = "active" });
+        db.Facilities.AddRange(fac1, fac2);
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
+        {
+            Id = 5001,
+            EmployeeId = 3,
+            FacilityId = 1,
+            AssignmentRole = RoleConstants.FacilityStaff,
+            StartsAt = now.AddDays(-5)
+        });
+
+        db.FeeRules.AddRange(
+            // 1) Active effective global lost_key_fee -> INCLUDED
+            new FeeRule
+            {
+                Id = 901,
+                FacilityId = null,
+                Code = "LOST_KEY_FEE_GLOBAL",
+                FeeType = FeeRuleTypeConstants.LostKeyFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 50_000m,
+                Conditions = """{"reason":"Thay ổ khóa tiêu chuẩn"}""",
+                ValidFrom = today,
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            },
+            // 2) Active effective facility-specific damage_fee -> INCLUDED
+            new FeeRule
+            {
+                Id = 902,
+                FacilityId = 1,
+                Code = "DAMAGE_FEE_HCM",
+                FeeType = FeeRuleTypeConstants.DamageFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 200_000m,
+                Conditions = """{"reason":"Hư hỏng cửa cuốn"}""",
+                ValidFrom = today.AddDays(-10),
+                ValidTo = today.AddDays(30),
+                IsActive = true,
+                CreatedAt = now
+            },
+            // 3) Future scheduled maintenance_fee (ValidFrom = tomorrow) -> MUST BE EXCLUDED
+            new FeeRule
+            {
+                Id = 903,
+                FacilityId = null,
+                Code = "MAINT_FUTURE",
+                FeeType = FeeRuleTypeConstants.MaintenanceFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 120_000m,
+                Conditions = """{"reason":"Phí bảo trì áp dụng từ ngày mai"}""",
+                ValidFrom = today.AddDays(1),
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            },
+            // 4) Expired lost_key_fee (ValidTo = today) -> MUST BE EXCLUDED
+            new FeeRule
+            {
+                Id = 904,
+                FacilityId = null,
+                Code = "LOST_KEY_EXPIRED",
+                FeeType = FeeRuleTypeConstants.LostKeyFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 30_000m,
+                Conditions = "{}",
+                ValidFrom = today.AddDays(-30),
+                ValidTo = today,
+                IsActive = true,
+                CreatedAt = now
+            },
+            // 5) Disabled damage_fee -> MUST BE EXCLUDED
+            new FeeRule
+            {
+                Id = 905,
+                FacilityId = null,
+                Code = "DAMAGE_INACTIVE",
+                FeeType = FeeRuleTypeConstants.DamageFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 150_000m,
+                Conditions = "{}",
+                ValidFrom = today.AddDays(-5),
+                ValidTo = null,
+                IsActive = false,
+                CreatedAt = now
+            },
+            // 6) Other facility's rule (FacilityId = 2) -> MUST BE EXCLUDED
+            new FeeRule
+            {
+                Id = 906,
+                FacilityId = 2,
+                Code = "DAMAGE_FEE_HN",
+                FeeType = FeeRuleTypeConstants.DamageFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 180_000m,
+                Conditions = "{}",
+                ValidFrom = today.AddDays(-5),
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            },
+            // 7) Non-incident rule (late_fee) -> MUST BE EXCLUDED
+            new FeeRule
+            {
+                Id = 907,
+                FacilityId = null,
+                Code = "LATE_FEE_DAILY",
+                FeeType = FeeRuleTypeConstants.LateFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 50_000m,
+                Conditions = "{}",
+                ValidFrom = today.AddDays(-5),
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            });
+
+        await db.SaveChangesAsync();
+
+        var service = new FacilityStaffService(db);
+        var rules = await service.GetEffectiveIncidentFeeRulesAsync(employeeUserId: 3, facilityId: null);
+
+        Assert.Equal(2, rules.Count);
+        Assert.Equal(901L, rules[0].Id);
+        Assert.Equal(FeeRuleTypeConstants.LostKeyFee, rules[0].FeeType);
+        Assert.Equal(50_000m, rules[0].Amount);
+        Assert.Equal("Thay ổ khóa tiêu chuẩn", rules[0].Reason);
+
+        Assert.Equal(902L, rules[1].Id);
+        Assert.Equal(FeeRuleTypeConstants.DamageFee, rules[1].FeeType);
+        Assert.Equal(200_000m, rules[1].Amount);
+        Assert.Equal("Kho Thủ Đức", rules[1].FacilityName);
+    }
+
+    [Fact]
+    public async Task ProposeTicketCharge_RejectsFutureOrExpiredFeeRule_AndAcceptsEffectiveFeeRule()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var tz = ThreeKnightStorage.Infrastructure.Common.TimeZoneHelper.ResolveTimeZone("Asia/Ho_Chi_Minh");
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tz).DateTime);
+
+        var staffUser = new User { Id = 3, Email = "staff@system.local", PasswordHash = "hash", Status = "active" };
+        var customerUser = new User { Id = 10, Email = "cust@system.local", PasswordHash = "hash", Status = "active" };
+        var fac1 = new Facility { Id = 1, Code = "HCM-TD", Name = "Kho Thủ Đức", AddressLine = "01 VVN", City = "HCM", Timezone = "Asia/Ho_Chi_Minh", Status = "active" };
+
+        db.Users.AddRange(staffUser, customerUser);
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 3, EmployeeCode = "EMP-003", FullName = "Staff HCM", EmploymentStatus = "active" });
+        db.CustomerProfiles.Add(new CustomerProfile { UserId = 10, FullName = "Customer" });
+        db.Facilities.Add(fac1);
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
+        {
+            Id = 5002,
+            EmployeeId = 3,
+            FacilityId = 1,
+            AssignmentRole = RoleConstants.FacilityStaff,
+            StartsAt = now.AddDays(-5)
+        });
+        db.SupportTickets.Add(new SupportTicket
+        {
+            Id = 8001,
+            TicketNo = "TCK-8001",
+            CustomerId = 10,
+            FacilityId = 1,
+            Category = "unit",
+            Priority = "normal",
+            Subject = "Hỏng ổ khóa",
+            Description = "Khách báo khóa kẹt",
+            Status = TicketStatusConstants.InProgress,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+        db.FeeRules.AddRange(
+            new FeeRule
+            {
+                Id = 951,
+                FacilityId = null,
+                Code = "LOST_KEY_FUTURE",
+                FeeType = FeeRuleTypeConstants.LostKeyFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 80_000m,
+                Conditions = "{}",
+                ValidFrom = today.AddDays(2),
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            },
+            new FeeRule
+            {
+                Id = 952,
+                FacilityId = null,
+                Code = "LOST_KEY_ACTIVE",
+                FeeType = FeeRuleTypeConstants.LostKeyFee,
+                CalculationMethod = OperationsConstants.FlatCalculationMethod,
+                Amount = 50_000m,
+                Conditions = "{}",
+                ValidFrom = today,
+                ValidTo = null,
+                IsActive = true,
+                CreatedAt = now
+            });
+        await db.SaveChangesAsync();
+
+        var service = new FacilityStaffService(db);
+
+        // Future rule must be rejected
+        var futureEx = await Assert.ThrowsAnyAsync<Exception>(() =>
+            service.ProposeTicketChargeAsync(
+                employeeUserId: 3,
+                ticketId: 8001,
+                new StaffProposeChargeRequest(
+                    Amount: 80_000m,
+                    Reason: "Phí mất chìa / ổ khóa",
+                    Description: "Áp dụng sớm biểu phí tương lai",
+                    FeeRuleId: 951)));
+        Assert.True(futureEx is IHasAppError err && err.Error.Code == StaffErrors.FeeRuleNotEffective.Code);
+
+        // Currently effective rule succeeds (even with manual override amount if needed)
+        var created = await service.ProposeTicketChargeAsync(
+            employeeUserId: 3,
+            ticketId: 8001,
+            new StaffProposeChargeRequest(
+                Amount: 50_000m,
+                Reason: "Phí mất chìa / ổ khóa",
+                Description: "Khách làm gãy chìa khóa cửa cuốn",
+                FeeRuleId: 952));
+        Assert.Equal(50_000m, created.Amount);
+        Assert.Equal(FeeRuleTypeConstants.LostKeyFee, created.ChargeType);
+        Assert.Equal("pending", created.Status);
+    }
 }

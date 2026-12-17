@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ThreeKnightStorage.Application.Interfaces;
@@ -12,6 +13,7 @@ using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
 using ThreeKnightStorage.Domain.Exceptions;
 using ThreeKnightStorage.Domain.Policies;
+using ThreeKnightStorage.Infrastructure.Common;
 using ThreeKnightStorage.Infrastructure.Persistence;
 
 namespace ThreeKnightStorage.Infrastructure.Services;
@@ -155,6 +157,88 @@ public partial class FacilityStaffService : IFacilityStaffService
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<StaffEffectiveFeeRuleDto>> GetEffectiveIncidentFeeRulesAsync(
+        long employeeUserId,
+        long? facilityId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var resolvedFacilityId = await ResolveFacilityIdAsync(employeeUserId, facilityId, cancellationToken);
+        var today = await ResolveFacilityTodayAsync(resolvedFacilityId, cancellationToken);
+
+        var rules = await _dbContext.FeeRules
+            .AsNoTracking()
+            .Include(r => r.Facility)
+            .Where(r => r.IsActive
+                     && r.Amount.HasValue
+                     && r.Amount.Value > 0m
+                     && (r.FacilityId == null || r.FacilityId == resolvedFacilityId)
+                     && (r.FeeType == FeeRuleTypeConstants.LostKeyFee
+                         || r.FeeType == FeeRuleTypeConstants.DamageFee
+                         || r.FeeType == FeeRuleTypeConstants.MaintenanceFee)
+                     && r.ValidFrom <= today
+                     && (r.ValidTo == null || r.ValidTo > today))
+            .ToListAsync(cancellationToken);
+
+        return rules
+            .OrderBy(r => r.FeeType switch
+            {
+                FeeRuleTypeConstants.LostKeyFee => 0,
+                FeeRuleTypeConstants.DamageFee => 1,
+                FeeRuleTypeConstants.MaintenanceFee => 2,
+                _ => 3
+            })
+            .ThenByDescending(r => r.FacilityId.HasValue)
+            .ThenByDescending(r => r.ValidFrom)
+            .ThenByDescending(r => r.Id)
+            .Select(r => new StaffEffectiveFeeRuleDto(
+                Id: r.Id,
+                Code: r.Code,
+                FeeType: r.FeeType,
+                Amount: r.Amount!.Value,
+                FacilityId: r.FacilityId,
+                FacilityName: r.Facility?.Name,
+                ValidFrom: r.ValidFrom,
+                ValidTo: r.ValidTo,
+                Reason: ExtractFeeRuleReason(r.Conditions)))
+            .ToList();
+    }
+
+    private async Task<DateOnly> ResolveFacilityTodayAsync(long facilityId, CancellationToken cancellationToken)
+    {
+        var tzId = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId)
+            .Select(f => f.Timezone)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var tz = TimeZoneHelper.ResolveTimeZone(tzId, _rentalSettings.DefaultTimezone);
+        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz).DateTime);
+    }
+
+    private static string? ExtractFeeRuleReason(string? conditionsJson)
+    {
+        if (string.IsNullOrWhiteSpace(conditionsJson))
+            return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(conditionsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("reason", out var reasonProp)
+                && reasonProp.ValueKind == JsonValueKind.String)
+            {
+                var value = reasonProp.GetString()?.Trim();
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+        }
+        catch (JsonException)
+        {
+            // Ignore malformed legacy JSON
+        }
+
+        return null;
+    }
+
     public async Task<TicketChargeProposalDto> ProposeTicketChargeAsync(
         long employeeUserId,
         long ticketId,
@@ -170,6 +254,35 @@ public partial class FacilityStaffService : IFacilityStaffService
             throw AppException.FromError(StaffErrors.TicketNotFound);
 
         await ResolveFacilityIdAsync(employeeUserId, ticket.FacilityId, cancellationToken);
+
+        string? resolvedChargeType = request.ChargeType;
+        if (request.FeeRuleId.HasValue)
+        {
+            var today = await ResolveFacilityTodayAsync(ticket.FacilityId, cancellationToken);
+            var rule = await _dbContext.FeeRules
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == request.FeeRuleId.Value, cancellationToken);
+
+            var isAllowedType = rule != null && rule.FeeType is
+                FeeRuleTypeConstants.LostKeyFee or
+                FeeRuleTypeConstants.DamageFee or
+                FeeRuleTypeConstants.MaintenanceFee;
+
+            var isEffectiveToday = rule != null
+                && isAllowedType
+                && rule.IsActive
+                && rule.Amount.HasValue
+                && rule.Amount.Value > 0m
+                && (rule.FacilityId == null || rule.FacilityId == ticket.FacilityId)
+                && rule.ValidFrom <= today
+                && (rule.ValidTo == null || rule.ValidTo > today);
+
+            if (!isEffectiveToday)
+                throw AppException.FromError(StaffErrors.FeeRuleNotEffective);
+
+            if (string.IsNullOrWhiteSpace(resolvedChargeType))
+                resolvedChargeType = rule!.FeeType;
+        }
 
         var now = DateTimeOffset.UtcNow;
         var proposalDescription = string.IsNullOrWhiteSpace(request.Description)
@@ -214,7 +327,7 @@ public partial class FacilityStaffService : IFacilityStaffService
             Amount: proposal.Amount,
             Status: proposal.Status,
             CreatedAt: proposal.CreatedAt,
-            ChargeType: request.ChargeType
+            ChargeType: resolvedChargeType
         );
     }
 

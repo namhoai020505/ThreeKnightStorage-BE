@@ -119,6 +119,11 @@ public interface IFacilityStaffService
         StaffProposeChargeRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<StaffEffectiveFeeRuleDto>> GetEffectiveIncidentFeeRulesAsync(
+        long employeeUserId,
+        long? facilityId = null,
+        CancellationToken cancellationToken = default);
+
     Task<StaffCompleteTicketResultDto> CompleteTicketAsync(
         long employeeUserId,
         long ticketId,

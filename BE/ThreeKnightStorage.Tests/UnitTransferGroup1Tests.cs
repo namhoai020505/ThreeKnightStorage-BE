@@ -338,7 +338,7 @@ public class UnitTransferGroup1Tests
     [Theory]
     [InlineData(1L, TransferTypeConstants.SameTier, 150_000, false)]
     [InlineData(3L, TransferTypeConstants.Downgrade, 150_000, true)]
-    [InlineData(2L, TransferTypeConstants.Upgrade, 950_000, false)]
+    [InlineData(2L, TransferTypeConstants.Upgrade, 750_000, false)]
     public async Task CrossFacilityTransfer_ClassifiesTransferTypeByBaseRate_AndCreatesSupportTicketAwaitingManager(
         long targetUnitTypeId,
         string expectedTransferType,

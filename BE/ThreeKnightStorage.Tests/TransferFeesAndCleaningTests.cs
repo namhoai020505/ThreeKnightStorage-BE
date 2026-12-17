@@ -774,4 +774,146 @@ public class TransferFeesAndCleaningTests
         Assert.Equal(150_000m, specializedPreview.CleaningFee);
         Assert.Equal(150_000m, specializedPreview.ProcessingFee);
     }
+
+    [Fact]
+    public async Task MultiMonthMonthlyBilledAgreement_UpgradeTransfer_ChargesOnlyCurrentBillingCycleAndIncludesFormulaNotes()
+    {
+        await using var db = CreateDbContext();
+        var data = await SeedFeeScenarioAsync(db, basicCleaningIncluded: true, processingFeeAmount: 150_000m);
+        var rentals = CreateRentalService(db);
+
+        // Configure 12-month monthly-billed agreement: 420k -> 850k (same facility)
+        var start = new DateOnly(2026, 12, 18);
+        data.Agreement.StartDate = start;
+        data.Agreement.EndDate = start.AddMonths(12); // 2027-12-18 (365 days)
+        data.Agreement.MonthlyRateSnapshot = 420_000m;
+        data.Agreement.DepositSnapshot = 420_000m;
+        data.Agreement.DepositBalance = 420_000m;
+
+        var rateFac1Type2 = new FacilityRate
+        {
+            Id = 99,
+            FacilityId = 1,
+            UnitTypeId = 2,
+            MonthlyRate = 850_000m,
+            DepositAmount = 850_000m,
+            BookingFee = 0m,
+            ValidFrom = start.AddDays(-30),
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.FacilityRates.Add(rateFac1Type2);
+
+        // Initial booking invoice paid only 1 month upfront (420k rent + 420k deposit = 840k)
+        db.Invoices.Add(new Invoice
+        {
+            Id = 9901,
+            InvoiceNo = "INV-INIT-9901",
+            CustomerId = data.Customer.Id,
+            ReservationId = data.Agreement.ReservationId,
+            AgreementId = data.Agreement.Id,
+            IssueDate = start.AddDays(-1),
+            DueDate = start.AddDays(-1),
+            Currency = PaymentConstants.CurrencyVnd,
+            SubtotalAmount = 840_000m,
+            TotalAmount = 840_000m,
+            PaidAmount = 840_000m,
+            Status = InvoiceStatusConstants.Paid,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        // Preview 1 day before start date (full Month 1 remaining: 2026-12-18 -> 2027-01-18)
+        var fullCyclePreview = await rentals.GetTransferPreviewAsync(
+            data.Customer.Id,
+            data.Agreement.Id,
+            requestedFacilityId: 1,
+            requestedUnitTypeId: 2,
+            moveOutDate: start.AddDays(-1));
+
+        // Must charge exactly 1 month diff (430k) + 430k deposit diff = 860k, NOT 12 months (5,246k + 430k = 5,676k)
+        Assert.Equal(430_000m, fullCyclePreview.DiffRentAmount);
+        Assert.Equal(430_000m, fullCyclePreview.DiffDepositAmount);
+        Assert.Equal(860_000m, fullCyclePreview.TotalRequiredPayment);
+
+        var rentLine = Assert.Single(fullCyclePreview.FeeLines!, l => l.Code == "DIFF_RENT");
+        var depositLine = Assert.Single(fullCyclePreview.FeeLines!, l => l.Code == "DIFF_DEPOSIT");
+        Assert.False(string.IsNullOrWhiteSpace(rentLine.Notes));
+        Assert.Contains("850.000", rentLine.Notes);
+        Assert.Contains("420.000", rentLine.Notes);
+        Assert.Contains("18/12/2027", rentLine.Notes);
+        Assert.False(string.IsNullOrWhiteSpace(depositLine.Notes));
+        Assert.Contains("430.000", depositLine.Notes);
+
+        // Mid-cycle move-out (15 days into 31-day cycle -> 16/31 days remaining)
+        var midCyclePreview = await rentals.GetTransferPreviewAsync(
+            data.Customer.Id,
+            data.Agreement.Id,
+            requestedFacilityId: 1,
+            requestedUnitTypeId: 2,
+            moveOutDate: start.AddDays(15));
+
+        var expectedMidCycleRent = decimal.Round(430_000m * 16m / 31m, 0, MidpointRounding.AwayFromZero);
+        Assert.Equal(expectedMidCycleRent, midCyclePreview.DiffRentAmount);
+        Assert.Equal(expectedMidCycleRent + 430_000m, midCyclePreview.TotalRequiredPayment);
+    }
+
+    [Fact]
+    public async Task MultiMonthUpfrontPaidAgreement_UpgradeTransfer_ProratesThroughAgreementEndDate()
+    {
+        await using var db = CreateDbContext();
+        var data = await SeedFeeScenarioAsync(db, basicCleaningIncluded: true, processingFeeAmount: 150_000m);
+        var rentals = CreateRentalService(db);
+
+        var start = new DateOnly(2026, 12, 18);
+        data.Agreement.StartDate = start;
+        data.Agreement.EndDate = start.AddDays(90);
+        data.Agreement.MonthlyRateSnapshot = 420_000m;
+        data.Agreement.DepositSnapshot = 420_000m;
+        data.Agreement.DepositBalance = 420_000m;
+
+        db.FacilityRates.Add(new FacilityRate
+        {
+            Id = 100,
+            FacilityId = 1,
+            UnitTypeId = 2,
+            MonthlyRate = 850_000m,
+            DepositAmount = 850_000m,
+            BookingFee = 0m,
+            ValidFrom = start.AddDays(-30),
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+
+        // Customer paid all 3 months upfront (3 * 420k + 420k deposit = 1,680k >= 2 * 420k + 420k)
+        db.Invoices.Add(new Invoice
+        {
+            Id = 9902,
+            InvoiceNo = "INV-UPFRONT-9902",
+            CustomerId = data.Customer.Id,
+            ReservationId = data.Agreement.ReservationId,
+            AgreementId = data.Agreement.Id,
+            IssueDate = start.AddDays(-1),
+            DueDate = start.AddDays(-1),
+            Currency = PaymentConstants.CurrencyVnd,
+            SubtotalAmount = 1_680_000m,
+            TotalAmount = 1_680_000m,
+            PaidAmount = 1_680_000m,
+            Status = InvoiceStatusConstants.Paid,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var preview = await rentals.GetTransferPreviewAsync(
+            data.Customer.Id,
+            data.Agreement.Id,
+            requestedFacilityId: 1,
+            requestedUnitTypeId: 2,
+            moveOutDate: start);
+
+        // 90 remaining days / 30 = 3 months * 430k = 1,290,000
+        Assert.Equal(1_290_000m, preview.DiffRentAmount);
+        Assert.Equal(430_000m, preview.DiffDepositAmount);
+        Assert.Equal(1_720_000m, preview.TotalRequiredPayment);
+    }
 }

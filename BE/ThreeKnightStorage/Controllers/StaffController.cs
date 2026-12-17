@@ -240,6 +240,23 @@ public class StaffController : ControllerBase
     }
 
     /// <summary>
+    /// Lấy danh sách biểu phí sự cố đang có hiệu lực áp dụng hôm nay (lost_key_fee, damage_fee, maintenance_fee)
+    /// để nhân viên chọn nhanh khi đề xuất phụ phí hoặc nghiệm thu hư hại (không hiển thị biểu phí tương lai / đã hết hạn).
+    /// </summary>
+    [HttpGet("fee-rules")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StaffEffectiveFeeRuleDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetEffectiveIncidentFeeRules(
+        [FromQuery] long? facilityId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.GetEffectiveIncidentFeeRulesAsync(userId, facilityId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<StaffEffectiveFeeRuleDto>>.Ok(result, "Effective incident fee rules retrieved successfully."));
+    }
+
+    /// <summary>
     /// (Tùy chọn) Nếu lúc đi dọn kho hoặc sửa chữa phát hiện khách làm hỏng đồ/bẩn kho -> Staff chụp ảnh và đề xuất phí phạt/phí vệ sinh gửi Manager duyệt trừ cọc.
     /// </summary>
     [HttpPost("tickets/{id:long}/propose-charge")]

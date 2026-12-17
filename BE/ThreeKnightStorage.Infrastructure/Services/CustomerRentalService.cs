@@ -1,4 +1,5 @@
 ﻿using ThreeKnightStorage.Infrastructure.Common;
+using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using ThreeKnightStorage.Contracts.Customer;
@@ -1622,10 +1623,13 @@ public partial class CustomerRentalService : ICustomerRentalService
             targetDeposit = targetRate.DepositAmount;
 
             var effectiveDeposit = targetDeposit ?? targetMonthlyRate.Value;
-            var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - effectiveMoveOut.DayNumber);
+            var proration = await ResolveTransferRentProrationAsync(
+                agreement,
+                effectiveMoveOut,
+                targetMonthlyRate.Value,
+                cancellationToken);
 
-            var daysPerMonth = _rentalSettings.DaysPerBillingMonth > 0m ? _rentalSettings.DaysPerBillingMonth : BillingConstants.DaysPerBillingMonth;
-            diffRent = decimal.Round(Math.Max(0, targetMonthlyRate.Value - agreement.MonthlyRateSnapshot) * remainingDays / daysPerMonth, 0, MidpointRounding.AwayFromZero);
+            diffRent = proration.DiffRentAmount;
             diffDeposit = Math.Max(0, effectiveDeposit - agreement.DepositBalance);
             transferType = ClassifyTransferType(targetMonthlyRate.Value, agreement.MonthlyRateSnapshot);
             isDowngrade = string.Equals(transferType, TransferTypeConstants.Downgrade, StringComparison.Ordinal);
@@ -1637,7 +1641,9 @@ public partial class CustomerRentalService : ICustomerRentalService
                     activeAllocation.StorageUnit,
                     resolvedFacilityId,
                     effectiveMoveOut,
-                    diffRent,
+                    proration,
+                    targetMonthlyRate.Value,
+                    effectiveDeposit,
                     diffDeposit,
                     cancellationToken);
 
@@ -1653,6 +1659,27 @@ public partial class CustomerRentalService : ICustomerRentalService
             {
                 total = diffRent + diffDeposit;
                 cleaningFeePolicyStatus = "no_active_unit";
+                feeLines =
+                [
+                    new(
+                        Code: "DIFF_RENT",
+                        Label: "Chênh lệch tiền thuê kỳ hiện tại",
+                        FeeCategory: "rent",
+                        Amount: diffRent,
+                        Notes: BuildDiffRentNote(agreement, targetMonthlyRate.Value, proration)),
+                    new(
+                        Code: "DIFF_DEPOSIT",
+                        Label: "Chênh lệch tiền đặt cọc",
+                        FeeCategory: "deposit",
+                        Amount: diffDeposit,
+                        Notes: BuildDiffDepositNote(agreement.DepositBalance, effectiveDeposit, diffDeposit)),
+                    new(
+                        Code: "CUSTOMER_SELF_TRANSPORT",
+                        Label: "Phí vận chuyển",
+                        FeeCategory: "shipping_fee",
+                        Amount: shippingFee,
+                        Notes: "Khách hàng tự vận chuyển hàng hóa; không thu phí vận chuyển.")
+                ];
             }
 
             availableUnitsCount = await _dbContext.StorageUnits
@@ -1926,8 +1953,11 @@ public partial class CustomerRentalService : ICustomerRentalService
                     .FirstOrDefaultAsync(u => u.Id == activeAllocation.StorageUnitId, cancellationToken)
                 ?? throw AppException.FromError(RentalErrors.AgreementNotCheckedIn);
 
-            var remainingDays = Math.Max(0, agreement.EndDate.DayNumber - request.MoveOutDate.DayNumber);
-            var diffRent = decimal.Round(Math.Max(0m, targetMonthlyRate - agreement.MonthlyRateSnapshot) * remainingDays / 30m, 0, MidpointRounding.AwayFromZero);
+            var proration = await ResolveTransferRentProrationAsync(
+                agreement,
+                request.MoveOutDate,
+                targetMonthlyRate,
+                cancellationToken);
             var diffDeposit = Math.Max(0m, targetDeposit - agreement.DepositBalance);
             var isCrossFacility = request.RequestedFacilityId != agreement.FacilityId;
             var fees = await ResolveTransferFeeBreakdownAsync(
@@ -1935,7 +1965,9 @@ public partial class CustomerRentalService : ICustomerRentalService
                 fromUnit,
                 request.RequestedFacilityId,
                 request.MoveOutDate,
-                diffRent,
+                proration,
+                targetMonthlyRate,
+                targetDeposit,
                 diffDeposit,
                 cancellationToken);
             var transferType = ClassifyTransferType(targetMonthlyRate, agreement.MonthlyRateSnapshot);
@@ -2332,6 +2364,17 @@ public partial class CustomerRentalService : ICustomerRentalService
             FeeLines: ParseFeeSnapshotLines(transfer));
     }
 
+    private sealed record TransferRentProrationResult(
+        decimal DiffRentAmount,
+        decimal MonthlyRateDiff,
+        int BillableDays,
+        int BasisDays,
+        DateOnly PeriodStart,
+        DateOnly PeriodEnd,
+        bool IsUpfrontMultiMonth,
+        bool IsFullSingleCycle,
+        bool HasFutureCyclesAtNewRate);
+
     private sealed record ResolvedTransferFees(
         decimal DiffRentAmount,
         decimal DiffDepositAmount,
@@ -2346,15 +2389,206 @@ public partial class CustomerRentalService : ICustomerRentalService
         IReadOnlyList<TransferFeeLineDto> FeeLines,
         string SnapshotJson);
 
+    private async Task<TransferRentProrationResult> ResolveTransferRentProrationAsync(
+        RentalAgreement agreement,
+        DateOnly effectiveMoveOut,
+        decimal targetMonthlyRate,
+        CancellationToken cancellationToken)
+    {
+        var monthlyDiff = Math.Max(0m, targetMonthlyRate - agreement.MonthlyRateSnapshot);
+        var prorationStart = effectiveMoveOut < agreement.StartDate ? agreement.StartDate : effectiveMoveOut;
+        var defaultDaysPerMonth = _rentalSettings.DaysPerBillingMonth > 0m
+            ? _rentalSettings.DaysPerBillingMonth
+            : BillingConstants.DaysPerBillingMonth;
+        var defaultBasisDays = Math.Max(1, (int)decimal.Round(defaultDaysPerMonth, 0, MidpointRounding.AwayFromZero));
+
+        if (prorationStart >= agreement.EndDate)
+        {
+            return new TransferRentProrationResult(
+                DiffRentAmount: 0m,
+                MonthlyRateDiff: monthlyDiff,
+                BillableDays: 0,
+                BasisDays: defaultBasisDays,
+                PeriodStart: prorationStart,
+                PeriodEnd: agreement.EndDate,
+                IsUpfrontMultiMonth: false,
+                IsFullSingleCycle: false,
+                HasFutureCyclesAtNewRate: false);
+        }
+
+        // Determine whether the customer paid all remaining months upfront or pays monthly installments
+        // (mirrors StorageLifecycleService recurring billing detection so future unpaid cycles are never double-charged).
+        var paidInvoices = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => (i.AgreementId == agreement.Id
+                         || (agreement.ReservationId > 0 && i.ReservationId == agreement.ReservationId))
+                        && i.Status == InvoiceStatusConstants.Paid)
+            .Select(i => new { i.ReservationId, i.SubtotalAmount, i.BillingPeriod })
+            .ToListAsync(cancellationToken);
+
+        var paidUpfrontMultipleMonths = paidInvoices.Any(i =>
+            (i.ReservationId != null
+             && agreement.MonthlyRateSnapshot > 0m
+             && i.SubtotalAmount >= agreement.MonthlyRateSnapshot * 2m + agreement.DepositSnapshot)
+            || (!string.IsNullOrWhiteSpace(i.BillingPeriod)
+                && i.BillingPeriod.StartsWith(PaymentConstants.RenewalInvoicePrefix, StringComparison.OrdinalIgnoreCase)));
+
+        if (paidUpfrontMultipleMonths)
+        {
+            var upfrontDays = Math.Max(0, agreement.EndDate.DayNumber - prorationStart.DayNumber);
+            var upfrontDiff = monthlyDiff <= 0m
+                ? 0m
+                : decimal.Round(monthlyDiff * upfrontDays / defaultDaysPerMonth, 0, MidpointRounding.AwayFromZero);
+
+            return new TransferRentProrationResult(
+                DiffRentAmount: upfrontDiff,
+                MonthlyRateDiff: monthlyDiff,
+                BillableDays: upfrontDays,
+                BasisDays: defaultBasisDays,
+                PeriodStart: prorationStart,
+                PeriodEnd: agreement.EndDate,
+                IsUpfrontMultiMonth: true,
+                IsFullSingleCycle: false,
+                HasFutureCyclesAtNewRate: false);
+        }
+
+        // Standard monthly billing: determine the current paid billing cycle covering prorationStart.
+        var paidThrough = agreement.StartDate.AddMonths(1);
+        if (paidThrough > agreement.EndDate)
+            paidThrough = agreement.EndDate;
+
+        const string recurringPrefix = "AUTO-MTH-";
+        foreach (var inv in paidInvoices)
+        {
+            if (string.IsNullOrWhiteSpace(inv.BillingPeriod)
+                || !inv.BillingPeriod.StartsWith(recurringPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var dateToken = inv.BillingPeriod.Substring(recurringPrefix.Length);
+            if (DateOnly.TryParseExact(dateToken, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var cycleDate))
+            {
+                var nextCycleEnd = cycleDate.AddMonths(1);
+                if (nextCycleEnd > agreement.EndDate)
+                    nextCycleEnd = agreement.EndDate;
+                if (nextCycleEnd > paidThrough)
+                    paidThrough = nextCycleEnd;
+            }
+        }
+
+        var cycleIndex = 0;
+        while (cycleIndex < 120 && agreement.StartDate.AddMonths(cycleIndex + 1) <= prorationStart)
+        {
+            cycleIndex++;
+        }
+
+        var cycleStart = agreement.StartDate.AddMonths(cycleIndex);
+        var naturalCycleEnd = agreement.StartDate.AddMonths(cycleIndex + 1);
+        var cycleEnd = naturalCycleEnd > agreement.EndDate ? agreement.EndDate : naturalCycleEnd;
+        var periodEnd = paidThrough > cycleEnd ? paidThrough : cycleEnd;
+
+        var billableDays = Math.Max(0, periodEnd.DayNumber - prorationStart.DayNumber);
+        var hasFutureCycles = periodEnd < agreement.EndDate;
+
+        // If prorating within a single full monthly billing cycle, divide by actual calendar length of that cycle
+        // so upgrading before/on cycle start charges at most 1 full monthly difference (never > 1 month in 31-day months).
+        if (periodEnd == cycleEnd && cycleEnd == naturalCycleEnd)
+        {
+            var cycleLengthDays = Math.Max(1, cycleEnd.DayNumber - cycleStart.DayNumber);
+            var isFullSingleCycle = prorationStart <= cycleStart;
+            var cycleDiff = monthlyDiff <= 0m
+                ? 0m
+                : isFullSingleCycle
+                    ? monthlyDiff
+                    : decimal.Round(monthlyDiff * billableDays / cycleLengthDays, 0, MidpointRounding.AwayFromZero);
+
+            return new TransferRentProrationResult(
+                DiffRentAmount: cycleDiff,
+                MonthlyRateDiff: monthlyDiff,
+                BillableDays: billableDays,
+                BasisDays: cycleLengthDays,
+                PeriodStart: prorationStart,
+                PeriodEnd: periodEnd,
+                IsUpfrontMultiMonth: false,
+                IsFullSingleCycle: isFullSingleCycle,
+                HasFutureCyclesAtNewRate: hasFutureCycles);
+        }
+
+        var diffRent = monthlyDiff <= 0m
+            ? 0m
+            : decimal.Round(monthlyDiff * billableDays / defaultDaysPerMonth, 0, MidpointRounding.AwayFromZero);
+
+        return new TransferRentProrationResult(
+            DiffRentAmount: diffRent,
+            MonthlyRateDiff: monthlyDiff,
+            BillableDays: billableDays,
+            BasisDays: defaultBasisDays,
+            PeriodStart: prorationStart,
+            PeriodEnd: periodEnd,
+            IsUpfrontMultiMonth: false,
+            IsFullSingleCycle: false,
+            HasFutureCyclesAtNewRate: hasFutureCycles);
+    }
+
+    private static string FormatVnd(decimal amount)
+        => $"{amount.ToString("#,##0", CultureInfo.InvariantCulture).Replace(',', '.')} đ";
+
+    private static string BuildDiffRentNote(
+        RentalAgreement agreement,
+        decimal targetMonthlyRate,
+        TransferRentProrationResult proration)
+    {
+        if (proration.DiffRentAmount <= 0m || proration.MonthlyRateDiff <= 0m)
+            return "Giá kho mới không cao hơn giá hiện tại; không thu thêm chênh lệch tiền thuê.";
+
+        var periodText = $"{proration.PeriodStart:dd/MM/yyyy} – {proration.PeriodEnd:dd/MM/yyyy}";
+        var newRateText = FormatVnd(targetMonthlyRate);
+        var oldRateText = FormatVnd(agreement.MonthlyRateSnapshot);
+        var diffPerMonthText = FormatVnd(proration.MonthlyRateDiff);
+
+        string coreFormula;
+        if (proration.IsUpfrontMultiMonth)
+        {
+            coreFormula = $"Hợp đồng đã đóng trước nhiều tháng ({periodText}, {proration.BillableDays} ngày còn lại): ({newRateText} − {oldRateText}) × {proration.BillableDays}/{proration.BasisDays} ngày.";
+        }
+        else if (proration.IsFullSingleCycle)
+        {
+            coreFormula = $"Bù chênh lệch kỳ đã thanh toán hiện tại ({periodText}, trọn 1 tháng): {newRateText} − {oldRateText} = {diffPerMonthText}.";
+        }
+        else
+        {
+            coreFormula = $"Bù chênh lệch kỳ đã thanh toán hiện tại ({periodText}, {proration.BillableDays}/{proration.BasisDays} ngày): {diffPerMonthText}/tháng × {proration.BillableDays}/{proration.BasisDays} ngày.";
+        }
+
+        if (proration.HasFutureCyclesAtNewRate)
+        {
+            return $"{coreFormula} Từ kỳ tiếp theo (đến {agreement.EndDate:dd/MM/yyyy}) tự động tính theo giá mới {newRateText}/tháng.";
+        }
+
+        return coreFormula;
+    }
+
+    private static string BuildDiffDepositNote(decimal currentDeposit, decimal targetDeposit, decimal diffDeposit)
+    {
+        if (diffDeposit <= 0m)
+            return $"Tiền cọc hiện có ({FormatVnd(currentDeposit)}) đã đủ cho kho mới ({FormatVnd(targetDeposit)}); không cần đóng thêm.";
+
+        return $"Cọc kho mới ({FormatVnd(targetDeposit)}) − Cọc hiện có ({FormatVnd(currentDeposit)}) = {FormatVnd(diffDeposit)}. Tiền cọc sẽ được hoàn lại khi kết thúc hợp đồng.";
+    }
+
     private async Task<ResolvedTransferFees> ResolveTransferFeeBreakdownAsync(
         RentalAgreement agreement,
         StorageUnit fromUnit,
         long targetFacilityId,
         DateOnly effectiveDate,
-        decimal diffRentAmount,
+        TransferRentProrationResult proration,
+        decimal targetMonthlyRate,
+        decimal targetDeposit,
         decimal diffDepositAmount,
         CancellationToken cancellationToken)
     {
+        var diffRentAmount = proration.DiffRentAmount;
         var isCrossFacility = targetFacilityId != agreement.FacilityId;
 
         decimal processingFee = 0m;
@@ -2432,14 +2666,16 @@ public partial class CustomerRentalService : ICustomerRentalService
         {
             new(
                 Code: "DIFF_RENT",
-                Label: "Chênh lệch tiền thuê còn lại",
+                Label: proration.IsUpfrontMultiMonth ? "Chênh lệch tiền thuê còn lại" : "Chênh lệch tiền thuê kỳ hiện tại",
                 FeeCategory: "rent",
-                Amount: diffRentAmount),
+                Amount: diffRentAmount,
+                Notes: BuildDiffRentNote(agreement, targetMonthlyRate, proration)),
             new(
                 Code: "DIFF_DEPOSIT",
                 Label: "Chênh lệch tiền đặt cọc",
                 FeeCategory: "deposit",
-                Amount: diffDepositAmount),
+                Amount: diffDepositAmount,
+                Notes: BuildDiffDepositNote(agreement.DepositBalance, targetDeposit, diffDepositAmount)),
             new(
                 Code: OperationsConstants.CrossFacilityProcessingFeeCode,
                 Label: "Phí xử lý chuyển cơ sở",

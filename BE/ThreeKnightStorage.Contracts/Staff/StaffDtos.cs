@@ -246,7 +246,20 @@ public record StaffProposeChargeRequest(
     string Reason,
     string? Description = null,
     string? PhotoUrl = null,
-    string? ChargeType = null
+    string? ChargeType = null,
+    long? FeeRuleId = null
+);
+
+public record StaffEffectiveFeeRuleDto(
+    long Id,
+    string Code,
+    string FeeType,
+    decimal Amount,
+    long? FacilityId,
+    string? FacilityName,
+    DateOnly ValidFrom,
+    DateOnly? ValidTo,
+    string? Reason = null
 );
 
 public record StaffCompleteTicketRequest(
