@@ -634,14 +634,36 @@ public sealed partial class BusinessOperationsService(
         {
             using var doc = JsonDocument.Parse(request.Conditions);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) throw AppException.FromError(OperationsErrors.InvalidRequest);
-            if (type == OperationsConstants.LateFeeType &&
-                (method != OperationsConstants.PercentageCalculationMethod ||
-                 request.RatePercent != OperationsConstants.DefaultLateFeeRatePercent || request.GraceDays != 0 ||
-                 !doc.RootElement.TryGetProperty("base", out var basis) || basis.ValueKind != JsonValueKind.String ||
-                 basis.GetString() != "daily_rent" ||
-                 (doc.RootElement.TryGetProperty("start_day", out var day) &&
-                  (day.ValueKind != JsonValueKind.Number || !day.TryGetInt32(out var start) || start != 1))))
-                throw AppException.FromError(OperationsErrors.InvalidRequest);
+            if (type == OperationsConstants.LateFeeType)
+            {
+                if (doc.RootElement.TryGetProperty("start_day", out var day) &&
+                    (day.ValueKind != JsonValueKind.Number || !day.TryGetInt32(out var start) || start < 1))
+                {
+                    throw AppException.FromError(OperationsErrors.InvalidRequest);
+                }
+
+                if (method == OperationsConstants.PercentageCalculationMethod)
+                {
+                    if (!request.RatePercent.HasValue || request.RatePercent.Value <= 0m)
+                        throw AppException.FromError(OperationsErrors.InvalidLateFee);
+
+                    if (doc.RootElement.TryGetProperty("base", out var basis))
+                    {
+                        var basisValue = basis.ValueKind == JsonValueKind.String ? basis.GetString()?.Trim().ToLowerInvariant() : null;
+                        if (basisValue is not ("daily_rent" or "monthly_rent"))
+                            throw AppException.FromError(OperationsErrors.InvalidRequest);
+                    }
+                }
+                else if (method is OperationsConstants.FlatCalculationMethod or OperationsConstants.PerDayCalculationMethod)
+                {
+                    if (!request.Amount.HasValue || request.Amount.Value < OperationsConstants.MinMoney)
+                        throw AppException.FromError(OperationsErrors.InvalidLateFee);
+                }
+                else
+                {
+                    throw AppException.FromError(OperationsErrors.InvalidLateFee);
+                }
+            }
             return doc.RootElement.GetRawText();
         }
         catch (JsonException) { throw AppException.FromError(OperationsErrors.InvalidRequest); }

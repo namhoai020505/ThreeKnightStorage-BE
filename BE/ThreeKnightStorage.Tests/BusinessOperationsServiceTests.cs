@@ -267,6 +267,55 @@ public class BusinessOperationsServiceTests
         Assert.Empty(await db.FeeRules.ToListAsync());
     }
 
+    [Theory]
+    [InlineData("flat", 50_000)]
+    [InlineData("per_day", 50_000)]
+    public async Task UpsertFee_LateFeeFlatAndPerDay50k_SavesAndUpdatesCleanly(string method, decimal amount)
+    {
+        await using var db = CreateDbContext();
+        await SeedRateScopeAsync(db);
+        var service = new BusinessOperationsService(db);
+
+        var request = NewFee();
+        request.Code = "LATE_FEE_DAILY_DEFAULT";
+        request.FeeType = "late_fee";
+        request.CalculationMethod = method;
+        request.Amount = amount;
+        request.RatePercent = null;
+        request.GraceDays = 0;
+        request.Conditions = "{}";
+
+        var created = await service.UpsertFeeAsync(request, ActorId);
+        Assert.Equal("LATE_FEE_DAILY_DEFAULT", created.Code);
+        Assert.Equal("late_fee", created.FeeType);
+        Assert.Equal(method, created.CalculationMethod);
+        Assert.Equal(50_000m, created.Amount);
+
+        request.Id = created.Id;
+        request.Amount = 60_000m;
+        request.GraceDays = 2;
+        var updated = await service.UpsertFeeAsync(request, ActorId);
+        Assert.Equal(created.Id, updated.Id);
+        Assert.Equal(60_000m, updated.Amount);
+        Assert.Equal(2, updated.GraceDays);
+    }
+
+    [Fact]
+    public void StorageLifecycleService_ComputeDailyLateFee_HandlesFlatPerDayAndPercentageBases()
+    {
+        var flatRule = new FeeRule { CalculationMethod = "flat", Amount = 50_000m, Conditions = "{}" };
+        var perDayRule = new FeeRule { CalculationMethod = "per_day", Amount = 50_000m, Conditions = "{}" };
+        var dailyPctRule = new FeeRule { CalculationMethod = "percentage", RatePercent = 150m, Conditions = "{\"base\":\"daily_rent\"}" };
+        var defaultPctRule = new FeeRule { CalculationMethod = "percentage", RatePercent = 150m, Conditions = "{}" };
+        var monthlyPctRule = new FeeRule { CalculationMethod = "percentage", RatePercent = 5m, Conditions = "{\"base\":\"monthly_rent\"}" };
+
+        Assert.Equal(50_000m, StorageLifecycleService.ComputeDailyLateFee(flatRule, 1_000_000m));
+        Assert.Equal(50_000m, StorageLifecycleService.ComputeDailyLateFee(perDayRule, 1_000_000m));
+        Assert.Equal(50_000m, StorageLifecycleService.ComputeDailyLateFee(dailyPctRule, 1_000_000m));
+        Assert.Equal(50_000m, StorageLifecycleService.ComputeDailyLateFee(defaultPctRule, 1_000_000m));
+        Assert.Equal(50_000m, StorageLifecycleService.ComputeDailyLateFee(monthlyPctRule, 1_000_000m));
+    }
+
     [Fact]
     public async Task CreatePromotion_PersistsScopeQuotaAndNormalizedCodeTogether()
     {

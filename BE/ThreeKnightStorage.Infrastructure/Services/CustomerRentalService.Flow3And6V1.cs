@@ -601,6 +601,11 @@ public partial class CustomerRentalService
         if (agreement == null)
             throw AppException.FromError(RentalErrors.AgreementNotFound);
 
+        if (agreement.Status is RentalAgreementStatusConstants.Defaulted)
+        {
+            throw AppException.FromError(RentalErrors.AgreementDefaultedCannotRenew);
+        }
+
         if (agreement.Status is RentalAgreementStatusConstants.Completed or RentalAgreementStatusConstants.Cancelled
             or RentalAgreementStatusConstants.Terminated or "closed")
         {

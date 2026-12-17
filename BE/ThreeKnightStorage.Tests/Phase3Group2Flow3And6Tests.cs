@@ -559,6 +559,13 @@ public class Phase3Group2Flow3And6HttpTests
         });
         Assert.Equal(HttpStatusCode.Created, manualFeeResp.StatusCode);
 
+        // Customer cannot self-renew a defaulted (>30d overdue) agreement
+        var renewDefaultedResp = await custClient.PostAsJsonAsync($"/api/v1/rentals/{agrDefId}/renew", new
+        {
+            durationMonths = 1
+        });
+        Assert.Equal(HttpStatusCode.Conflict, renewDefaultedResp.StatusCode);
+
         var liqResp = await mgrClient.PostAsJsonAsync($"/api/v1/manager/agreements/{agrDefId}/liquidate", new ManagerLiquidateAgreementRequest
         {
             Reason = "Defaulted >30 days, auctioned contents",
