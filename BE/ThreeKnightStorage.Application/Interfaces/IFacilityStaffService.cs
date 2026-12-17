@@ -211,6 +211,12 @@ public interface IFacilityStaffService
     // ==========================================
     // SHIFT SWAP (1-1 PEER SWAP)
     // ==========================================
+    Task<IReadOnlyList<ShiftSwapCandidateDto>> GetShiftSwapCandidatesAsync(
+        long employeeUserId,
+        long requesterShiftId,
+        bool sameDayOnly = true,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<ShiftSwapRequestDto>> GetShiftSwapRequestsAsync(
         long employeeUserId,
         long? facilityId = null,

@@ -17,6 +17,17 @@ public record ManagerDecideShiftSwapRequest(
     string? Note = null
 );
 
+public record ShiftSwapCandidateDto(
+    long EmployeeId,
+    string EmployeeCode,
+    string EmployeeName,
+    long ShiftId,
+    string ShiftName,
+    DateTimeOffset StartsAt,
+    DateTimeOffset EndsAt,
+    string DutyRole
+);
+
 public record ShiftSwapRequestDto(
     long Id,
     long FacilityId,

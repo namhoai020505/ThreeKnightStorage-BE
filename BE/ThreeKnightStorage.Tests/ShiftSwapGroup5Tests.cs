@@ -554,4 +554,65 @@ public class ShiftSwapGroup5Tests
         Assert.Equal(ShiftSwapStatusConstants.PeerAccepted, persistedSwap.Status);
         Assert.Null(persistedSwap.ManagerReviewedBy);
     }
+
+    [Fact]
+    public async Task GetShiftSwapCandidates_FiltersSameFacilitySameDayAndEligibility()
+    {
+        await using var db = CreateDbContext();
+        var (staffA, staffB, _, mgr1, _, shiftX, shiftY, _, now) = await SeedScenarioAsync(db);
+
+        // Add Staff D in same facility 1 with a shift on the SAME UTC day as shiftX (non-overlapping)
+        var staffD = new User { Id = 23, Email = "staffD@g5.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
+        db.Users.Add(staffD);
+        db.EmployeeProfiles.Add(new EmployeeProfile { UserId = 23, EmployeeCode = "STF-D", FullName = "Staff Delta", EmploymentStatus = EmploymentStatusConstants.Active, CreatedAt = now, UpdatedAt = now });
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment { Id = 6, EmployeeId = 23, FacilityId = 1, AssignmentRole = StaffAssignmentRoles.FacilityStaff, StartsAt = now.AddDays(-10) });
+
+        // Place shiftX on UTC day +2 (06:00-14:00), sameDayShift on same UTC day +2 (14:00-22:00), and shiftY on UTC day +4 (different day)
+        var targetDay = new DateTimeOffset(now.UtcDateTime.Date.AddDays(2), TimeSpan.Zero);
+        var shiftXTracked = await db.StaffShifts.FirstAsync(s => s.Id == shiftX.Id);
+        shiftXTracked.StartsAt = targetDay.AddHours(6);
+        shiftXTracked.EndsAt = targetDay.AddHours(14);
+
+        var shiftYTracked = await db.StaffShifts.FirstAsync(s => s.Id == shiftY.Id);
+        shiftYTracked.StartsAt = targetDay.AddDays(2).AddHours(14);
+        shiftYTracked.EndsAt = targetDay.AddDays(2).AddHours(22);
+
+        var sameDayShift = new StaffShift
+        {
+            Id = 200,
+            FacilityId = 1,
+            ShiftName = "Ca Chiều Cùng Ngày",
+            StartsAt = shiftXTracked.StartsAt.AddHours(8),
+            EndsAt = shiftXTracked.StartsAt.AddHours(16),
+            Status = StaffShiftStatusConstants.Planned,
+            CreatedBy = mgr1.Id,
+            CreatedAt = now
+        };
+        db.StaffShifts.Add(sameDayShift);
+        db.ShiftAssignments.Add(new ShiftAssignment
+        {
+            ShiftId = sameDayShift.Id,
+            EmployeeId = staffD.Id,
+            DutyRole = DutyRoleConstants.Staff,
+            Status = ShiftAssignmentStatusConstants.Scheduled
+        });
+        await db.SaveChangesAsync();
+
+        var staffService = CreateStaffService(db);
+
+        // sameDayOnly = true -> returns ONLY Staff D's same-day shift (excludes Staff B on another day & Staff C in Facility 2)
+        var sameDayCandidates = await staffService.GetShiftSwapCandidatesAsync(staffA.Id, shiftX.Id, sameDayOnly: true);
+        var only = Assert.Single(sameDayCandidates);
+        Assert.Equal(staffD.Id, only.EmployeeId);
+        Assert.Equal("STF-D", only.EmployeeCode);
+        Assert.Equal("Staff Delta", only.EmployeeName);
+        Assert.Equal(sameDayShift.Id, only.ShiftId);
+
+        // sameDayOnly = false -> returns both Staff D (same day) and Staff B (other day), still excluding Facility 2
+        var expandedCandidates = await staffService.GetShiftSwapCandidatesAsync(staffA.Id, shiftX.Id, sameDayOnly: false);
+        Assert.Equal(2, expandedCandidates.Count);
+        Assert.Contains(expandedCandidates, c => c.EmployeeId == staffD.Id && c.ShiftId == sameDayShift.Id);
+        Assert.Contains(expandedCandidates, c => c.EmployeeId == staffB.Id && c.ShiftId == shiftY.Id);
+        Assert.DoesNotContain(expandedCandidates, c => c.EmployeeId == staffA.Id || c.ShiftId == 102);
+    }
 }

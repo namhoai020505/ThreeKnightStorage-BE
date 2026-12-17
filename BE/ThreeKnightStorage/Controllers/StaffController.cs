@@ -329,6 +329,25 @@ public class StaffController : ControllerBase
     }
 
     /// <summary>
+    /// Lấy danh sách đồng nghiệp cùng cơ sở có ca trực hợp lệ để đổi ngang 1-1 (mặc định lọc trong cùng ngày với ca muốn đổi).
+    /// </summary>
+    [HttpGet("shift-swaps/candidates")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<ShiftSwapCandidateDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetShiftSwapCandidates(
+        [FromQuery] long requesterShiftId,
+        [FromQuery] bool sameDayOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var result = await _staffService.GetShiftSwapCandidatesAsync(userId, requesterShiftId, sameDayOnly, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<ShiftSwapCandidateDto>>.Ok(result, "Retrieved eligible shift swap candidates successfully."));
+    }
+
+    /// <summary>
     /// Danh sách yêu cầu đổi ca 1-1 liên quan tới nhân viên hiện tại (gửi đi hoặc nhận được).
     /// </summary>
     [HttpGet("shift-swaps")]

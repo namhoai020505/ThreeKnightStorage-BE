@@ -10,6 +10,195 @@ namespace ThreeKnightStorage.Infrastructure.Services;
 
 public partial class FacilityStaffService
 {
+    public async Task<IReadOnlyList<ShiftSwapCandidateDto>> GetShiftSwapCandidatesAsync(
+        long employeeUserId,
+        long requesterShiftId,
+        bool sameDayOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        var requester = await GetEmployeeProfileAsync(employeeUserId, cancellationToken);
+
+        var requesterShift = await _dbContext.StaffShifts
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == requesterShiftId, cancellationToken)
+            ?? throw AppException.FromError(ManagerErrors.ShiftNotFound);
+
+        await EnsureStrictFacilityAccessAsync(requester.UserId, requesterShift.FacilityId, cancellationToken);
+
+        var hasRequesterAssignment = await _dbContext.ShiftAssignments
+            .AsNoTracking()
+            .AnyAsync(
+                sa => sa.ShiftId == requesterShift.Id
+                      && sa.EmployeeId == requester.UserId
+                      && sa.Status == ShiftAssignmentStatusConstants.Scheduled,
+                cancellationToken);
+
+        if (!hasRequesterAssignment)
+            return Array.Empty<ShiftSwapCandidateDto>();
+
+        var now = DateTimeOffset.UtcNow;
+        var cutoffHours = Math.Max(1, _shiftSwapSettings.CutoffHours);
+        var minAllowedStart = now.AddHours(cutoffHours);
+
+        if (requesterShift.Status is StaffShiftStatusConstants.Cancelled or StaffShiftStatusConstants.Completed ||
+            requesterShift.StartsAt < minAllowedStart)
+        {
+            return Array.Empty<ShiftSwapCandidateDto>();
+        }
+
+        var facilityId = requesterShift.FacilityId;
+        var shiftUtcDate = requesterShift.StartsAt.UtcDateTime.Date;
+        var rangeStart = sameDayOnly
+            ? new DateTimeOffset(shiftUtcDate, TimeSpan.Zero)
+            : new DateTimeOffset(shiftUtcDate.AddDays(-3), TimeSpan.Zero);
+        var rangeEnd = sameDayOnly
+            ? new DateTimeOffset(shiftUtcDate.AddDays(1), TimeSpan.Zero)
+            : new DateTimeOffset(shiftUtcDate.AddDays(14), TimeSpan.Zero);
+
+        var rawCandidates = await _dbContext.ShiftAssignments
+            .AsNoTracking()
+            .Include(sa => sa.Shift)
+            .Include(sa => sa.Employee)
+            .Where(sa => sa.Shift.FacilityId == facilityId
+                         && sa.ShiftId != requesterShift.Id
+                         && sa.EmployeeId != requester.UserId
+                         && sa.Status == ShiftAssignmentStatusConstants.Scheduled
+                         && sa.Shift.Status != StaffShiftStatusConstants.Cancelled
+                         && sa.Shift.Status != StaffShiftStatusConstants.Completed
+                         && sa.Shift.StartsAt >= rangeStart
+                         && sa.Shift.StartsAt < rangeEnd
+                         && sa.Shift.StartsAt >= minAllowedStart
+                         && sa.Employee.EmploymentStatus == EmploymentStatusConstants.Active)
+            .ToListAsync(cancellationToken);
+
+        if (rawCandidates.Count == 0)
+            return Array.Empty<ShiftSwapCandidateDto>();
+
+        var candidateEmployeeIds = rawCandidates.Select(c => c.EmployeeId).Distinct().ToList();
+        var candidateShiftIds = rawCandidates.Select(c => c.ShiftId).Distinct().ToList();
+
+        // Active facility assignments covering both directions
+        var facilityAssignments = await _dbContext.StaffFacilityAssignments
+            .AsNoTracking()
+            .Where(sfa => sfa.FacilityId == facilityId
+                          && (sfa.EmployeeId == requester.UserId || candidateEmployeeIds.Contains(sfa.EmployeeId)))
+            .ToListAsync(cancellationToken);
+
+        // Existing assignments of requester and candidate colleagues for cross-assignment & two-way overlap checks
+        var relevantEmployeeIds = candidateEmployeeIds.Append(requester.UserId).Distinct().ToList();
+        var activeAssignments = await _dbContext.ShiftAssignments
+            .AsNoTracking()
+            .Include(sa => sa.Shift)
+            .Where(sa => relevantEmployeeIds.Contains(sa.EmployeeId)
+                         && sa.Shift.Status != StaffShiftStatusConstants.Cancelled
+                         && sa.Status != ShiftAssignmentStatusConstants.Absent)
+            .Select(sa => new
+            {
+                sa.EmployeeId,
+                sa.ShiftId,
+                sa.Shift.StartsAt,
+                sa.Shift.EndsAt
+            })
+            .ToListAsync(cancellationToken);
+
+        // Open swaps involving requester shift or any candidate shift
+        var openSwaps = await _dbContext.ShiftSwapRequests
+            .AsNoTracking()
+            .Where(s => (s.Status == ShiftSwapStatusConstants.PendingPeer || s.Status == ShiftSwapStatusConstants.PeerAccepted)
+                        && (s.RequesterShiftId == requesterShift.Id
+                            || s.TargetShiftId == requesterShift.Id
+                            || candidateShiftIds.Contains(s.RequesterShiftId)
+                            || candidateShiftIds.Contains(s.TargetShiftId)))
+            .Select(s => new
+            {
+                s.RequesterShiftId,
+                s.RequesterEmployeeId,
+                s.TargetShiftId,
+                s.TargetEmployeeId
+            })
+            .ToListAsync(cancellationToken);
+
+        var requesterLockedInOpenSwap = openSwaps.Any(s =>
+            (s.RequesterShiftId == requesterShift.Id && s.RequesterEmployeeId == requester.UserId) ||
+            (s.TargetShiftId == requesterShift.Id && s.TargetEmployeeId == requester.UserId));
+        if (requesterLockedInOpenSwap)
+            return Array.Empty<ShiftSwapCandidateDto>();
+
+        var requesterFacilityWindows = facilityAssignments
+            .Where(sfa => sfa.EmployeeId == requester.UserId)
+            .ToList();
+        var requesterOtherShifts = activeAssignments
+            .Where(a => a.EmployeeId == requester.UserId && a.ShiftId != requesterShift.Id)
+            .ToList();
+
+        var results = new List<ShiftSwapCandidateDto>();
+        foreach (var cand in rawCandidates)
+        {
+            var targetShift = cand.Shift;
+
+            // Both employees must have active facility assignment covering the swapped shift
+            var requesterCoversTarget = requesterFacilityWindows.Any(w =>
+                w.StartsAt <= targetShift.StartsAt && (w.EndsAt == null || targetShift.StartsAt < w.EndsAt));
+            if (!requesterCoversTarget)
+                continue;
+
+            var targetCoversRequester = facilityAssignments.Any(w =>
+                w.EmployeeId == cand.EmployeeId
+                && w.StartsAt <= requesterShift.StartsAt
+                && (w.EndsAt == null || requesterShift.StartsAt < w.EndsAt));
+            if (!targetCoversRequester)
+                continue;
+
+            // Neither employee may already be assigned to the shift they would receive
+            var requesterAlreadyOnTarget = requesterOtherShifts.Any(a => a.ShiftId == cand.ShiftId);
+            var targetAlreadyOnRequester = activeAssignments.Any(a =>
+                a.EmployeeId == cand.EmployeeId && a.ShiftId == requesterShift.Id);
+            if (requesterAlreadyOnTarget || targetAlreadyOnRequester)
+                continue;
+
+            // Two-way time overlap check
+            var requesterOverlapsTarget = requesterOtherShifts.Any(a =>
+                a.ShiftId != cand.ShiftId
+                && a.StartsAt < targetShift.EndsAt
+                && a.EndsAt > targetShift.StartsAt);
+            if (requesterOverlapsTarget)
+                continue;
+
+            var targetOverlapsRequester = activeAssignments.Any(a =>
+                a.EmployeeId == cand.EmployeeId
+                && a.ShiftId != cand.ShiftId
+                && a.ShiftId != requesterShift.Id
+                && a.StartsAt < requesterShift.EndsAt
+                && a.EndsAt > requesterShift.StartsAt);
+            if (targetOverlapsRequester)
+                continue;
+
+            // Candidate assignment must not already be in an open swap
+            var candidateLocked = openSwaps.Any(s =>
+                (s.RequesterShiftId == cand.ShiftId && s.RequesterEmployeeId == cand.EmployeeId) ||
+                (s.TargetShiftId == cand.ShiftId && s.TargetEmployeeId == cand.EmployeeId));
+            if (candidateLocked)
+                continue;
+
+            results.Add(new ShiftSwapCandidateDto(
+                EmployeeId: cand.EmployeeId,
+                EmployeeCode: cand.Employee?.EmployeeCode ?? string.Empty,
+                EmployeeName: cand.Employee?.FullName ?? $"Staff #{cand.EmployeeId}",
+                ShiftId: cand.ShiftId,
+                ShiftName: targetShift.ShiftName,
+                StartsAt: targetShift.StartsAt,
+                EndsAt: targetShift.EndsAt,
+                DutyRole: cand.DutyRole
+            ));
+        }
+
+        return results
+            .OrderBy(c => c.StartsAt)
+            .ThenBy(c => c.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.ShiftId)
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<ShiftSwapRequestDto>> GetShiftSwapRequestsAsync(
         long employeeUserId,
         long? facilityId = null,
