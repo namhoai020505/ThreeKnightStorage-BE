@@ -430,11 +430,12 @@ public sealed class CustomerCatalogService(ThreeKnightStorageDbContext db) : ICu
 
         if (!string.IsNullOrWhiteSpace(request.VoucherCode))
         {
+            var normalizedVoucher = request.VoucherCode.Trim().ToUpperInvariant();
             promotion = await db.Promotions
                 .Include(p => p.PromotionRules)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p =>
-                    p.Code == request.VoucherCode.Trim() &&
+                    p.Code.ToUpper() == normalizedVoucher &&
                     p.IsActive &&
                     p.ValidFrom <= now &&
                     p.ValidTo >= now, ct);
@@ -619,6 +620,249 @@ public sealed class CustomerCatalogService(ThreeKnightStorageDbContext db) : ICu
             DateTimeOffset.UtcNow,
             RentalDefaults.DefaultTimezone,
             cancellationToken);
+
+    public async Task<IReadOnlyList<CustomerAvailablePromotionDto>> GetAvailablePromotionsAsync(
+        long? customerId = null,
+        long? facilityId = null,
+        long? unitTypeId = null,
+        int? durationMonths = null,
+        bool includeAll = false,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+
+        var query = db.Promotions
+            .AsNoTracking()
+            .Include(p => p.PromotionRules)
+            .Where(p => p.IsActive);
+
+        if (!includeAll)
+        {
+            query = query.Where(p => p.ValidTo >= now);
+        }
+
+        var promotions = await query
+            .OrderByDescending(p => p.DiscountValue)
+            .ThenBy(p => p.ValidTo)
+            .ToListAsync(cancellationToken);
+
+        if (promotions.Count == 0)
+            return Array.Empty<CustomerAvailablePromotionDto>();
+
+        // Filter out personal DOWNGRADE-* vouchers belonging to other customers
+        var downgradePromos = promotions
+            .Where(p => p.Code.StartsWith(TransferConstants.DowngradePromoPrefix, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        HashSet<string>? ownedDowngradeCodes = null;
+        if (downgradePromos.Count > 0 && customerId.HasValue)
+        {
+            var customerNotifTexts = await db.Notifications
+                .AsNoTracking()
+                .Where(n => n.UserId == customerId.Value)
+                .Select(n => new { n.Subject, n.Payload })
+                .ToListAsync(cancellationToken);
+
+            ownedDowngradeCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var dp in downgradePromos)
+            {
+                if (customerNotifTexts.Any(n =>
+                    (!string.IsNullOrEmpty(n.Subject) && n.Subject.Contains(dp.Code, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(n.Payload) && n.Payload.Contains(dp.Code, StringComparison.OrdinalIgnoreCase))))
+                {
+                    ownedDowngradeCodes.Add(dp.Code);
+                }
+            }
+        }
+
+        promotions = promotions
+            .Where(p => !p.Code.StartsWith(TransferConstants.DowngradePromoPrefix, StringComparison.OrdinalIgnoreCase)
+                        || (ownedDowngradeCodes != null && ownedDowngradeCodes.Contains(p.Code)))
+            .ToList();
+
+        if (promotions.Count == 0)
+            return Array.Empty<CustomerAvailablePromotionDto>();
+
+        var promoIds = promotions.Select(p => p.Id).ToList();
+
+        var activeRedemptions = await db.PromotionRedemptions
+            .AsNoTracking()
+            .Where(pr => promoIds.Contains(pr.PromotionId) && pr.Status != PromotionRedemptionStatusConstants.Released)
+            .Select(pr => new { pr.PromotionId, pr.CustomerId })
+            .ToListAsync(cancellationToken);
+
+        var totalUsedByPromo = activeRedemptions
+            .GroupBy(x => x.PromotionId)
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        var customerUsedByPromo = customerId.HasValue
+            ? activeRedemptions
+                .Where(x => x.CustomerId == customerId.Value)
+                .GroupBy(x => x.PromotionId)
+                .ToDictionary(g => g.Key, g => g.Count())
+            : new Dictionary<long, int>();
+
+        var facilityNames = await db.Facilities
+            .AsNoTracking()
+            .ToDictionaryAsync(f => f.Id, f => f.Name, cancellationToken);
+
+        var unitTypeNames = await db.UnitTypes
+            .AsNoTracking()
+            .ToDictionaryAsync(ut => ut.Id, ut => ut.Name, cancellationToken);
+
+        bool? customerHasHistory = null;
+        if (customerId.HasValue && promotions.Any(p => p.PromotionRules.Any(r =>
+                r.RuleType.Contains(PromotionRuleTypeConstants.NewCustomer, StringComparison.OrdinalIgnoreCase))))
+        {
+            customerHasHistory = await db.Reservations.AsNoTracking()
+                .AnyAsync(r => r.CustomerId == customerId.Value &&
+                               (r.Status == ReservationStatusConstants.Confirmed ||
+                                r.Status == ReservationStatusConstants.Converted ||
+                                r.Status == ReservationStatusConstants.Completed), cancellationToken)
+                || await db.RentalAgreements.AsNoTracking()
+                    .AnyAsync(a => a.CustomerId == customerId.Value, cancellationToken);
+        }
+
+        var result = new List<CustomerAvailablePromotionDto>(promotions.Count);
+
+        foreach (var promo in promotions)
+        {
+            var usedCount = totalUsedByPromo.GetValueOrDefault(promo.Id, 0);
+            int? remainingUses = promo.UsageLimit.HasValue
+                ? Math.Max(0, promo.UsageLimit.Value - usedCount)
+                : null;
+
+            var custUsed = customerUsedByPromo.GetValueOrDefault(promo.Id, 0);
+            int? custRemaining = promo.PerCustomerLimit.HasValue
+                ? Math.Max(0, promo.PerCustomerLimit.Value - custUsed)
+                : null;
+
+            var isEligible = true;
+            string? ineligibleReason = null;
+
+            if (promo.ValidTo < now)
+            {
+                isEligible = false;
+                ineligibleReason = "Mã giảm giá đã hết hạn";
+            }
+            else if (promo.ValidFrom > now)
+            {
+                isEligible = false;
+                ineligibleReason = $"Áp dụng từ {promo.ValidFrom:dd/MM/yyyy}";
+            }
+            else if (remainingUses.HasValue && remainingUses.Value <= 0)
+            {
+                isEligible = false;
+                ineligibleReason = "Mã đã hết lượt sử dụng";
+            }
+            else if (customerId.HasValue && custRemaining.HasValue && custRemaining.Value <= 0)
+            {
+                isEligible = false;
+                ineligibleReason = $"Bạn đã dùng hết {promo.PerCustomerLimit} lượt cho phép";
+            }
+
+            var ruleDtos = new List<CustomerPromotionRuleDto>(promo.PromotionRules.Count);
+            foreach (var rule in promo.PromotionRules)
+            {
+                var rt = rule.RuleType.Trim().ToLowerInvariant();
+                var op = PricingEngine.NormalizeOperator(rule.Operator);
+                var rv = rule.RuleValue?.Trim() ?? string.Empty;
+                string? displayLabel = null;
+
+                if (rt.Contains(PromotionRuleTypeConstants.Facility))
+                {
+                    var fLabel = long.TryParse(rv, out var fid) && facilityNames.TryGetValue(fid, out var fname)
+                        ? fname
+                        : $"#{rv}";
+                    displayLabel = $"Cơ sở: {fLabel}";
+
+                    if (isEligible && facilityId.HasValue && !PricingEngine.EvaluateIdRule(facilityId.Value, op, rv))
+                    {
+                        isEligible = false;
+                        ineligibleReason = $"Chỉ áp dụng tại {fLabel}";
+                    }
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.UnitType))
+                {
+                    var utLabel = long.TryParse(rv, out var utid) && unitTypeNames.TryGetValue(utid, out var utName)
+                        ? utName
+                        : $"#{rv}";
+                    displayLabel = $"Loại kho: {utLabel}";
+
+                    if (isEligible && unitTypeId.HasValue && !PricingEngine.EvaluateIdRule(unitTypeId.Value, op, rv))
+                    {
+                        isEligible = false;
+                        ineligibleReason = $"Chỉ áp dụng cho {utLabel}";
+                    }
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.Month))
+                {
+                    displayLabel = $"Thuê tối thiểu {rv} tháng";
+                    var effectiveOp = rt.StartsWith("minimum", StringComparison.Ordinal) && op == PromotionOperatorConstants.Eq
+                        ? PromotionOperatorConstants.Gte
+                        : op;
+                    if (isEligible && durationMonths.HasValue && !PricingEngine.EvaluateDecimalRule(durationMonths.Value, effectiveOp, rv))
+                    {
+                        isEligible = false;
+                        ineligibleReason = $"Yêu cầu thuê tối thiểu {rv} tháng";
+                    }
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.MinimumAmount))
+                {
+                    displayLabel = decimal.TryParse(rv, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var minAmt)
+                        ? $"Đơn tối thiểu {minAmt:N0} đ"
+                        : $"Đơn tối thiểu {rv} đ";
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.NewCustomer))
+                {
+                    var requireNew = !bool.TryParse(rv, out var flag) || flag;
+                    displayLabel = requireNew ? "Dành cho khách hàng mới" : "Dành cho khách hàng thân thiết";
+                    if (isEligible && customerHasHistory.HasValue)
+                    {
+                        if (requireNew && customerHasHistory.Value)
+                        {
+                            isEligible = false;
+                            ineligibleReason = "Chỉ áp dụng cho khách hàng mới lần đầu thuê";
+                        }
+                        else if (!requireNew && !customerHasHistory.Value)
+                        {
+                            isEligible = false;
+                            ineligibleReason = "Chỉ áp dụng cho khách hàng đã từng thuê";
+                        }
+                    }
+                }
+
+                ruleDtos.Add(new CustomerPromotionRuleDto(rule.RuleType, rule.Operator, rv, displayLabel));
+            }
+
+            result.Add(new CustomerAvailablePromotionDto(
+                Id: promo.Id,
+                Code: promo.Code,
+                Name: promo.Name,
+                Description: promo.Description,
+                DiscountType: promo.DiscountType,
+                DiscountValue: promo.DiscountValue,
+                MaxDiscountAmount: promo.MaxDiscountAmount,
+                ValidFrom: promo.ValidFrom,
+                ValidTo: promo.ValidTo,
+                UsageLimit: promo.UsageLimit,
+                UsedCount: usedCount,
+                RemainingUses: remainingUses,
+                PerCustomerLimit: promo.PerCustomerLimit,
+                CustomerUsedCount: custUsed,
+                CustomerRemainingUses: custRemaining,
+                IsEligible: isEligible,
+                IneligibleReason: ineligibleReason,
+                Rules: ruleDtos
+            ));
+        }
+
+        return result
+            .OrderByDescending(p => p.IsEligible)
+            .ThenByDescending(p => p.DiscountValue)
+            .ThenBy(p => p.ValidTo)
+            .ToList();
+    }
 
     private sealed record BookableUnitRow(
         long Id,

@@ -26,3 +26,31 @@ public class PricingQuoteDto
     public long? AppliedPromotionId { get; set; }
     public FacilityShiftCoverageDto? StartDateShiftCoverage { get; set; }
 }
+
+public record CustomerPromotionRuleDto(
+    string RuleType,
+    string Operator,
+    string RuleValue,
+    string? DisplayLabel
+);
+
+public record CustomerAvailablePromotionDto(
+    long Id,
+    string Code,
+    string Name,
+    string? Description,
+    string DiscountType,
+    decimal DiscountValue,
+    decimal? MaxDiscountAmount,
+    DateTimeOffset ValidFrom,
+    DateTimeOffset ValidTo,
+    int? UsageLimit,
+    int UsedCount,
+    int? RemainingUses,
+    int? PerCustomerLimit,
+    int CustomerUsedCount,
+    int? CustomerRemainingUses,
+    bool IsEligible,
+    string? IneligibleReason,
+    IReadOnlyList<CustomerPromotionRuleDto> Rules
+);

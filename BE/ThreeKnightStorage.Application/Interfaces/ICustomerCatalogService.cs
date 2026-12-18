@@ -14,4 +14,11 @@ public interface ICustomerCatalogService
     Task<IReadOnlyList<AvailableUnitDto>> GetAvailableUnitsAsync(long facilityId, long? unitTypeId, long? areaId, DateOnly? startDate, int durationMonths = 1, CancellationToken cancellationToken = default);
     Task<PricingCalculationDto> CalculatePricingAsync(CalculatePricingRequest request, CancellationToken cancellationToken = default);
     Task<FacilityShiftCoverageDto> GetFacilityShiftCoverageAsync(long facilityId, DateOnly? date = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CustomerAvailablePromotionDto>> GetAvailablePromotionsAsync(
+        long? customerId = null,
+        long? facilityId = null,
+        long? unitTypeId = null,
+        int? durationMonths = null,
+        bool includeAll = false,
+        CancellationToken cancellationToken = default);
 }

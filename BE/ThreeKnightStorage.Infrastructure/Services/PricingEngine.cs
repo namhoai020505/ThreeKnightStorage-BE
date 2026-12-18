@@ -159,15 +159,16 @@ public sealed class PricingEngine(
         CancellationToken ct)
     {
         var invalidErr = throwConflictOnLimit ? ReservationErrors.PromotionInvalidOrExpired : CatalogErrors.InvalidVoucher;
+        var normalizedCode = promoCode.Trim().ToUpperInvariant();
 
         Promotion? promotion = lockRow && db.Database.IsSqlServer()
             ? await db.Promotions
-                .FromSqlInterpolated($"SELECT * FROM [core].[promotions] WITH (UPDLOCK, ROWLOCK) WHERE code = {promoCode} AND is_active = 1")
+                .FromSqlInterpolated($"SELECT * FROM [core].[promotions] WITH (UPDLOCK, ROWLOCK) WHERE UPPER(code) = {normalizedCode} AND is_active = 1")
                 .Include(p => p.PromotionRules)
                 .FirstOrDefaultAsync(ct)
             : await db.Promotions
                 .Include(p => p.PromotionRules)
-                .FirstOrDefaultAsync(p => p.Code == promoCode && p.IsActive, ct);
+                .FirstOrDefaultAsync(p => p.Code.ToUpper() == normalizedCode && p.IsActive, ct);
 
         if (promotion is null || promotion.ValidFrom > now || promotion.ValidTo < now)
             throw AppException.FromError(invalidErr);
@@ -250,7 +251,7 @@ public sealed class PricingEngine(
         return promotion;
     }
 
-    private static string NormalizeOperator(string? op) =>
+    internal static string NormalizeOperator(string? op) =>
         (op ?? PromotionOperatorConstants.Eq).Trim().ToLowerInvariant() switch
         {
             "==" or "=" or PromotionOperatorConstants.Eq => PromotionOperatorConstants.Eq,
@@ -260,7 +261,7 @@ public sealed class PricingEngine(
             _ => PromotionOperatorConstants.Eq
         };
 
-    private static bool EvaluateIdRule(long actualValue, string op, string ruleValue)
+    internal static bool EvaluateIdRule(long actualValue, string op, string ruleValue)
     {
         if (op == PromotionOperatorConstants.In)
         {
@@ -285,7 +286,7 @@ public sealed class PricingEngine(
         };
     }
 
-    private static bool EvaluateDecimalRule(decimal actualValue, string op, string ruleValue)
+    internal static bool EvaluateDecimalRule(decimal actualValue, string op, string ruleValue)
     {
         if (op == PromotionOperatorConstants.In)
         {
