@@ -3094,11 +3094,26 @@ public partial class CustomerRentalService : ICustomerRentalService
             .Where(i => (i.BillingPeriod == renewalBillingPeriod || i.BillingPeriod == $"renewal-{renewal.Id}") && i.Status != InvoiceStatusConstants.Paid)
             .ToListAsync(cancellationToken);
 
+        var voidedIds = new List<long>();
         foreach (var inv in invoices)
         {
             inv.Status = InvoiceStatusConstants.Voided;
             inv.VoidedAt = now;
             inv.UpdatedAt = now;
+            voidedIds.Add(inv.Id);
+        }
+
+        if (voidedIds.Count > 0)
+        {
+            var redemptions = await _dbContext.PromotionRedemptions
+                .Where(pr => pr.InvoiceId.HasValue
+                             && voidedIds.Contains(pr.InvoiceId.Value)
+                             && pr.Status == PromotionRedemptionStatusConstants.Reserved)
+                .ToListAsync(cancellationToken);
+            foreach (var red in redemptions)
+            {
+                red.Status = PromotionRedemptionStatusConstants.Released;
+            }
         }
         await _dbContext.SaveChangesAsync(cancellationToken);
         return true;
