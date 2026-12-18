@@ -249,7 +249,8 @@ public class NotificationServiceTests
 
         Assert.False(defaultSettings.NotifyCustomersOnRateChange);
         Assert.False(defaultSettings.NotifyCustomersOnFeeRuleChange);
-        Assert.False(defaultSettings.NotifyCustomersOnPromotionLaunched);
+        Assert.True(defaultSettings.NotifyCustomersOnPromotionLaunched);
+        Assert.False(defaultSettings.ScopePromotionNotificationsToFacilityCustomersOnly);
         Assert.True(defaultSettings.ScopeRateNotificationsToFacilityCustomersOnly);
         Assert.True(defaultSettings.ScopeFeeNotificationsToFacilityCustomersOnly);
 
@@ -961,7 +962,7 @@ public class NotificationServiceTests
         var facRsvNotifs = await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.FacilityReservationPaid).ToListAsync();
         Assert.Equal([20L, 21L], facRsvNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
-        // 2. Flow 4: Business Operations launches Promotion -> Customers are NOT auto-notified by default; internal Staff/Managers still receive PromotionLaunchedInternal
+        // 2. Flow 4: Business Operations launches Promotion -> Notifies ALL active Customers (PromotionLaunched) AND ALL active Managers & Staff (PromotionLaunchedInternal)
         var ops = new BusinessOperationsService(db, notifService, Options.Create(settings));
         await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
         {
@@ -973,8 +974,10 @@ public class NotificationServiceTests
             ValidTo = now.AddDays(30),
             IsActive = true
         }, data.Admin.Id);
-        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched).ToListAsync());
-        Assert.NotEmpty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal).ToListAsync());
+        var promoCustNotifs = await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched).ToListAsync();
+        Assert.Equal([10L, 11L], promoCustNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
+        var promoStaffNotifs = await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal).ToListAsync();
+        Assert.Equal([20L, 21L, 30L, 31L, 32L, 40L], promoStaffNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
 
         // 3. Flow 7: Support Ticket lifecycle (Created -> Assigned to Staff -> Closed)
         var custTickets = new CustomerSupportTicketService(db, notifService, Options.Create(settings));
@@ -1014,5 +1017,81 @@ public class NotificationServiceTests
 
         await manager.DecideRefundApprovalAsync(pendingRefund.Id, new ManagerDecideRefundApprovalRequest { Decision = ApprovalDecisionConstants.Approved, OverrideAmount = 900_000m }, data.SourceManager.Id, false);
         Assert.Single(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.RefundDecidedCustomer && n.UserId == data.Customer1.Id).ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateAndActivatePromotion_NotifiesAllManagersStaffAndCustomers_IncludingFacilityScoped()
+    {
+        await using var db = CreateDbContext();
+        var data = await SeedMultiFacilityNotificationScenarioAsync(db, includeActiveCustomer2AtFacility1: false);
+        var realtimeMock = new Mock<IRealtimeNotifier>();
+        var settings = new NotificationSettings();
+        var notifService = CreateNotificationService(db, realtimeMock.Object, settings);
+        var ops = new BusinessOperationsService(db, notifService, Options.Create(settings));
+        var now = DateTimeOffset.UtcNow;
+
+        // 1. Active facility-scoped promotion (Facility 1: "Chi nhanh HCM")
+        // -> broadcasts to ALL active customers (10, 11; NOT disabled 12) and ALL active managers & staff (20, 30, 31, 32, 40)
+        await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
+        {
+            Code = "HCM15OFF",
+            Name = "Ưu đãi khai trương HCM",
+            DiscountType = PromotionDiscountTypeConstants.Percentage,
+            DiscountValue = 15m,
+            ValidFrom = now,
+            ValidTo = now.AddDays(30),
+            IsActive = true,
+            Rules =
+            [
+                new OperationsCreatePromotionRuleRequest
+                {
+                    RuleType = PromotionRuleTypeConstants.Facility,
+                    Operator = OperationsConstants.EqualOperator,
+                    RuleValue = "1"
+                }
+            ]
+        }, data.Admin.Id);
+
+        var custNotifs = await db.Notifications
+            .Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched)
+            .ToListAsync();
+        Assert.Equal([10L, 11L], custNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
+        Assert.All(custNotifs, n =>
+        {
+            Assert.Contains("HCM15OFF", n.Subject);
+            Assert.Contains("15%", n.Payload);
+            Assert.Contains("Chi nhanh HCM", n.Payload);
+        });
+
+        var internalNotifs = await db.Notifications
+            .Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal)
+            .ToListAsync();
+        Assert.Equal([20L, 30L, 31L, 32L, 40L], internalNotifs.Select(n => n.UserId).OrderBy(x => x).ToArray());
+        Assert.All(internalNotifs, n => Assert.Contains("Chi nhanh HCM", n.Payload));
+
+        // Real-time SignalR push was sent to all 7 active recipients (2 customers + 5 managers/staff)
+        realtimeMock.Verify(
+            r => r.SendNotificationToUserAsync(It.IsAny<long>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<object?>()),
+            Times.Exactly(7));
+
+        // 2. Inactive draft promotion does NOT notify until activated
+        var draft = await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
+        {
+            Code = "DRAFT20",
+            Name = "Ưu đãi nháp",
+            DiscountType = PromotionDiscountTypeConstants.Fixed,
+            DiscountValue = 200_000m,
+            ValidFrom = now,
+            ValidTo = now.AddDays(30),
+            IsActive = false
+        }, data.Admin.Id);
+
+        Assert.Equal(2, await db.Notifications.CountAsync(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched));
+        Assert.Equal(5, await db.Notifications.CountAsync(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal));
+
+        await ops.UpdatePromotionStatusAsync(draft.Id, new OperationsUpdatePromotionStatusRequest { IsActive = true }, data.Admin.Id);
+
+        Assert.Equal(4, await db.Notifications.CountAsync(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched));
+        Assert.Equal(10, await db.Notifications.CountAsync(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal));
     }
 }

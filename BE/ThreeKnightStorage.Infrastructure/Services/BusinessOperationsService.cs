@@ -1094,9 +1094,13 @@ public sealed partial class BusinessOperationsService(
         if (!notifyCustomers && !notifyInternal) return;
 
         var culture = ResolveNotificationCulture();
-        var discountDisplay = string.Equals(promo.DiscountType, PromotionDiscountTypeConstants.Percentage, StringComparison.OrdinalIgnoreCase)
-            ? $"{promo.DiscountValue.ToString("0.##", culture)}%"
-            : FormatMoney(promo.DiscountValue, culture);
+        var discountTypeNorm = (promo.DiscountType ?? string.Empty).Trim().ToLowerInvariant();
+        var discountDisplay = discountTypeNorm switch
+        {
+            PromotionDiscountTypeConstants.Percentage => $"{promo.DiscountValue.ToString("0.##", culture)}%",
+            PromotionDiscountTypeConstants.FreeDays => $"tặng {promo.DiscountValue.ToString("0.##", culture)} ngày thuê miễn phí",
+            _ => FormatMoney(promo.DiscountValue, culture)
+        };
 
         var facilityRule = promo.PromotionRules
             .FirstOrDefault(r => string.Equals(r.RuleType, PromotionRuleTypeConstants.Facility, StringComparison.OrdinalIgnoreCase)
@@ -1105,11 +1109,26 @@ public sealed partial class BusinessOperationsService(
             ? parsedFacId
             : null;
 
+        var scopeLabel = NotificationDefaults.SystemWideLabel;
+        if (scopeFacilityId.HasValue)
+        {
+            var facilityName = await db.Facilities
+                .AsNoTracking()
+                .Where(f => f.Id == scopeFacilityId.Value)
+                .Select(f => f.Name)
+                .FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(facilityName))
+            {
+                scopeLabel = facilityName;
+            }
+        }
+
         var tokens = new Dictionary<string, string?>
         {
             ["PromoCode"] = promo.Code,
             ["PromoName"] = promo.Name,
             ["DiscountDisplay"] = discountDisplay,
+            ["ScopeLabel"] = scopeLabel,
             ["ValidFrom"] = _notificationSettings.FormatDate(promo.ValidFrom),
             ["ValidTo"] = _notificationSettings.FormatDate(promo.ValidTo)
         };
@@ -1120,19 +1139,24 @@ public sealed partial class BusinessOperationsService(
             promoCode = promo.Code,
             discountType = promo.DiscountType,
             discountValue = promo.DiscountValue,
+            scopeFacilityId,
+            scopeLabel,
             validFrom = promo.ValidFrom,
             validTo = promo.ValidTo
         };
 
         if (notifyCustomers)
         {
+            var customerScope = _notificationSettings.ScopePromotionNotificationsToFacilityCustomersOnly
+                ? scopeFacilityId
+                : null;
             await notificationService.DispatchToActiveCustomersAsync(
                 new NotificationDispatchRequest(
                     TemplateCode: NotificationTemplateCodes.PromotionLaunched,
                     Tokens: tokens,
                     Data: payloadData,
                     DeduplicationKeyPrefix: $"promo-launch-{promo.Id}-{promo.ValidFrom:yyyyMMdd}"),
-                scopeFacilityId,
+                customerScope,
                 ct);
         }
 
