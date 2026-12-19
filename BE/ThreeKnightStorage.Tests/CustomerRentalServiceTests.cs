@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
+using ThreeKnightStorage.Application.Interfaces;
 using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Customer.Rentals;
 using ThreeKnightStorage.Domain.Constants;
@@ -40,7 +42,10 @@ public class CustomerRentalServiceTests
     private CustomerRentalService CreateService(
         ThreeKnightStorageDbContext dbContext,
         IMemoryCache? cache = null,
-        RentalSettings? rentalSettings = null)
+        RentalSettings? rentalSettings = null,
+        IOtpService? otpService = null,
+        IEmailService? emailService = null,
+        OtpSettings? otpSettings = null)
     {
         var memoryCache = cache ?? new MemoryCache(new MemoryCacheOptions());
         var settingsOptions = Options.Create(rentalSettings ?? new RentalSettings());
@@ -49,7 +54,10 @@ public class CustomerRentalServiceTests
             memoryCache,
             CreateJwtSettings(),
             NullLogger<CustomerRentalService>.Instance,
-            settingsOptions);
+            settingsOptions,
+            otpService: otpService,
+            emailService: emailService,
+            otpOptions: otpSettings != null ? Options.Create(otpSettings) : null);
     }
 
     [Fact]
@@ -1696,5 +1704,184 @@ public class CustomerRentalServiceTests
         Assert.Equal("TCB", updated.BankName);
         Assert.Equal("222222", updated.BankAccountNo);
         Assert.Equal(1, await dbContext.MoveOutRequests.CountAsync(m => m.AgreementId == agreementId));
+    }
+
+    [Fact]
+    public async Task SendPinSecurityOtpAsync_AndVerifyEmailOtp_RevealsPinForGoogleUserWithoutPasswordOrCccd()
+    {
+        using var dbContext = CreateInMemoryDbContext();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var otpSettings = new OtpSettings { ExpirationMinutes = 10, ResendCooldownSeconds = 60 };
+        var otpService = new OtpService(cache, Options.Create(otpSettings));
+
+        string? sentOtpCode = null;
+        var emailMock = new Mock<IEmailService>();
+        emailMock
+            .Setup(e => e.SendOtpEmailAsync(
+                "googleuser@gmail.com",
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<int>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, int, CancellationToken>((_, _, code, _, _) => sentOtpCode = code)
+            .Returns(Task.CompletedTask);
+
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var facility = new Facility
+        {
+            Id = 1, Code = "HN-CG", Name = "Cầu Giấy", AddressLine = "88 Cầu Giấy", City = "Hà Nội",
+            Timezone = "Asia/Ho_Chi_Minh", Status = "active", CreatedAt = now, UpdatedAt = now
+        };
+        var unit = new StorageUnit
+        {
+            Id = 10, FacilityId = 1, UnitTypeId = 1, UnitCode = "A-101",
+            PhysicalStatus = StorageUnitStatusConstants.Occupied, Facility = facility, CreatedAt = now, UpdatedAt = now
+        };
+        var user = new User
+        {
+            Id = 2001, Email = "googleuser@gmail.com",
+            // Simulated Google OAuth user with unknown random password hash and no CCCD
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString("N")),
+            Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now
+        };
+        var profile = new CustomerProfile
+        {
+            UserId = 2001, FullName = "Google User", IdentityNumber = null, CreatedAt = now, UpdatedAt = now
+        };
+        var agreement = new RentalAgreement
+        {
+            Id = 7001, AgreementNo = "AGR-GGL-01", CustomerId = 2001, FacilityId = 1, Facility = facility,
+            Status = RentalAgreementStatusConstants.Active, StartDate = today.AddDays(-5), EndDate = today.AddDays(25),
+            CheckedInAt = now.AddDays(-5), CreatedAt = now, UpdatedAt = now
+        };
+        var alloc = new UnitAllocation
+        {
+            Id = 8001, AgreementId = 7001, StorageUnitId = 10, StorageUnit = unit,
+            AllocationKind = AllocationKindConstants.Rental, Status = AllocationStatusConstants.Active, CreatedAt = now
+        };
+        var cred = new AccessCredential
+        {
+            Id = 9001, AgreementId = 7001, CredentialType = CredentialTypeConstants.Pin,
+            SecretDigest = BCrypt.Net.BCrypt.HashPassword("482913"),
+            DisplayHint = PinProtectionHelper.Encrypt("482913"),
+            IssuedAt = now.AddDays(-5), ExpiresAt = now.AddDays(25),
+            Status = CredentialStatusConstants.Active, CreatedAt = now
+        };
+
+        dbContext.Facilities.Add(facility);
+        dbContext.StorageUnits.Add(unit);
+        dbContext.Users.Add(user);
+        dbContext.CustomerProfiles.Add(profile);
+        dbContext.RentalAgreements.Add(agreement);
+        dbContext.UnitAllocations.Add(alloc);
+        dbContext.AccessCredentials.Add(cred);
+        await dbContext.SaveChangesAsync();
+
+        var service = CreateService(dbContext, cache, otpService: otpService, emailService: emailMock.Object, otpSettings: otpSettings);
+
+        // 1. Send OTP to Google user's email
+        var sendResp = await service.SendPinSecurityOtpAsync(2001, 7001);
+        Assert.NotNull(sentOtpCode);
+        Assert.Matches(@"^\d{6}$", sentOtpCode);
+        Assert.Contains("@gmail.com", sendResp.MaskedEmail);
+        Assert.Equal(60, sendResp.CooldownSeconds);
+
+        // 2. Immediate resend hits cooldown
+        var cooldownEx = await Assert.ThrowsAsync<AppTooManyRequestsException>(() => service.SendPinSecurityOtpAsync(2001, 7001));
+        Assert.Equal("Auth.OtpCooldown", cooldownEx.Error.Code);
+
+        // 3. Wrong OTP fails
+        var wrongEx = await Assert.ThrowsAnyAsync<AppException>(() =>
+            service.VerifyIdentityAndRevealPinAsync(2001, 7001, new VerifyPinIdentityRequest("email_otp", OtpCode: "000000")));
+        Assert.Equal("Rental.InvalidPinOtp", wrongEx.Error.Code);
+
+        // 4. Correct OTP reveals exact 6-digit PIN
+        var reveal = await service.VerifyIdentityAndRevealPinAsync(2001, 7001, new VerifyPinIdentityRequest("email_otp", OtpCode: sentOtpCode));
+        Assert.Equal("482913", reveal.KeypadPin);
+        Assert.Equal("A-101", reveal.UnitCode);
+        Assert.Equal("email_otp", reveal.VerificationMethod);
+    }
+
+    [Theory]
+    [InlineData("092857893712")] // Legacy 12-digit CCCD saved before strict format rules
+    [InlineData("079205002055")] // Standard Decree 137/2015 CCCD
+    public async Task VerifyIdentityAndRevealPinAsync_CccdAndPassword_WorkCleanly(string storedCccd)
+    {
+        using var dbContext = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        var facility = new Facility
+        {
+            Id = 1, Code = "HCM-TD", Name = "Thủ Đức", AddressLine = "1 Võ Văn Ngân", City = "HCM",
+            Timezone = "Asia/Ho_Chi_Minh", Status = "active", CreatedAt = now, UpdatedAt = now
+        };
+        var unit = new StorageUnit
+        {
+            Id = 11, FacilityId = 1, UnitTypeId = 1, UnitCode = "A-105",
+            PhysicalStatus = StorageUnitStatusConstants.Occupied, Facility = facility, CreatedAt = now, UpdatedAt = now
+        };
+        var user = new User
+        {
+            Id = 2002, Email = "legacycccd@example.com",
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword("Secret@123"),
+            Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now
+        };
+        var profile = new CustomerProfile
+        {
+            UserId = 2002, FullName = "Nam Hoài", IdentityNumber = storedCccd, CreatedAt = now, UpdatedAt = now
+        };
+        var agreement = new RentalAgreement
+        {
+            Id = 7002, AgreementNo = "AGR-CCCD-01", CustomerId = 2002, FacilityId = 1, Facility = facility,
+            Status = RentalAgreementStatusConstants.Active, StartDate = today.AddDays(-5), EndDate = today.AddDays(25),
+            CheckedInAt = now.AddDays(-5), CreatedAt = now, UpdatedAt = now
+        };
+        var alloc = new UnitAllocation
+        {
+            Id = 8002, AgreementId = 7002, StorageUnitId = 11, StorageUnit = unit,
+            AllocationKind = AllocationKindConstants.Rental, Status = AllocationStatusConstants.Active, CreatedAt = now
+        };
+        var cred = new AccessCredential
+        {
+            Id = 9002, AgreementId = 7002, CredentialType = CredentialTypeConstants.Pin,
+            SecretDigest = BCrypt.Net.BCrypt.HashPassword("654321"),
+            DisplayHint = PinProtectionHelper.Encrypt("654321"),
+            IssuedAt = now.AddDays(-5), ExpiresAt = now.AddDays(25),
+            Status = CredentialStatusConstants.Active, CreatedAt = now
+        };
+
+        dbContext.Facilities.Add(facility);
+        dbContext.StorageUnits.Add(unit);
+        dbContext.Users.Add(user);
+        dbContext.CustomerProfiles.Add(profile);
+        dbContext.RentalAgreements.Add(agreement);
+        dbContext.UnitAllocations.Add(alloc);
+        dbContext.AccessCredentials.Add(cred);
+        await dbContext.SaveChangesAsync();
+
+        var service = CreateService(dbContext);
+
+        // Exact CCCD match succeeds even for legacy 12-digit CCCD
+        var byCccd = await service.VerifyIdentityAndRevealPinAsync(
+            2002, 7002, new VerifyPinIdentityRequest("cccd", IdentityNumber: storedCccd));
+        Assert.Equal("654321", byCccd.KeypadPin);
+        Assert.Equal("cccd", byCccd.VerificationMethod);
+
+        // Mismatched CCCD rejected
+        var badCccdEx = await Assert.ThrowsAnyAsync<AppException>(() =>
+            service.VerifyIdentityAndRevealPinAsync(2002, 7002, new VerifyPinIdentityRequest("cccd", IdentityNumber: "001099000001")));
+        Assert.Equal("Rental.CccdMismatch", badCccdEx.Error.Code);
+
+        // Password verification succeeds and rejects wrong password
+        var byPass = await service.VerifyIdentityAndRevealPinAsync(
+            2002, 7002, new VerifyPinIdentityRequest("password", Password: "Secret@123"));
+        Assert.Equal("654321", byPass.KeypadPin);
+        Assert.Equal("password", byPass.VerificationMethod);
+
+        var badPassEx = await Assert.ThrowsAnyAsync<AppException>(() =>
+            service.VerifyIdentityAndRevealPinAsync(2002, 7002, new VerifyPinIdentityRequest("password", Password: "WrongPass")));
+        Assert.Equal("Rental.InvalidAccountPassword", badPassEx.Error.Code);
     }
 }

@@ -17,6 +17,7 @@ public static class OtpConstants
     {
         public const string Register = "register";
         public const string ForgotPassword = "forgot_password";
+        public const string PinSecurity = "pin_security";
     }
 
     public static class CacheKeyPrefixes

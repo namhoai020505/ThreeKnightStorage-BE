@@ -11,6 +11,8 @@ public interface ICustomerRentalService
     Task<IReadOnlyList<RentalSummaryDto>> GetMyRentalsV1Async(long customerId, string? status = null, CancellationToken cancellationToken = default);
     Task<RentalDetailDto> GetRentalDetailAsync(long customerId, long agreementId, CancellationToken cancellationToken = default);
     Task<AccessCredentialDto> GetAccessCredentialsAsync(long customerId, long agreementId, CancellationToken cancellationToken = default);
+    Task<SendPinSecurityOtpResponse> SendPinSecurityOtpAsync(long customerId, long agreementId, CancellationToken cancellationToken = default);
+    Task<RevealPinResponseDto> VerifyIdentityAndRevealPinAsync(long customerId, long agreementId, VerifyPinIdentityRequest request, CancellationToken cancellationToken = default);
     Task<ChangePinResponseDto> ChangePinAsync(long customerId, long agreementId, ChangePinRequest request, CancellationToken cancellationToken = default);
     Task<UnlockStorageUnitResponseDto> UnlockUnitAsync(long customerId, long agreementId, UnlockStorageUnitRequest request, CancellationToken cancellationToken = default);
     Task<PagedResult<AccessEventDto>> GetAccessLogsAsync(long customerId, long agreementId, int page = PaginationConstants.DefaultPageNumber, int pageSize = PaginationConstants.DefaultPageSize, CancellationToken cancellationToken = default);

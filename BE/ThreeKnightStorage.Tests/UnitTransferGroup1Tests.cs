@@ -136,11 +136,13 @@ public class UnitTransferGroup1Tests
         var mgrBoth = new User { Id = 31, Email = "mgrboth@g1.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
         var mgrOther = new User { Id = 32, Email = "mgrother@g1.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
         var staffFac1 = new User { Id = 20, Email = "staff1@g1.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
-        db.Users.AddRange(customer, mgrFac1, mgrBoth, mgrOther, staffFac1);
+        var staffFac2 = new User { Id = 21, Email = "staff2@g1.local", PasswordHash = "x", Status = UserStatusConstants.Active, CreatedAt = now, UpdatedAt = now };
+        db.Users.AddRange(customer, mgrFac1, mgrBoth, mgrOther, staffFac1, staffFac2);
 
         db.CustomerProfiles.Add(new CustomerProfile { UserId = 10, FullName = "Customer Group 1", CreatedAt = now, UpdatedAt = now });
         db.EmployeeProfiles.AddRange(
             new EmployeeProfile { UserId = 20, EmployeeCode = "STF-1", FullName = "Staff One", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now },
+            new EmployeeProfile { UserId = 21, EmployeeCode = "STF-2", FullName = "Staff Two", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now },
             new EmployeeProfile { UserId = 30, EmployeeCode = "MGR-1", FullName = "Manager Fac1", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now },
             new EmployeeProfile { UserId = 31, EmployeeCode = "MGR-B", FullName = "Manager Both", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now },
             new EmployeeProfile { UserId = 32, EmployeeCode = "MGR-X", FullName = "Manager Other", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now });
@@ -152,6 +154,7 @@ public class UnitTransferGroup1Tests
 
         db.StaffFacilityAssignments.AddRange(
             new StaffFacilityAssignment { Id = 1, EmployeeId = 20, FacilityId = 1, AssignmentRole = StaffAssignmentRoles.FacilityStaff, StartsAt = now.AddDays(-5) },
+            new StaffFacilityAssignment { Id = 99, EmployeeId = 21, FacilityId = 2, AssignmentRole = StaffAssignmentRoles.FacilityStaff, StartsAt = now.AddDays(-5) },
             new StaffFacilityAssignment { Id = 2, EmployeeId = 30, FacilityId = 1, AssignmentRole = StaffAssignmentRoles.FacilityManager, StartsAt = now.AddDays(-5) },
             new StaffFacilityAssignment { Id = 3, EmployeeId = 31, FacilityId = 1, AssignmentRole = StaffAssignmentRoles.FacilityManager, StartsAt = now.AddDays(-5) },
             new StaffFacilityAssignment { Id = 4, EmployeeId = 31, FacilityId = 2, AssignmentRole = StaffAssignmentRoles.FacilityManager, StartsAt = now.AddDays(-5) },
@@ -568,7 +571,7 @@ public class UnitTransferGroup1Tests
         Assert.Equal(150_000m, invoice.TotalAmount);
         Assert.Contains(invoice.InvoiceLines, l => l.LineType == InvoiceLineTypeConstants.Fee && l.LineAmount == 150_000m);
 
-        // Webhook after Manager approval -> settles payment & completes transfer atomically
+        // Webhook after Manager approval -> marks transfer Paid and holds units awaiting 2-stage Staff handover
         var webhookResult = await paymentService.ProcessSePayWebhookWithResultAsync(new SePayWebhookPayload
         {
             Id = 55001,
@@ -579,7 +582,63 @@ public class UnitTransferGroup1Tests
         });
 
         Assert.True(webhookResult.Processed);
-        Assert.Equal("transfer_confirmed", webhookResult.Action);
+        Assert.Equal("transfer_paid_awaiting_handover", webhookResult.Action);
+
+        var transferAfterPay = await db.UnitTransferRequests.FindAsync(created.Id);
+        Assert.Equal(TransferRequestStatusConstants.Paid, transferAfterPay!.Status);
+        Assert.Null(transferAfterPay.CompletedAt);
+        Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
+        Assert.Equal(StorageUnitStatusConstants.Occupied, (await db.StorageUnits.FindAsync(data.FromUnit.Id))!.PhysicalStatus);
+        Assert.Equal(StorageUnitStatusConstants.Reserved, (await db.StorageUnits.FindAsync(data.CrossFacSameTierUnit.Id))!.PhysicalStatus);
+
+        // Staff transfer handover queues at both facilities reflect Stage 1 (awaiting_move_out)
+        var sourceQueueBefore = await staffService.GetTransferHandoversAsync(data.StaffFac1.Id, 1);
+        var sourceRowBefore = Assert.Single(sourceQueueBefore);
+        Assert.Equal("awaiting_move_out", sourceRowBefore.Stage);
+
+        var destQueueBefore = await staffService.GetTransferHandoversAsync(21, 2);
+        var destRowBefore = Assert.Single(destQueueBefore);
+        Assert.Equal("waiting_source_move_out", destRowBefore.Stage);
+
+        // Stage 1: Source Facility Staff inspects old unit, reports minor damage & confirms move-out
+        var moveOutResult = await staffService.ConfirmQrActionAsync(
+            data.StaffFac1.Id,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveOut,
+                TransferRequestId: created.Id,
+                Notes: "Trầy cửa cuốn nhẹ",
+                HasDamage: true,
+                DamageCost: 75_000m,
+                PhotoUrls: new List<string> { "/uploads/damage-door.jpg" }));
+
+        Assert.True(moveOutResult.Success);
+        Assert.NotNull(moveOutResult.ChargeProposalId);
+        Assert.Equal(TransferRequestStatusConstants.MovedOutInTransit, (await db.UnitTransferRequests.FindAsync(created.Id))!.Status);
+        Assert.Equal(StorageUnitStatusConstants.Maintenance, (await db.StorageUnits.FindAsync(data.FromUnit.Id))!.PhysicalStatus);
+
+        var suspendedOldPin = await db.AccessCredentials.SingleAsync(c => c.AgreementId == data.Agreement.Id && c.CredentialType == CredentialTypeConstants.Pin);
+        Assert.Equal(CredentialStatusConstants.Suspended, suspendedOldPin.Status);
+
+        var damageProposal = await db.TicketChargeProposals.Include(p => p.Ticket).SingleAsync(p => p.Id == moveOutResult.ChargeProposalId!.Value);
+        Assert.Equal(ProposalStatusConstants.Pending, damageProposal.Status);
+        Assert.Equal(75_000m, damageProposal.Amount);
+        Assert.Equal(1, damageProposal.Ticket.FacilityId);
+        Assert.Null(damageProposal.Ticket.AgreementId);
+
+        // Stage 2: Destination Facility Staff inspects new unit, captures baseline photo & issues fresh 6-digit PIN
+        var destQueueReady = await staffService.GetTransferHandoversAsync(21, 2);
+        Assert.Equal("awaiting_move_in", Assert.Single(destQueueReady).Stage);
+
+        var moveInResult = await staffService.ConfirmQrActionAsync(
+            21,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveIn,
+                TransferRequestId: created.Id,
+                Notes: "Ô kho mới sạch sẽ, đã giao PIN",
+                PhotoUrls: new List<string> { "/uploads/new-unit-clean.jpg" }));
+
+        Assert.True(moveInResult.Success);
+        Assert.Matches(@"^\d{6}$", moveInResult.IssuedPin ?? string.Empty);
 
         var updatedAgreement = await db.RentalAgreements.FindAsync(data.Agreement.Id);
         Assert.Equal(2, updatedAgreement!.FacilityId);
@@ -593,11 +652,19 @@ public class UnitTransferGroup1Tests
         var newUnit = await db.StorageUnits.FindAsync(data.CrossFacSameTierUnit.Id);
         Assert.Equal(StorageUnitStatusConstants.Occupied, newUnit!.PhysicalStatus);
 
-        var cred = await db.AccessCredentials.SingleAsync(c => c.AgreementId == data.Agreement.Id && c.CredentialType == CredentialTypeConstants.Pin);
-        Assert.NotEqual("INITIAL_DIGEST", cred.SecretDigest);
+        var activeCred = await db.AccessCredentials.SingleAsync(c => c.AgreementId == data.Agreement.Id && c.CredentialType == CredentialTypeConstants.Pin && c.Status == CredentialStatusConstants.Active);
+        Assert.NotEqual("INITIAL_DIGEST", activeCred.SecretDigest);
+        Assert.Equal(moveInResult.IssuedPin, PinProtectionHelper.Decrypt(activeCred.DisplayHint));
+        Assert.True(BCrypt.Net.BCrypt.Verify(moveInResult.IssuedPin!, activeCred.SecretDigest));
 
         var ticket = await db.SupportTickets.FindAsync(created.SupportTicketId!.Value);
         Assert.Equal(TicketStatusConstants.Resolved, ticket!.Status);
+
+        // Source-facility damage proposal remains Pending at Source Facility (not moved/resolved by destination move-in)
+        var damageProposalAfter = await db.TicketChargeProposals.Include(p => p.Ticket).SingleAsync(p => p.Id == moveOutResult.ChargeProposalId!.Value);
+        Assert.Equal(ProposalStatusConstants.Pending, damageProposalAfter.Status);
+        Assert.Equal(1, damageProposalAfter.Ticket.FacilityId);
+        Assert.Equal(TicketStatusConstants.PendingManagerReview, damageProposalAfter.Ticket.Status);
     }
 
     [Fact]
@@ -729,18 +796,43 @@ public class UnitTransferGroup1Tests
         });
 
         Assert.True(webhookResult.Processed);
-        Assert.Equal("transfer_confirmed", webhookResult.Action);
+        Assert.Equal("transfer_paid_awaiting_handover", webhookResult.Action);
 
         var transferAfterPay = await db.UnitTransferRequests.FindAsync(created.Id);
-        Assert.Equal(TransferRequestStatusConstants.Completed, transferAfterPay!.Status);
-        Assert.NotNull(transferAfterPay.CompletedAt);
+        Assert.Equal(TransferRequestStatusConstants.Paid, transferAfterPay!.Status);
+        Assert.Null(transferAfterPay.CompletedAt);
+        Assert.Equal(1, (await db.RentalAgreements.FindAsync(data.Agreement.Id))!.FacilityId);
+
+        // Complete 2-stage Staff handover (Source Staff move-out -> Destination Staff move-in)
+        var staffService = CreateStaffService(db);
+        var moveOutRes = await staffService.ConfirmQrActionAsync(
+            data.StaffFac1.Id,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveOut,
+                TransferRequestId: created.Id,
+                Notes: "Old unit verified clean"));
+        Assert.True(moveOutRes.Success);
+
+        var moveInRes = await staffService.ConfirmQrActionAsync(
+            21,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveIn,
+                TransferRequestId: created.Id,
+                Notes: "New unit handed over with PIN"));
+        Assert.True(moveInRes.Success);
+        Assert.Matches(@"^\d{6}$", moveInRes.IssuedPin ?? string.Empty);
+
+        var transferAfterHandover = await db.UnitTransferRequests.FindAsync(created.Id);
+        Assert.Equal(TransferRequestStatusConstants.Completed, transferAfterHandover!.Status);
+        Assert.NotNull(transferAfterHandover.CompletedAt);
 
         var updatedAgreement = await db.RentalAgreements.FindAsync(data.Agreement.Id);
         Assert.Equal(2, updatedAgreement!.FacilityId);
         Assert.Equal(1_400_000m, updatedAgreement.MonthlyRateSnapshot);
 
-        var updatedCred = await db.AccessCredentials.SingleAsync(c => c.AgreementId == data.Agreement.Id && c.CredentialType == CredentialTypeConstants.Pin);
+        var updatedCred = await db.AccessCredentials.SingleAsync(c => c.AgreementId == data.Agreement.Id && c.CredentialType == CredentialTypeConstants.Pin && c.Status == CredentialStatusConstants.Active);
         Assert.NotEqual("INITIAL_DIGEST", updatedCred.SecretDigest);
+        Assert.Equal(moveInRes.IssuedPin, PinProtectionHelper.Decrypt(updatedCred.DisplayHint));
 
         Assert.Equal(StorageUnitStatusConstants.Maintenance, (await db.StorageUnits.FindAsync(data.FromUnit.Id))!.PhysicalStatus);
         Assert.Equal(StorageUnitStatusConstants.Occupied, (await db.StorageUnits.FindAsync(data.CrossFacUpgradeUnit.Id))!.PhysicalStatus);
@@ -1017,7 +1109,7 @@ public class UnitTransferGroup1Tests
             approvedInvoiceId = inv.Id;
         }
 
-        // 6. SePay webhook after customer consent & Manager approval -> executes transfer
+        // 6. SePay webhook after customer consent & Manager approval -> Paid, awaiting 2-stage Staff handover
         var webhookReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
         {
             Content = JsonContent.Create(new SePayWebhookPayload
@@ -1033,13 +1125,45 @@ public class UnitTransferGroup1Tests
         var webhookResp = await client.SendAsync(webhookReq);
         webhookResp.EnsureSuccessStatusCode();
         var webhookBody = await webhookResp.Content.ReadFromJsonAsync<ApiResponse<SePayWebhookResultDto>>(JsonOpts);
-        Assert.Equal("transfer_confirmed", webhookBody!.Data!.Action);
+        Assert.Equal("transfer_paid_awaiting_handover", webhookBody!.Data!.Action);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ThreeKnightStorageDbContext>();
+            var paidTransfer = await db.UnitTransferRequests.FindAsync(createdDto.Id);
+            Assert.Equal(TransferRequestStatusConstants.Paid, paidTransfer!.Status);
+        }
+
+        // 7. Source facility staff/manager lists handover queue & confirms transfer_move_out
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+        var sourceHandovers = await client.GetFromJsonAsync<ApiResponse<IReadOnlyList<StaffTransferHandoverDto>>>("/api/staff/transfer-handovers?facilityId=1", JsonOpts);
+        Assert.Equal("awaiting_move_out", Assert.Single(sourceHandovers!.Data!).Stage);
+
+        var moveOutResp = await client.PostAsJsonAsync("/api/staff/qr/confirm-action", new StaffConfirmQrActionRequest(
+            ActionType: StaffActionConstants.TransferMoveOut,
+            TransferRequestId: createdDto.Id,
+            Notes: "Source unit verified empty"));
+        moveOutResp.EnsureSuccessStatusCode();
+
+        // 8. Destination facility staff/manager lists handover queue & confirms transfer_move_in -> issues new 6-digit PIN
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mgr2Token);
+        var destHandovers = await client.GetFromJsonAsync<ApiResponse<IReadOnlyList<StaffTransferHandoverDto>>>("/api/staff/transfer-handovers?facilityId=2", JsonOpts);
+        Assert.Equal("awaiting_move_in", Assert.Single(destHandovers!.Data!).Stage);
+
+        var moveInResp = await client.PostAsJsonAsync("/api/staff/qr/confirm-action", new StaffConfirmQrActionRequest(
+            ActionType: StaffActionConstants.TransferMoveIn,
+            TransferRequestId: createdDto.Id,
+            Notes: "Destination unit handed over"));
+        moveInResp.EnsureSuccessStatusCode();
+        var moveInBody = await moveInResp.Content.ReadFromJsonAsync<ApiResponse<StaffConfirmQrActionResultDto>>(JsonOpts);
+        Assert.Matches(@"^\d{6}$", moveInBody!.Data!.IssuedPin ?? string.Empty);
 
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ThreeKnightStorageDbContext>();
             var completedTransfer = await db.UnitTransferRequests.FindAsync(createdDto.Id);
             Assert.Equal(TransferRequestStatusConstants.Completed, completedTransfer!.Status);
+            Assert.Equal(2, (await db.RentalAgreements.FindAsync(500L))!.FacilityId);
         }
     }
 

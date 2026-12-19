@@ -10,8 +10,11 @@ using Microsoft.Extensions.DependencyInjection;
 using ThreeKnightStorage.Infrastructure.BackgroundJobs;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ThreeKnightStorage.Application.Settings;
 using ThreeKnightStorage.Contracts.Common;
 using ThreeKnightStorage.Contracts.Manager;
+using ThreeKnightStorage.Contracts.Staff;
 using ThreeKnightStorage.Domain.Constants;
 using ThreeKnightStorage.Domain.Entities;
 using ThreeKnightStorage.Domain.Errors;
@@ -990,10 +993,39 @@ public class ManagerRound2Tests
             10L,
             false);
 
-        Assert.Equal(TransferRequestStatusConstants.Completed, approveResult.Status);
+        // Cross-facility transfer now awaits 2-stage Staff physical handover (Source move-out -> Dest move-in)
+        Assert.Equal(TransferRequestStatusConstants.Approved, approveResult.Status);
+        Assert.Equal(1L, agreement.FacilityId);
+        Assert.Equal(StorageUnitStatusConstants.Reserved, targetUnit.PhysicalStatus);
+
+        var staffService = new FacilityStaffService(
+            db,
+            Options.Create(new PaymentSettings { SePay = new SePayConfig { InvoicePrefix = "DH" } }));
+
+        var moveOutRes = await staffService.ConfirmQrActionAsync(
+            10L,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveOut,
+                TransferRequestId: 930L,
+                Notes: "Source unit verified empty"));
+        Assert.True(moveOutRes.Success);
+        Assert.Equal(TransferRequestStatusConstants.MovedOutInTransit, transferReq.Status);
+        Assert.Equal(StorageUnitStatusConstants.Maintenance, fromUnit.PhysicalStatus);
+
+        var moveInRes = await staffService.ConfirmQrActionAsync(
+            10L,
+            new StaffConfirmQrActionRequest(
+                ActionType: StaffActionConstants.TransferMoveIn,
+                TransferRequestId: 930L,
+                Notes: "Destination unit handed over"));
+        Assert.True(moveInRes.Success);
+        Assert.Matches(@"^\d{6}$", moveInRes.IssuedPin ?? string.Empty);
+
+        Assert.Equal(TransferRequestStatusConstants.Completed, transferReq.Status);
         Assert.Equal(2L, agreement.FacilityId);
         Assert.Equal(2L, ticket.FacilityId);
         Assert.Equal(902L, ticket.StorageUnitId);
+        Assert.Equal(StorageUnitStatusConstants.Occupied, targetUnit.PhysicalStatus);
     }
 
     [Fact]

@@ -1090,6 +1090,26 @@ public partial class CustomerPaymentService : ICustomerPaymentService
             return;
         }
 
+        // Cross-facility transfers MUST go through 2-stage physical Staff handover:
+        // 1) Source Facility Staff verifies old unit condition & confirms move-out -> MovedOut_InTransit
+        // 2) Destination Facility Staff inspects/hands over new unit & issues fresh 6-digit PIN -> Completed
+        if (targetUnit.FacilityId != sourceFacilityId)
+        {
+            transfer.ToUnitId = targetUnit.Id;
+            transfer.ToUnit = targetUnit;
+            if (!string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Reserved, StringComparison.OrdinalIgnoreCase))
+            {
+                targetUnit.PhysicalStatus = StorageUnitStatusConstants.Reserved;
+                targetUnit.UpdatedAt = now;
+            }
+            transfer.Status = TransferRequestStatusConstants.Paid;
+            transfer.CompletedAt = null;
+            await _dbContext.SaveChangesAsync(ct);
+
+            await NotifyPaidTransferCompletedAsync(transfer, agreement, targetUnit, sourceFacilityId, ct);
+            return;
+        }
+
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var activeAlloc = agreement.UnitAllocations
             .FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active);
@@ -1502,7 +1522,9 @@ public partial class CustomerPaymentService : ICustomerPaymentService
                             await ExecutePaidUnitTransferAsync(transfer, now, cancellationToken);
                             transferAction = transfer.Status == TransferRequestStatusConstants.Completed
                                 ? "transfer_confirmed"
-                                : "transfer_paid_pending_unit";
+                                : transfer.Status == TransferRequestStatusConstants.Paid && transfer.ToUnitId.HasValue
+                                    ? "transfer_paid_awaiting_handover"
+                                    : "transfer_paid_pending_unit";
                         }
                     }
                 }

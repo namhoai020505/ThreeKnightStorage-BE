@@ -73,6 +73,11 @@ public interface IFacilityStaffService
         StaffConfirmQrActionRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<StaffTransferHandoverDto>> GetTransferHandoversAsync(
+        long employeeUserId,
+        long? facilityId = null,
+        CancellationToken cancellationToken = default);
+
     // V1 Flow 2 Counter Check-In & Handover
     Task<IReadOnlyList<StaffReservationLookupDto>> LookupReservationsV1Async(
         long employeeUserId,

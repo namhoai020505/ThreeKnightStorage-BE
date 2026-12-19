@@ -147,6 +147,22 @@ public class StaffController : ControllerBase
         return Ok(ApiResponse<StaffConfirmQrActionResultDto>.Ok(result, result.Message));
     }
 
+    /// <summary>
+    /// Lấy danh sách yêu cầu chuyển cơ sở cần bàn giao đi (tại cơ sở nguồn) hoặc bàn giao nhận kho mới (tại cơ sở đích).
+    /// </summary>
+    [HttpGet("transfer-handovers")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<StaffTransferHandoverDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTransferHandovers(
+        [FromQuery] long? facilityId,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(out var userId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify user identity from token."));
+
+        var list = await _staffService.GetTransferHandoversAsync(userId, facilityId, cancellationToken);
+        return Ok(ApiResponse<IReadOnlyList<StaffTransferHandoverDto>>.Ok(list, "Retrieved transfer handovers successfully."));
+    }
+
     // ==========================================
     // 🛠️ NHÓM 4: HỖ TRỢ TICKET VỀ LOGISTICS (Dọn dẹp, Sửa chữa, Kiểm tra kho)
     // ==========================================

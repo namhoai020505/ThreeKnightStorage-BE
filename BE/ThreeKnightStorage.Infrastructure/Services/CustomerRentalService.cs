@@ -79,7 +79,11 @@ public partial class CustomerRentalService : ICustomerRentalService
 
     private readonly NotificationSettings _notificationSettings;
 
+    private readonly IOtpService? _otpService;
 
+    private readonly IEmailService? _emailService;
+
+    private readonly OtpSettings _otpSettings;
 
     public CustomerRentalService(
 
@@ -103,7 +107,13 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         INotificationService? notificationService = null,
 
-        IOptions<NotificationSettings>? notificationOptions = null)
+        IOptions<NotificationSettings>? notificationOptions = null,
+
+        IOtpService? otpService = null,
+
+        IEmailService? emailService = null,
+
+        IOptions<OtpSettings>? otpOptions = null)
 
     {
 
@@ -128,6 +138,12 @@ public partial class CustomerRentalService : ICustomerRentalService
         _notificationService = notificationService;
 
         _notificationSettings = notificationOptions?.Value ?? new NotificationSettings();
+
+        _otpService = otpService;
+
+        _emailService = emailService;
+
+        _otpSettings = otpOptions?.Value ?? new OtpSettings();
 
     }
 
@@ -530,6 +546,275 @@ public partial class CustomerRentalService : ICustomerRentalService
             SuspendedReason = null
         };
 
+    }
+
+    public async Task<SendPinSecurityOtpResponse> SendPinSecurityOtpAsync(
+        long customerId,
+        long agreementId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_otpService == null || _emailService == null)
+        {
+            throw new AppException(ThreeKnightStorage.Domain.Common.Error.Failure(
+                "Rental.OtpServiceUnavailable",
+                "Dịch vụ gửi mã OTP qua email hiện chưa sẵn sàng. Vui lòng thử xác minh bằng CCCD hoặc mật khẩu."));
+        }
+
+        var agreement = await _dbContext.RentalAgreements
+            .Include(a => a.Invoices)
+            .Include(a => a.AccessCredentials)
+            .Include(a => a.Facility)
+            .FirstOrDefaultAsync(a => a.Id == agreementId && a.CustomerId == customerId, cancellationToken);
+
+        if (agreement is null)
+            throw AppException.FromError(RentalErrors.AgreementNotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var tz = TimeZoneHelper.ResolveTimeZone(agreement.Facility?.Timezone, _rentalSettings.DefaultTimezone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tz).DateTime);
+        var pinCred = agreement.AccessCredentials
+            .Where(c => c.CredentialType == CredentialTypeConstants.Pin && c.AuthorizedMemberId == null)
+            .OrderByDescending(c => c.Status == CredentialStatusConstants.Active)
+            .ThenByDescending(c => c.IssuedAt)
+            .FirstOrDefault();
+
+        var isOverdue = agreement.Invoices.Any(i => IsOverdueRentalDebt(i, today))
+            || string.Equals(agreement.Status, RentalAgreementStatusConstants.Overdue, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, "defaulted", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, RentalAgreementStatusConstants.Terminated, StringComparison.OrdinalIgnoreCase)
+            || pinCred?.Status == CredentialStatusConstants.Suspended;
+
+        if (isOverdue)
+            throw AppException.FromError(RentalErrors.AccessSuspendedDueToOverdue);
+
+        var user = await _dbContext.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == customerId, cancellationToken);
+        var profile = await _dbContext.CustomerProfiles
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.UserId == customerId, cancellationToken);
+
+        var email = user?.Email?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                "Rental.EmailUnavailable",
+                "Tài khoản chưa có email để nhận mã OTP xác minh."));
+        }
+
+        if (_otpService.IsInCooldown(email, OtpConstants.Purposes.PinSecurity))
+        {
+            var waitSec = _otpService.GetRemainingCooldownSeconds(email, OtpConstants.Purposes.PinSecurity);
+            throw AppException.FromError(AuthErrors.OtpCooldown(waitSec));
+        }
+
+        if (_otpService.HasExceededHourlyLimit(email, OtpConstants.Purposes.PinSecurity))
+        {
+            var waitMin = _otpService.GetRemainingHourlyWindowMinutes(email, OtpConstants.Purposes.PinSecurity);
+            throw AppException.FromError(AuthErrors.OtpHourlyLimitExceeded(
+                _otpSettings.GetEffectiveMaxRequestsPerHour(),
+                _otpSettings.GetEffectiveRateLimitWindowMinutes(),
+                waitMin));
+        }
+
+        var otpCode = _otpService.GenerateAndStoreOtp(email, OtpConstants.Purposes.PinSecurity);
+        var expiryMinutes = _otpSettings.GetEffectiveExpirationMinutes();
+        var cooldownSeconds = _otpSettings.GetEffectiveResendCooldownSeconds();
+
+        try
+        {
+            await _emailService.SendOtpEmailAsync(
+                email,
+                profile?.FullName ?? email,
+                otpCode,
+                expiryMinutes,
+                cancellationToken);
+        }
+        catch
+        {
+            _otpService.InvalidateOtp(email, OtpConstants.Purposes.PinSecurity);
+            throw;
+        }
+
+        _otpService.RecordRequestThrottle(email, OtpConstants.Purposes.PinSecurity);
+
+        return new SendPinSecurityOtpResponse(
+            MaskedEmail: MaskEmailAddress(email),
+            CooldownSeconds: cooldownSeconds,
+            ExpirationMinutes: expiryMinutes,
+            Message: $"Đã gửi mã OTP xác minh gồm 6 chữ số đến email {MaskEmailAddress(email)}.");
+    }
+
+    public async Task<RevealPinResponseDto> VerifyIdentityAndRevealPinAsync(
+        long customerId,
+        long agreementId,
+        VerifyPinIdentityRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var method = (request.Method ?? string.Empty).Trim().ToLowerInvariant();
+        if (method is not ("email_otp" or "cccd" or "password"))
+        {
+            throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                "Rental.InvalidVerificationMethod",
+                "Phương thức xác minh không hợp lệ. Vui lòng chọn OTP Email, CCCD hoặc Mật khẩu."));
+        }
+
+        var agreement = await _dbContext.RentalAgreements
+            .Include(a => a.Facility)
+            .Include(a => a.UnitAllocations).ThenInclude(ua => ua.StorageUnit)
+            .Include(a => a.AccessCredentials)
+            .Include(a => a.Invoices)
+            .FirstOrDefaultAsync(a => a.Id == agreementId && a.CustomerId == customerId, cancellationToken);
+
+        if (agreement is null)
+            throw AppException.FromError(RentalErrors.AgreementNotFound);
+
+        var now = DateTimeOffset.UtcNow;
+        var tz = TimeZoneHelper.ResolveTimeZone(agreement.Facility?.Timezone, _rentalSettings.DefaultTimezone);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tz).DateTime);
+
+        var pinCred = agreement.AccessCredentials
+            .Where(c => c.CredentialType == CredentialTypeConstants.Pin && c.AuthorizedMemberId == null)
+            .OrderByDescending(c => c.Status == CredentialStatusConstants.Active)
+            .ThenByDescending(c => c.IssuedAt)
+            .FirstOrDefault()
+            ?? agreement.AccessCredentials
+                .Where(c => c.CredentialType == CredentialTypeConstants.Pin)
+                .OrderByDescending(c => c.Status == CredentialStatusConstants.Active)
+                .ThenByDescending(c => c.IssuedAt)
+                .FirstOrDefault();
+
+        var isOverdue = agreement.Invoices.Any(i => IsOverdueRentalDebt(i, today))
+            || string.Equals(agreement.Status, RentalAgreementStatusConstants.Overdue, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, "defaulted", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, RentalAgreementStatusConstants.Terminated, StringComparison.OrdinalIgnoreCase)
+            || pinCred?.Status == CredentialStatusConstants.Suspended;
+
+        if (isOverdue)
+            throw AppException.FromError(RentalErrors.AccessSuspendedDueToOverdue);
+
+        var user = await _dbContext.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == customerId, cancellationToken);
+        var profile = await _dbContext.CustomerProfiles
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.UserId == customerId, cancellationToken);
+
+        if (method == "email_otp")
+        {
+            if (_otpService == null)
+            {
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Failure(
+                    "Rental.OtpServiceUnavailable",
+                    "Dịch vụ OTP hiện chưa sẵn sàng."));
+            }
+
+            var email = user?.Email?.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(email))
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation("Rental.EmailUnavailable", "Không tìm thấy email tài khoản."));
+
+            if (_otpService.IsLockedOut(email, OtpConstants.Purposes.PinSecurity))
+            {
+                var lockMin = _otpService.GetRemainingLockoutMinutes(email, OtpConstants.Purposes.PinSecurity);
+                throw AppException.FromError(AuthErrors.OtpLockedOut(lockMin));
+            }
+
+            var code = (request.OtpCode ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(code) || !_otpService.VerifyOtp(email, code, OtpConstants.Purposes.PinSecurity))
+            {
+                _otpService.RecordFailedAttempt(email, OtpConstants.Purposes.PinSecurity);
+                if (_otpService.HasExceededMaxAttempts(email, OtpConstants.Purposes.PinSecurity))
+                {
+                    var lockMin = _otpService.GetRemainingLockoutMinutes(email, OtpConstants.Purposes.PinSecurity);
+                    throw AppException.FromError(AuthErrors.OtpLockedOut(lockMin));
+                }
+
+                var remaining = _otpService.GetRemainingAttempts(email, OtpConstants.Purposes.PinSecurity);
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                    "Rental.InvalidPinOtp",
+                    $"Mã OTP không chính xác hoặc đã hết hạn (còn {remaining} lần thử)."));
+            }
+        }
+        else if (method == "cccd")
+        {
+            var inputCccd = (request.IdentityNumber ?? string.Empty).Trim();
+            var registeredCccd = (profile?.IdentityNumber ?? string.Empty).Trim();
+
+            if (string.IsNullOrWhiteSpace(registeredCccd))
+            {
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                    "Rental.CccdNotRegistered",
+                    "Tài khoản chưa đăng ký số CCCD. Vui lòng dùng xác minh qua OTP Email hoặc cập nhật CCCD trong Hồ sơ cá nhân."));
+            }
+
+            if (!Regex.IsMatch(inputCccd, @"^\d{12}$") || !string.Equals(inputCccd, registeredCccd, StringComparison.Ordinal))
+            {
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                    "Rental.CccdMismatch",
+                    "Số CCCD 12 chữ số không khớp với hồ sơ chủ hợp đồng."));
+            }
+        }
+        else // password
+        {
+            var rawPassword = request.Password ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawPassword)
+                || string.IsNullOrWhiteSpace(user?.PasswordHash)
+                || !BCrypt.Net.BCrypt.Verify(rawPassword, user.PasswordHash))
+            {
+                throw new AppException(ThreeKnightStorage.Domain.Common.Error.Validation(
+                    "Rental.InvalidAccountPassword",
+                    "Mật khẩu tài khoản không chính xác. Nếu bạn đăng nhập bằng Google, hãy chọn xác minh qua OTP Email hoặc CCCD."));
+            }
+        }
+
+        if (pinCred == null)
+        {
+            var generated = GenerateSecureNumericPin();
+            pinCred = new AccessCredential
+            {
+                AgreementId = agreement.Id,
+                CredentialType = CredentialTypeConstants.Pin,
+                SecretDigest = BCrypt.Net.BCrypt.HashPassword(generated),
+                DisplayHint = PinProtectionHelper.Encrypt(generated),
+                IssuedAt = now,
+                ExpiresAt = agreement.EndDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc),
+                Status = CredentialStatusConstants.Active,
+                CreatedAt = now
+            };
+            _dbContext.AccessCredentials.Add(pinCred);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var decryptedPin = PinProtectionHelper.Decrypt(pinCred.DisplayHint);
+        if (string.IsNullOrEmpty(decryptedPin))
+        {
+            decryptedPin = GenerateSecureNumericPin();
+            pinCred.SecretDigest = BCrypt.Net.BCrypt.HashPassword(decryptedPin);
+            pinCred.DisplayHint = PinProtectionHelper.Encrypt(decryptedPin);
+            pinCred.Status = CredentialStatusConstants.Active;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        var activeAlloc = agreement.UnitAllocations.FirstOrDefault(ua => ua.Status == AllocationStatusConstants.Active);
+        var unitCode = activeAlloc?.StorageUnit?.UnitCode ?? "N/A";
+
+        return new RevealPinResponseDto(
+            AgreementId: agreement.Id,
+            AgreementNo: agreement.AgreementNo,
+            UnitCode: unitCode,
+            KeypadPin: decryptedPin,
+            VerificationMethod: method,
+            Message: "Xác minh danh tính thành công.");
+    }
+
+    private static string MaskEmailAddress(string email)
+    {
+        var atIdx = email.IndexOf('@');
+        if (atIdx <= 1) return email;
+        var local = email[..atIdx];
+        var domain = email[atIdx..];
+        var visible = local.Length <= 3 ? local[..1] : local[..2];
+        return $"{visible}***{domain}";
     }
 
 

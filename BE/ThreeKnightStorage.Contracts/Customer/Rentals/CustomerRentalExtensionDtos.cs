@@ -195,3 +195,26 @@ public record TransferPreviewDto(
     string? CleaningFeePolicyStatus = null,
     IReadOnlyList<TransferFeeLineDto>? FeeLines = null
 );
+
+public record SendPinSecurityOtpResponse(
+    string MaskedEmail,
+    int CooldownSeconds,
+    int ExpirationMinutes,
+    string Message
+);
+
+public record VerifyPinIdentityRequest(
+    string Method,
+    string? OtpCode = null,
+    string? IdentityNumber = null,
+    string? Password = null
+);
+
+public record RevealPinResponseDto(
+    long AgreementId,
+    string AgreementNo,
+    string UnitCode,
+    string KeypadPin,
+    string VerificationMethod,
+    string Message
+);

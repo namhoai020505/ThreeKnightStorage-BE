@@ -1258,6 +1258,81 @@ public partial class FacilityManagerService : IFacilityManagerService
 
 
 
+            // Cross-facility transfer (even when 0 VND or pre-paid) requires 2-stage Staff handover:
+            // Source Staff verifies old unit move-out -> MovedOut_InTransit -> Destination Staff hands over new unit & PIN -> Completed.
+            var isCrossFacility = targetUnit.FacilityId != transferReq.Agreement.FacilityId;
+            if (isCrossFacility)
+            {
+                var prevTargetStatusCross = targetUnit.PhysicalStatus;
+                if (!string.Equals(targetUnit.PhysicalStatus, StorageUnitStatusConstants.Reserved, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetUnit.PhysicalStatus = StorageUnitStatusConstants.Reserved;
+                    targetUnit.UpdatedAt = now;
+                    _dbContext.UnitStatusHistories.Add(new UnitStatusHistory
+                    {
+                        StorageUnitId = targetUnit.Id,
+                        OldStatus = prevTargetStatusCross,
+                        NewStatus = StorageUnitStatusConstants.Reserved,
+                        Reason = $"Manager approved cross-facility transfer #{transferReq.Id}; holding target unit awaiting 2-stage staff handover.",
+                        ChangedBy = currentUserId,
+                        ChangedAt = now
+                    });
+                }
+
+                transferReq.ToUnitId = targetUnit.Id;
+                transferReq.ToUnit = targetUnit;
+                transferReq.Status = currentStatus == TransferRequestStatusConstants.Paid
+                    ? TransferRequestStatusConstants.Paid
+                    : TransferRequestStatusConstants.Approved;
+                transferReq.ReviewedBy = currentUserId;
+                transferReq.ReviewedAt = now;
+                var crossApprovedNote = !string.IsNullOrWhiteSpace(request.ReviewNotes)
+                    ? $"{transferReq.Reason} | Phê duyệt: {request.ReviewNotes}"
+                    : transferReq.Reason;
+                transferReq.Reason = crossApprovedNote.Length <= 255 ? crossApprovedNote : crossApprovedNote[..255];
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+
+                await NotifyTransferApprovedAsync(transferReq, targetUnit, isPaymentSettled: true, cancellationToken);
+
+                return new ManagerTransferRequestDto
+                {
+                    Id = transferReq.Id,
+                    AgreementId = transferReq.AgreementId,
+                    AgreementNo = transferReq.Agreement.AgreementNo,
+                    CustomerId = transferReq.Agreement.CustomerId,
+                    CustomerName = transferReq.Agreement.Customer.FullName,
+                    CustomerPhone = transferReq.Agreement.Customer.User.PhoneNumber ?? string.Empty,
+                    FromUnitId = transferReq.FromUnitId,
+                    FromUnitCode = transferReq.FromUnit.UnitCode,
+                    RequestedUnitTypeId = transferReq.RequestedUnitTypeId,
+                    RequestedUnitTypeName = transferReq.RequestedUnitType.Name,
+                    RequestedFacilityId = transferReq.RequestedFacilityId,
+                    ToUnitId = transferReq.ToUnitId,
+                    ToUnitCode = targetUnit.UnitCode,
+                    MoveOutDate = transferReq.MoveOutDate,
+                    MoveInDate = transferReq.MoveInDate,
+                    DiffRentAmount = transferReq.DiffRentAmount,
+                    DiffDepositAmount = transferReq.DiffDepositAmount,
+                    ProcessingFee = transferReq.ProcessingFee,
+                    CleaningFee = transferReq.CleaningFee,
+                    ShippingFee = 0m,
+                    TotalPaidAmount = transferReq.TotalPaidAmount,
+                    Reason = transferReq.Reason,
+                    Status = transferReq.Status,
+                    RequestedBy = transferReq.RequestedBy,
+                    SupportTicketId = transferReq.SupportTicketId,
+                    SupportTicketNo = transferReq.SupportTicket?.TicketNo,
+                    TransferType = transferReq.TransferType,
+                    AppliedPolicyVersionId = transferReq.AppliedPolicyVersionId,
+                    CustomerAcceptedAt = transferReq.CustomerAcceptedAt,
+                    ReviewedBy = transferReq.ReviewedBy,
+                    ReviewedAt = transferReq.ReviewedAt,
+                    CreatedAt = transferReq.CreatedAt
+                };
+            }
+
             var activeAlloc = await _dbContext.UnitAllocations
 
                 .Where(ua => ua.AgreementId == transferReq.AgreementId && ua.Status == AllocationStatusConstants.Active)

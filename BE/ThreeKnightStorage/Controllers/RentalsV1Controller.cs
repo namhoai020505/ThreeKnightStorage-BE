@@ -70,6 +70,36 @@ public sealed class RentalsV1Controller(
         return Ok(ApiResponse<AccessCredentialDto>.Ok(result, "Access credentials retrieved successfully."));
     }
 
+    [HttpPost("api/v1/rentals/{agreementId:long}/pin/send-otp")]
+    [ProducesResponseType(typeof(ApiResponse<SendPinSecurityOtpResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SendPinSecurityOtp(long agreementId, CancellationToken ct)
+    {
+        if (!TryGetCustomerId(out var customerId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
+
+        var result = await rentalService.SendPinSecurityOtpAsync(customerId, agreementId, ct);
+        return Ok(ApiResponse<SendPinSecurityOtpResponse>.Ok(result, result.Message));
+    }
+
+    [HttpPost("api/v1/rentals/{agreementId:long}/pin/verify-identity")]
+    [ProducesResponseType(typeof(ApiResponse<RevealPinResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> VerifyPinIdentityAndReveal(
+        long agreementId,
+        [FromBody] VerifyPinIdentityRequest request,
+        CancellationToken ct)
+    {
+        if (!TryGetCustomerId(out var customerId))
+            return Unauthorized(ApiResponse.Fail("Cannot identify customer identity from token.", "Auth.UserTokenInvalid"));
+
+        var result = await rentalService.VerifyIdentityAndRevealPinAsync(customerId, agreementId, request, ct);
+        return Ok(ApiResponse<RevealPinResponseDto>.Ok(result, result.Message));
+    }
+
     [HttpPut("api/v1/rentals/{agreementId:long}/pin")]
     [ProducesResponseType(typeof(ApiResponse<ChangePinResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status403Forbidden)]

@@ -199,7 +199,10 @@ public record StaffConfirmQrActionRequest(
     long? TransferRequestId = null,
     long? MoveOutId = null,
     long? UnitId = null,
-    string? Notes = null
+    string? Notes = null,
+    bool HasDamage = false,
+    decimal? DamageCost = null,
+    IReadOnlyList<string>? PhotoUrls = null
 );
 
 public record StaffConfirmQrActionResultDto(
@@ -209,7 +212,36 @@ public record StaffConfirmQrActionResultDto(
     long? AgreementId,
     string? AgreementStatus,
     long? UnitId,
-    string? UnitStatus
+    string? UnitStatus,
+    string? IssuedPin = null,
+    long? ChargeProposalId = null
+);
+
+public record StaffTransferHandoverDto(
+    long TransferId,
+    long AgreementId,
+    string AgreementNo,
+    long CustomerId,
+    string CustomerName,
+    string? CustomerPhone,
+    long SourceFacilityId,
+    string SourceFacilityName,
+    long FromUnitId,
+    string FromUnitCode,
+    long TargetFacilityId,
+    string TargetFacilityName,
+    long? ToUnitId,
+    string? ToUnitCode,
+    string? RequestedUnitTypeName,
+    DateOnly MoveOutDate,
+    DateOnly MoveInDate,
+    string Status,
+    string Stage, // "awaiting_move_out" | "in_transit_outbound" | "awaiting_move_in" | "waiting_source_move_out" | "completed"
+    long? SupportTicketId,
+    decimal TotalPaidAmount,
+    string? Reason,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? CompletedAt
 );
 
 // ==========================================

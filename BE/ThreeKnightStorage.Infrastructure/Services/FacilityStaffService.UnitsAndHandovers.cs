@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using ThreeKnightStorage.Application.Interfaces;
@@ -909,26 +910,127 @@ public partial class FacilityStaffService : IFacilityStaffService
             if (!isReadyForMoveOut)
                 throw AppException.FromError(StaffErrors.TransferNotReady);
 
+            var moveOutPhotos = request.PhotoUrls != null && request.PhotoUrls.Count > 0
+                ? ValidateInspectionPhotos(
+                    request.PhotoUrls,
+                    isRequired: false,
+                    minRequiredCount: 0,
+                    StaffErrors.DamageEvidencePhotosRequired)
+                : new List<string>();
+
             transfer.Status = TransferRequestStatusConstants.MovedOutInTransit;
 
-            // Free origin unit and create cleaning ticket
+            long? createdChargeProposalId = null;
+
+            // Free origin unit, log transfer move-out inspection, and create cleaning ticket
             var fromUnit = await _dbContext.StorageUnits.FindAsync(new object[] { transfer.FromUnitId }, cancellationToken);
             if (fromUnit != null)
             {
                 fromUnit.PhysicalStatus = StorageUnitStatusConstants.Maintenance;
                 fromUnit.UpdatedAt = now;
 
+                var hasDamage = request.HasDamage || (request.DamageCost.HasValue && request.DamageCost.Value > 0m);
+                var damageAmount = hasDamage ? Math.Max(0m, request.DamageCost ?? 0m) : 0m;
+
+                var moveOutInspection = new Inspection
+                {
+                    FacilityId = fromUnit.FacilityId,
+                    StorageUnitId = fromUnit.Id,
+                    AgreementId = transfer.AgreementId,
+                    InspectedBy = employeeUserId,
+                    InspectionType = InspectionTypeConstants.Transfer,
+                    Status = InspectionStatusConstants.Completed,
+                    OverallCondition = hasDamage ? OverallConditionConstants.Damaged : OverallConditionConstants.Good,
+                    Summary = string.IsNullOrWhiteSpace(request.Notes)
+                        ? (hasDamage ? $"Phát hiện hư hại kho cũ {fromUnit.UnitCode} khi dọn chuyển cơ sở." : $"Nghiệm thu kho cũ {fromUnit.UnitCode} đạt yêu cầu khi chuyển cơ sở.")
+                        : request.Notes.Trim()[..Math.Min(request.Notes.Trim().Length, 255)],
+                    InspectedAt = now,
+                    CreatedAt = now
+                };
+                _dbContext.Inspections.Add(moveOutInspection);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                foreach (var photoUrl in moveOutPhotos)
+                {
+                    _dbContext.InspectionItems.Add(new InspectionItem
+                    {
+                        InspectionId = moveOutInspection.Id,
+                        ItemName = hasDamage ? $"Bằng chứng hư hại kho cũ {fromUnit.UnitCode}" : $"Hiện trạng kho cũ {fromUnit.UnitCode}",
+                        Condition = hasDamage ? InspectionItemConditionConstants.Damaged : InspectionItemConditionConstants.Good,
+                        PhotoUrl = photoUrl,
+                        ChargeAmount = 0m
+                    });
+                }
+
+                if (damageAmount > 0m)
+                {
+                    // Always create a dedicated source-facility damage ticket (AgreementId = null) so
+                    // moving the agreement to the destination facility at transfer_move_in never relocates
+                    // or prematurely resolves the pending damage proposal awaiting Source Manager review.
+                    var damageTicket = new SupportTicket
+                    {
+                        TicketNo = TicketConstants.GenerateTicketNo(),
+                        CustomerId = transfer.Agreement.CustomerId,
+                        FacilityId = fromUnit.FacilityId,
+                        AgreementId = null,
+                        StorageUnitId = fromUnit.Id,
+                        Category = TicketCategoryConstants.Unit,
+                        Priority = TicketPriorityConstants.High,
+                        Subject = $"Hư hại kho cũ {fromUnit.UnitCode} khi chuyển cơ sở #{transfer.Id} (HĐ {transfer.Agreement.AgreementNo})",
+                        Description = string.IsNullOrWhiteSpace(request.Notes)
+                            ? $"Nhân viên phát hiện hư hại tại ô kho cũ {fromUnit.UnitCode} khi khách dọn chuyển cơ sở."
+                            : request.Notes.Trim()[..Math.Min(request.Notes.Trim().Length, 255)],
+                        Status = TicketStatusConstants.PendingManagerReview,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    _dbContext.SupportTickets.Add(damageTicket);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    var damageTicketId = damageTicket.Id;
+
+                    var proposal = new TicketChargeProposal
+                    {
+                        TicketId = damageTicketId,
+                        ProposedBy = employeeUserId,
+                        Description = string.IsNullOrWhiteSpace(request.Notes)
+                            ? $"Phụ phí hư hại kho cũ {fromUnit.UnitCode} khi chuyển cơ sở #{transfer.Id}"
+                            : $"Hư hại kho cũ {fromUnit.UnitCode} (Chuyển cơ sở #{transfer.Id}): {request.Notes.Trim()}",
+                        Amount = damageAmount,
+                        Status = ProposalStatusConstants.Pending,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    _dbContext.TicketChargeProposals.Add(proposal);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    createdChargeProposalId = proposal.Id;
+
+                    foreach (var photoUrl in moveOutPhotos)
+                    {
+                        _dbContext.TicketAttachments.Add(new TicketAttachment
+                        {
+                            TicketId = damageTicketId,
+                            UploadedBy = employeeUserId,
+                            FileName = "transfer_moveout_damage.jpg",
+                            ObjectUrl = photoUrl,
+                            MimeType = "image/jpeg",
+                            FileSizeBytes = 1024,
+                            CreatedAt = now
+                        });
+                    }
+                }
+
+                // Keep cleaning ticket scoped to source facility (AgreementId = null so moving agreement to destination facility doesn't relocate cleaning work)
                 var cleaningTicket = new SupportTicket
                 {
                     TicketNo = TicketConstants.GenerateTicketNo(),
                     CustomerId = transfer.Agreement.CustomerId,
                     FacilityId = fromUnit.FacilityId,
-                    AgreementId = transfer.AgreementId,
+                    AgreementId = null,
                     StorageUnitId = fromUnit.Id,
                     Category = MaintenanceCategoryConstants.Cleaning,
                     Priority = TicketPriorityConstants.Normal,
                     Subject = $"Dọn vệ sinh ô kho {fromUnit.UnitCode} sau khi khách dọn đi",
-                    Description = $"Khách hàng đã hoàn tất dọn kho để chuyển cơ sở. Nhân viên cần kiểm tra hiện trạng và dọn dẹp sạch sẽ ô kho {fromUnit.UnitCode}.",
+                    Description = $"Khách hàng đã hoàn tất dọn kho để chuyển cơ sở (HĐ {transfer.Agreement.AgreementNo}). Nhân viên cần kiểm tra hiện trạng và dọn dẹp sạch sẽ ô kho {fromUnit.UnitCode}.",
                     Status = TicketStatusConstants.Open,
                     CreatedAt = now,
                     UpdatedAt = now
@@ -946,16 +1048,47 @@ public partial class FacilityStaffService : IFacilityStaffService
                 alloc.EndedAt = now;
             }
 
+            // Suspend old unit PIN while customer is in transit to destination facility
+            var oldPins = await _dbContext.AccessCredentials
+                .Where(c => c.AgreementId == transfer.AgreementId
+                         && c.CredentialType == CredentialTypeConstants.Pin
+                         && c.Status == CredentialStatusConstants.Active)
+                .ToListAsync(cancellationToken);
+            foreach (var oldPin in oldPins)
+            {
+                oldPin.Status = CredentialStatusConstants.Suspended;
+            }
+
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await DispatchStaffUserNotificationOrFallbackAsync(
+                transfer.Agreement.CustomerId,
+                NotificationTemplateCodes.TransferApprovedCustomer,
+                _notificationSettings.NotifySourceFacilityOnTransfer,
+                new Dictionary<string, string?>
+                {
+                    ["AgreementNo"] = transfer.Agreement.AgreementNo,
+                    ["TransferId"] = transfer.Id.ToString(),
+                    ["FromUnitCode"] = fromUnit?.UnitCode ?? string.Empty
+                },
+                new { transferId = transfer.Id, agreementId = transfer.AgreementId, status = transfer.Status },
+                $"transfer-moveout-{transfer.Id}",
+                $"Đã xác nhận dọn khỏi kho {fromUnit?.UnitCode}",
+                $"Nhân viên cơ sở nguồn đã xác nhận bạn dọn khỏi kho {fromUnit?.UnitCode}. Vui lòng di chuyển sang cơ sở đích để nhận ô kho và mã PIN mới.",
+                cancellationToken);
 
             result = new StaffConfirmQrActionResultDto(
                 Success: true,
                 ActionType: StaffActionConstants.TransferMoveOut,
-                Message: "Đã xác nhận dọn kho chuyển cơ sở. Trạng thái chuyển sang MovedOut_InTransit, đã nhả kho và tạo ticket dọn vệ sinh.",
+                Message: createdChargeProposalId.HasValue
+                    ? "Đã xác nhận dọn kho chuyển cơ sở (MovedOut_InTransit), tạo ticket vệ sinh và gửi đề xuất phụ phí hư hại cho Quản lý duyệt."
+                    : "Đã xác nhận dọn kho chuyển cơ sở. Trạng thái chuyển sang MovedOut_InTransit, đã nhả kho cũ và tạo ticket dọn vệ sinh.",
                 AgreementId: transfer.AgreementId,
                 AgreementStatus: transfer.Agreement.Status,
                 UnitId: fromUnit?.Id,
-                UnitStatus: fromUnit?.PhysicalStatus
+                UnitStatus: fromUnit?.PhysicalStatus,
+                IssuedPin: null,
+                ChargeProposalId: createdChargeProposalId
             );
         }
 
@@ -991,6 +1124,14 @@ public partial class FacilityStaffService : IFacilityStaffService
             await ResolveFacilityIdAsync(employeeUserId, transfer.RequestedFacilityId, cancellationToken);
             if (transfer.Status != TransferRequestStatusConstants.MovedOutInTransit)
                 throw AppException.FromError(StaffErrors.TransferNotReady);
+
+            var moveInPhotos = request.PhotoUrls != null && request.PhotoUrls.Count > 0
+                ? ValidateInspectionPhotos(
+                    request.PhotoUrls,
+                    isRequired: false,
+                    minRequiredCount: 0,
+                    StaffErrors.HandoverConditionPhotosRequired)
+                : new List<string>();
 
             StorageUnit? toUnit = transfer.ToUnit;
             if (toUnit == null && unitId.HasValue)
@@ -1072,7 +1213,8 @@ public partial class FacilityStaffService : IFacilityStaffService
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            // Step 3: Occupy target unit, insert new UnitAllocation, and re-attach linked tickets
+            // Step 3: Occupy target unit, insert new UnitAllocation, pre-handover Inspection + HandoverRecord, and issue fresh 6-digit PIN
+            string? issuedPin = null;
             if (toUnit != null && transfer.Agreement != null)
             {
                 toUnit.PhysicalStatus = StorageUnitStatusConstants.Occupied;
@@ -1085,7 +1227,7 @@ public partial class FacilityStaffService : IFacilityStaffService
                 }
                 var allocEnd = transfer.Agreement.EndDate > allocStart ? transfer.Agreement.EndDate : allocStart.AddDays(1);
 
-                _dbContext.UnitAllocations.Add(new UnitAllocation
+                var newAlloc = new UnitAllocation
                 {
                     StorageUnitId = toUnit.Id,
                     AgreementId = transfer.AgreementId,
@@ -1093,6 +1235,79 @@ public partial class FacilityStaffService : IFacilityStaffService
                     AllocationStartDate = allocStart,
                     AllocationEndDate = allocEnd,
                     Status = AllocationStatusConstants.Active,
+                    CreatedAt = now
+                };
+                _dbContext.UnitAllocations.Add(newAlloc);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                var moveInInspection = new Inspection
+                {
+                    FacilityId = toUnit.FacilityId,
+                    StorageUnitId = toUnit.Id,
+                    AgreementId = transfer.AgreementId,
+                    InspectedBy = employeeUserId,
+                    InspectionType = InspectionTypeConstants.CheckIn,
+                    Status = InspectionStatusConstants.Completed,
+                    OverallCondition = OverallConditionConstants.Good,
+                    Summary = string.IsNullOrWhiteSpace(request.Notes)
+                        ? $"Bàn giao ô kho mới {toUnit.UnitCode} sau chuyển cơ sở #{transfer.Id}."
+                        : request.Notes.Trim()[..Math.Min(request.Notes.Trim().Length, 255)],
+                    InspectedAt = now,
+                    CreatedAt = now
+                };
+                _dbContext.Inspections.Add(moveInInspection);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                foreach (var photoUrl in moveInPhotos)
+                {
+                    _dbContext.InspectionItems.Add(new InspectionItem
+                    {
+                        InspectionId = moveInInspection.Id,
+                        ItemName = $"Hiện trạng kho mới {toUnit.UnitCode} trước bàn giao",
+                        Condition = InspectionItemConditionConstants.Good,
+                        PhotoUrl = photoUrl,
+                        ChargeAmount = 0m
+                    });
+                }
+
+                _dbContext.HandoverRecords.Add(new HandoverRecord
+                {
+                    AgreementId = transfer.AgreementId,
+                    UnitAllocationId = newAlloc.Id,
+                    InspectionId = moveInInspection.Id,
+                    HandledBy = employeeUserId,
+                    HandoverType = HandoverTypeConstants.Transfer,
+                    CustomerSignedAt = now,
+                    StaffSignedAt = now,
+                    Notes = string.IsNullOrWhiteSpace(request.Notes)
+                        ? $"Bàn giao kho mới {toUnit.UnitCode} tại cơ sở đích (Chuyển kho #{transfer.Id})."
+                        : request.Notes.Trim()[..Math.Min(request.Notes.Trim().Length, 255)],
+                    CreatedAt = now
+                });
+
+                // Revoke old PINs and issue a fresh 6-digit PIN for the new unit
+                var stalePins = await _dbContext.AccessCredentials
+                    .Where(c => c.AgreementId == transfer.AgreementId
+                             && c.CredentialType == CredentialTypeConstants.Pin
+                             && (c.Status == CredentialStatusConstants.Active || c.Status == CredentialStatusConstants.Suspended))
+                    .ToListAsync(cancellationToken);
+                foreach (var stale in stalePins)
+                {
+                    stale.Status = CredentialStatusConstants.Revoked;
+                    stale.RevokedAt = now;
+                }
+
+                issuedPin = RandomNumberGenerator.GetInt32(100000, 1000000).ToString("D6");
+                _dbContext.AccessCredentials.Add(new AccessCredential
+                {
+                    AgreementId = transfer.AgreementId,
+                    CredentialType = CredentialTypeConstants.Pin,
+                    SecretDigest = BCrypt.Net.BCrypt.HashPassword(issuedPin),
+                    DisplayHint = PinProtectionHelper.Encrypt(issuedPin),
+                    IssuedAt = now,
+                    ExpiresAt = transfer.Agreement.EndDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc),
+                    Status = CredentialStatusConstants.Active,
+                    IssuedBy = employeeUserId,
                     CreatedAt = now
                 });
 
@@ -1103,6 +1318,10 @@ public partial class FacilityStaffService : IFacilityStaffService
             {
                 foreach (var ticket in linkedTickets)
                 {
+                    // Keep source-facility cleaning tickets detached at the source facility
+                    if (string.Equals(ticket.Category, MaintenanceCategoryConstants.Cleaning, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
                     ticket.AgreementId = transfer.AgreementId;
                     ticket.FacilityId = transfer.RequestedFacilityId;
                     if (ticket.StorageUnitId != null)
@@ -1114,14 +1333,59 @@ public partial class FacilityStaffService : IFacilityStaffService
                 await _dbContext.SaveChangesAsync(cancellationToken);
             }
 
+            if (transfer.SupportTicketId.HasValue)
+            {
+                var transferTicket = await _dbContext.SupportTickets
+                    .FirstOrDefaultAsync(t => t.Id == transfer.SupportTicketId.Value, cancellationToken);
+                if (transferTicket != null && transferTicket.Status is not (TicketStatusConstants.Resolved or TicketStatusConstants.Closed or TicketStatusConstants.Cancelled))
+                {
+                    transferTicket.Status = TicketStatusConstants.Resolved;
+                    transferTicket.ResolvedAt = now;
+                    transferTicket.Resolution = $"Đã hoàn tất bàn giao ô kho mới {toUnit?.UnitCode} tại cơ sở đích (Yêu cầu #{transfer.Id}).";
+                    transferTicket.UpdatedAt = now;
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+            }
+
+            if (transfer.Agreement != null && toUnit != null)
+            {
+                if (_realtimeNotifier != null)
+                {
+                    await _realtimeNotifier.SendUnitStatusChangeAsync(toUnit.FacilityId, new
+                    {
+                        unitId = toUnit.Id,
+                        unitCode = toUnit.UnitCode,
+                        physicalStatus = toUnit.PhysicalStatus,
+                        agreementId = transfer.AgreementId
+                    });
+                }
+
+                await DispatchStaffUserNotificationOrFallbackAsync(
+                    transfer.Agreement.CustomerId,
+                    NotificationTemplateCodes.CheckInCompleted,
+                    _notificationSettings.NotifyOnCheckInCompleted,
+                    new Dictionary<string, string?>
+                    {
+                        ["UnitCode"] = toUnit.UnitCode,
+                        ["AgreementNo"] = transfer.Agreement.AgreementNo,
+                        ["FacilityName"] = string.Empty
+                    },
+                    new { transferId = transfer.Id, agreementId = transfer.AgreementId, unitId = toUnit.Id, unitCode = toUnit.UnitCode },
+                    $"transfer-movein-{transfer.Id}",
+                    $"Hoàn tất nhận kho mới {toUnit.UnitCode}",
+                    $"Bạn đã hoàn tất bàn giao ô kho {toUnit.UnitCode} tại cơ sở mới. Mã PIN 6 số mới đã được kích hoạt (xem tại mục Mã PIN mở kho).",
+                    cancellationToken);
+            }
+
             result = new StaffConfirmQrActionResultDto(
                 Success: true,
                 ActionType: StaffActionConstants.TransferMoveIn,
-                Message: "Đã hoàn tất nhận ô kho tại cơ sở mới khi chuyển kho.",
+                Message: "Đã hoàn tất bàn giao ô kho mới tại cơ sở đích và cấp mã PIN 6 số mới cho khách hàng.",
                 AgreementId: transfer.AgreementId,
                 AgreementStatus: transfer.Agreement?.Status ?? RentalAgreementStatusConstants.Active,
                 UnitId: toUnit?.Id,
-                UnitStatus: toUnit?.PhysicalStatus
+                UnitStatus: toUnit?.PhysicalStatus,
+                IssuedPin: issuedPin
             );
         }
 
@@ -1320,4 +1584,107 @@ public partial class FacilityStaffService : IFacilityStaffService
         throw;
     }
 }
+
+    public async Task<IReadOnlyList<StaffTransferHandoverDto>> GetTransferHandoversAsync(
+        long employeeUserId,
+        long? facilityId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var resolvedFacilityId = await EnsureStrictFacilityAccessAsync(employeeUserId, facilityId, cancellationToken);
+
+        var rows = await _dbContext.UnitTransferRequests
+            .AsNoTracking()
+            .Include(t => t.Agreement)
+                .ThenInclude(a => a.Customer)
+                    .ThenInclude(c => c.User)
+            .Include(t => t.FromUnit)
+                .ThenInclude(u => u.Facility)
+            .Include(t => t.ToUnit)
+                .ThenInclude(u => u!.Facility)
+            .Include(t => t.RequestedUnitType)
+            .Where(t => t.FromUnit != null
+                     && t.RequestedFacilityId > 0
+                     && t.FromUnit.FacilityId != t.RequestedFacilityId
+                     && (t.FromUnit.FacilityId == resolvedFacilityId || t.RequestedFacilityId == resolvedFacilityId)
+                     && (t.Status == TransferRequestStatusConstants.Paid
+                         || t.Status == TransferRequestStatusConstants.Approved
+                         || t.Status == TransferRequestStatusConstants.Scheduled
+                         || t.Status == TransferRequestStatusConstants.MovedOutInTransit
+                         || t.Status == TransferRequestStatusConstants.Completed))
+            .OrderByDescending(t => t.CreatedAt)
+            .Take(50)
+            .ToListAsync(cancellationToken);
+
+        var missingFacilityIds = rows
+            .Select(r => r.RequestedFacilityId)
+            .Distinct()
+            .ToList();
+        var facilityNames = missingFacilityIds.Count > 0
+            ? await _dbContext.Facilities
+                .AsNoTracking()
+                .Where(f => missingFacilityIds.Contains(f.Id))
+                .ToDictionaryAsync(f => f.Id, f => f.Name, cancellationToken)
+            : new Dictionary<long, string>();
+
+        return rows
+            .Select(t =>
+            {
+                var isSource = t.FromUnit.FacilityId == resolvedFacilityId;
+                var isReadyForMoveOut = t.Status == TransferRequestStatusConstants.Scheduled
+                    || t.Status == TransferRequestStatusConstants.Approved
+                    || (t.Status == TransferRequestStatusConstants.Paid && t.ReviewedAt.HasValue);
+
+                string stage;
+                if (t.Status == TransferRequestStatusConstants.Completed)
+                    stage = "completed";
+                else if (isSource && isReadyForMoveOut)
+                    stage = "awaiting_move_out";
+                else if (isSource && t.Status == TransferRequestStatusConstants.MovedOutInTransit)
+                    stage = "in_transit_outbound";
+                else if (!isSource && t.Status == TransferRequestStatusConstants.MovedOutInTransit)
+                    stage = "awaiting_move_in";
+                else
+                    stage = "waiting_source_move_out";
+
+                var targetFacName = t.ToUnit?.Facility?.Name
+                    ?? facilityNames.GetValueOrDefault(t.RequestedFacilityId, $"Cơ sở #{t.RequestedFacilityId}");
+
+                return new StaffTransferHandoverDto(
+                    TransferId: t.Id,
+                    AgreementId: t.AgreementId,
+                    AgreementNo: t.Agreement?.AgreementNo ?? $"#{t.AgreementId}",
+                    CustomerId: t.Agreement?.CustomerId ?? t.RequestedBy,
+                    CustomerName: t.Agreement?.Customer?.FullName ?? "Khách hàng",
+                    CustomerPhone: t.Agreement?.Customer?.User?.PhoneNumber,
+                    SourceFacilityId: t.FromUnit.FacilityId,
+                    SourceFacilityName: t.FromUnit.Facility?.Name ?? $"Cơ sở #{t.FromUnit.FacilityId}",
+                    FromUnitId: t.FromUnitId,
+                    FromUnitCode: t.FromUnit.UnitCode,
+                    TargetFacilityId: t.RequestedFacilityId,
+                    TargetFacilityName: targetFacName,
+                    ToUnitId: t.ToUnitId,
+                    ToUnitCode: t.ToUnit?.UnitCode,
+                    RequestedUnitTypeName: t.RequestedUnitType?.Name,
+                    MoveOutDate: t.MoveOutDate,
+                    MoveInDate: t.MoveInDate,
+                    Status: t.Status,
+                    Stage: stage,
+                    SupportTicketId: t.SupportTicketId,
+                    TotalPaidAmount: t.TotalPaidAmount,
+                    Reason: t.Reason,
+                    CreatedAt: t.CreatedAt,
+                    CompletedAt: t.CompletedAt
+                );
+            })
+            .OrderBy(item => item.Stage switch
+            {
+                "awaiting_move_out" => 0,
+                "awaiting_move_in" => 1,
+                "in_transit_outbound" => 2,
+                "waiting_source_move_out" => 3,
+                _ => 4
+            })
+            .ThenByDescending(item => item.CreatedAt)
+            .ToList();
+    }
 }
