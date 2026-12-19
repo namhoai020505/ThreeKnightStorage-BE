@@ -71,7 +71,9 @@ public record RenewAgreementResponseDto(
     DateOnly? RequestedEndDate = null,
     decimal OverdueLateFeeAmount = 0m,
     decimal TotalDueAmount = 0m,
-    bool CheckoutRequired = true
+    bool CheckoutRequired = true,
+    decimal DiscountAmount = 0m,
+    string? AppliedPromotionCode = null
 );
 
 public record CreateAuthorizedMemberRequest(

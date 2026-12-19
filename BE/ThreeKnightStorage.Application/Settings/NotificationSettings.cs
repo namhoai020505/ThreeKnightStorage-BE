@@ -21,15 +21,15 @@ public class NotificationSettings
     public string DateFormat { get; set; } = NotificationDefaults.DefaultDateFormat;
     public string CurrencySuffix { get; set; } = NotificationDefaults.DefaultCurrencySuffix;
 
-    // Customer pricing/fee/promo broadcasts are OFF by default (team rule: update DB silently without spamming customers).
-    // If explicitly re-enabled via configuration, scope strictly to active facility customers by default.
+    // Customer pricing/fee broadcasts are OFF by default; promotion broadcasts are ON by default so all active customers learn about new vouchers.
     public bool NotifyCustomersOnRateChange { get; set; } = false;
     public bool ScopeRateNotificationsToFacilityCustomersOnly { get; set; } = true;
 
     public bool NotifyCustomersOnFeeRuleChange { get; set; } = false;
     public bool ScopeFeeNotificationsToFacilityCustomersOnly { get; set; } = true;
 
-    public bool NotifyCustomersOnPromotionLaunched { get; set; } = false;
+    public bool NotifyCustomersOnPromotionLaunched { get; set; } = true;
+    public bool ScopePromotionNotificationsToFacilityCustomersOnly { get; set; } = false;
     public bool NotifyCustomersOnPolicyPublished { get; set; } = true;
 
     public bool NotifyInternalStaffOnPricingChange { get; set; } = true;
@@ -277,12 +277,12 @@ public class NotificationSettings
         [NotificationTemplateCodes.PromotionLaunched] = new()
         {
             SubjectTemplate = "[Ưu đãi mới {PromoCode}] {PromoName}",
-            BodyTemplate = "Chương trình {PromoName} (Mã: {PromoCode}, ưu đãi {DiscountDisplay}) đang áp dụng từ ngày {ValidFrom} đến {ValidTo}."
+            BodyTemplate = "Chương trình {PromoName} (Mã: {PromoCode}, ưu đãi {DiscountDisplay}, phạm vi: {ScopeLabel}) áp dụng từ ngày {ValidFrom} đến {ValidTo}. Vào mục Mã giảm giá để xem chi tiết và áp dụng ngay!"
         },
         [NotificationTemplateCodes.PromotionLaunchedInternal] = new()
         {
-            SubjectTemplate = "[Nội bộ - Ưu đãi mới {PromoCode}] {PromoName}",
-            BodyTemplate = "Chương trình khuyến mãi/miễn giảm {PromoName} (Mã: {PromoCode}, mức {DiscountDisplay}) có hiệu lực từ {ValidFrom} đến {ValidTo}. Nhân sự lưu ý hỗ trợ tư vấn khách."
+            SubjectTemplate = "[Nội bộ - Mã giảm giá mới {PromoCode}] {PromoName}",
+            BodyTemplate = "Chương trình khuyến mãi/miễn giảm {PromoName} (Mã: {PromoCode}, mức {DiscountDisplay}, phạm vi: {ScopeLabel}) có hiệu lực từ {ValidFrom} đến {ValidTo}. Quản lý cơ sở và nhân viên lưu ý nắm thông tin để tư vấn và hỗ trợ khách hàng."
         },
         [NotificationTemplateCodes.SupportTicketCreatedFacility] = new()
         {

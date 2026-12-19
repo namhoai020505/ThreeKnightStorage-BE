@@ -312,6 +312,7 @@ public sealed class NotificationService(
 
         try
         {
+            var now = DateTimeOffset.UtcNow;
             var activeStatus = UserStatus.Active.ToDbValue();
             var roleUsers = await (
                 from ur in db.UserRoles.AsNoTracking()
@@ -321,9 +322,21 @@ public sealed class NotificationService(
                 select new { u.Id, r.Code }
             ).ToListAsync(cancellationToken);
 
+            var activeAssignmentUsers = await (
+                from a in db.StaffFacilityAssignments.AsNoTracking()
+                join u in db.Users.AsNoTracking() on a.EmployeeId equals u.Id
+                where a.StartsAt <= now
+                   && (a.EndsAt == null || a.EndsAt > now)
+                   && u.Status == activeStatus
+                select new { Id = a.EmployeeId, Code = a.AssignmentRole }
+            ).ToListAsync(cancellationToken);
+
             var recipientIds = roleUsers
                 .Where(x => !string.IsNullOrWhiteSpace(x.Code) && normalizedRoles.Contains(x.Code.Trim().ToLowerInvariant()))
                 .Select(x => x.Id)
+                .Concat(activeAssignmentUsers
+                    .Where(x => !string.IsNullOrWhiteSpace(x.Code) && normalizedRoles.Contains(x.Code.Trim().ToLowerInvariant()))
+                    .Select(x => x.Id))
                 .Distinct()
                 .ToList();
 

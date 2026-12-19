@@ -94,4 +94,21 @@ public sealed class FacilitiesV1Controller(
         var result = await pricingEngine.CalculateQuoteAsync(request, customerId, lockPromotionRow: false, throwConflictOnPromotionLimit: false, ct);
         return Ok(ApiResponse<PricingQuoteDto>.Ok(result));
     }
+
+    [HttpGet("api/v1/promotions/available")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<CustomerAvailablePromotionDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAvailablePromotions(
+        [FromQuery] long? facilityId,
+        [FromQuery] long? unitTypeId,
+        [FromQuery] int? durationMonths,
+        [FromQuery] bool includeAll = false,
+        CancellationToken ct = default)
+    {
+        long? customerId = long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var parsedId)
+            ? parsedId
+            : null;
+        var result = await catalog.GetAvailablePromotionsAsync(customerId, facilityId, unitTypeId, durationMonths, includeAll, ct);
+        return Ok(ApiResponse<IReadOnlyList<CustomerAvailablePromotionDto>>.Ok(result, "Retrieved available promotions successfully."));
+    }
 }

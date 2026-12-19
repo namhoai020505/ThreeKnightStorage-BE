@@ -956,4 +956,142 @@ public class CrossFlowBusinessLogicTests
         Assert.NotNull(property);
         Assert.True(property.IsConcurrencyToken);
     }
+
+    [Fact]
+    public async Task RenewAgreement_EnforcesPromotionRules_SupportsFreeDays_AndTracksRedemptionLifecycle()
+    {
+        using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        db.Facilities.Add(new Facility
+        {
+            Id = 1,
+            Code = "FAC-RNW",
+            Name = "Kho Thủ Đức",
+            AddressLine = "01 Võ Văn Ngân",
+            City = "TP.HCM",
+            Status = "active",
+            Timezone = "Asia/Ho_Chi_Minh",
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+
+        var unit = new StorageUnit
+        {
+            Id = 501,
+            FacilityId = 1,
+            UnitTypeId = 2,
+            UnitCode = "R-101",
+            PhysicalStatus = "occupied",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var agreement = new RentalAgreement
+        {
+            Id = 601,
+            AgreementNo = "AGR-RNW-601",
+            CustomerId = 77,
+            FacilityId = 1,
+            StartDate = today.AddDays(-25),
+            EndDate = today.AddDays(5),
+            MonthlyRateSnapshot = 900_000m,
+            DepositSnapshot = 900_000m,
+            DepositBalance = 900_000m,
+            Status = RentalAgreementStatusConstants.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var alloc = new UnitAllocation
+        {
+            Id = 701,
+            AgreementId = agreement.Id,
+            StorageUnitId = unit.Id,
+            StorageUnit = unit,
+            AllocationKind = "rental",
+            Status = AllocationStatusConstants.Active,
+            CreatedAt = now.AddDays(-25)
+        };
+
+        var min3MonthsPromo = new Promotion
+        {
+            Id = 801,
+            Code = "RENEW3M",
+            Name = "Gia hạn 3 tháng giảm 10%",
+            DiscountType = PromotionDiscountTypeConstants.Percentage,
+            DiscountValue = 10m,
+            PerCustomerLimit = 1,
+            ValidFrom = now.AddDays(-5),
+            ValidTo = now.AddDays(30),
+            IsActive = true,
+            PromotionRules =
+            {
+                new PromotionRule { RuleType = "minimum_months", Operator = "gte", RuleValue = "3" },
+                new PromotionRule { RuleType = "facility", Operator = "eq", RuleValue = "1" }
+            }
+        };
+
+        var freeDaysPromo = new Promotion
+        {
+            Id = 802,
+            Code = "FREEDAY15",
+            Name = "Tặng 15 ngày thuê",
+            DiscountType = PromotionDiscountTypeConstants.FreeDays,
+            DiscountValue = 15m,
+            ValidFrom = now.AddDays(-5),
+            ValidTo = now.AddDays(30),
+            IsActive = true
+        };
+
+        db.StorageUnits.Add(unit);
+        db.RentalAgreements.Add(agreement);
+        db.UnitAllocations.Add(alloc);
+        db.Promotions.AddRange(min3MonthsPromo, freeDaysPromo);
+        await db.SaveChangesAsync();
+
+        var service = new CustomerRentalService(
+            db,
+            new MemoryCache(new MemoryCacheOptions()),
+            Options.Create(new JwtSettings { Secret = "Secret123456789012345678901234567890" }),
+            new NullLogger<CustomerRentalService>(),
+            Options.Create(new RentalSettings()));
+
+        // 1. 1-month renewal with 3-month minimum rule must be rejected
+        await Assert.ThrowsAsync<AppValidationException>(() =>
+            service.RenewAgreementAsync(77, agreement.Id, new RenewAgreementRequest(1, PromotionCode: "renew3m"), CancellationToken.None));
+
+        // 2. 3-month renewal with lowercase code succeeds, reserves PromotionRedemption, and returns discount fields
+        var res3m = await service.RenewAgreementAsync(
+            77,
+            agreement.Id,
+            new RenewAgreementRequest(3, PromotionCode: "  renew3m "),
+            CancellationToken.None);
+
+        Assert.Equal("RENEW3M", res3m.AppliedPromotionCode);
+        Assert.Equal(270_000m, res3m.DiscountAmount);
+        Assert.Equal(2_430_000m, res3m.TotalRenewalAmount);
+        Assert.NotNull(res3m.InvoiceId);
+
+        var redemption = await db.PromotionRedemptions.SingleAsync(r => r.InvoiceId == res3m.InvoiceId);
+        Assert.Equal(PromotionRedemptionStatusConstants.Reserved, redemption.Status);
+        Assert.Equal(270_000m, redemption.DiscountAmount);
+
+        // 3. Cancelling renewal releases the reserved redemption so quota is restored
+        await service.CancelRenewalAsync(77, res3m.RenewalId, CancellationToken.None);
+        var released = await db.PromotionRedemptions.SingleAsync(r => r.Id == redemption.Id);
+        Assert.Equal(PromotionRedemptionStatusConstants.Released, released.Status);
+
+        // 4. free_days promotion calculates prorated daily discount accurately (15 days of 900,000 / 30 = 450,000)
+        // Simulate a fresh request scope (new change tracker) after previous cancelled renewal
+        db.ChangeTracker.Clear();
+        var resFreeDays = await service.RenewAgreementAsync(
+            77,
+            agreement.Id,
+            new RenewAgreementRequest(1, PromotionCode: "freeday15"),
+            CancellationToken.None);
+
+        Assert.Equal("FREEDAY15", resFreeDays.AppliedPromotionCode);
+        Assert.Equal(450_000m, resFreeDays.DiscountAmount);
+        Assert.Equal(450_000m, resFreeDays.TotalRenewalAmount);
+    }
 }

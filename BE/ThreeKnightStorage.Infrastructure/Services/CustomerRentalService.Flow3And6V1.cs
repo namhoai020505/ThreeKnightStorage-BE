@@ -637,11 +637,25 @@ public partial class CustomerRentalService
                 .Where(i => i.AgreementId == agreementId && i.BillingPeriod != null && oldPeriods.Contains(i.BillingPeriod)
                             && i.Status != InvoiceStatusConstants.Paid && i.Status != InvoiceStatusConstants.Voided)
                 .ToListAsync(cancellationToken);
+            var voidedInvoiceIds = new List<long>();
             foreach (var oldInv in oldInvoices)
             {
                 oldInv.Status = InvoiceStatusConstants.Voided;
                 oldInv.VoidedAt = now;
                 oldInv.UpdatedAt = now;
+                voidedInvoiceIds.Add(oldInv.Id);
+            }
+            if (voidedInvoiceIds.Count > 0)
+            {
+                var oldRedemptions = await _dbContext.PromotionRedemptions
+                    .Where(pr => pr.InvoiceId.HasValue
+                                 && voidedInvoiceIds.Contains(pr.InvoiceId.Value)
+                                 && pr.Status == PromotionRedemptionStatusConstants.Reserved)
+                    .ToListAsync(cancellationToken);
+                foreach (var red in oldRedemptions)
+                {
+                    red.Status = PromotionRedemptionStatusConstants.Released;
+                }
             }
             await _dbContext.SaveChangesAsync(cancellationToken);
         }
@@ -684,6 +698,45 @@ public partial class CustomerRentalService
             if (appliedPromo == null)
                 throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
 
+            // Evaluate PromotionRules (facility, unit_type, minimum_months, minimum_amount, new_customer)
+            foreach (var rule in appliedPromo.PromotionRules)
+            {
+                var rt = rule.RuleType.Trim().ToLowerInvariant();
+                var op = PricingEngine.NormalizeOperator(rule.Operator);
+                var rv = rule.RuleValue?.Trim() ?? string.Empty;
+
+                if (rt.Contains(PromotionRuleTypeConstants.Facility))
+                {
+                    if (!PricingEngine.EvaluateIdRule(agreement.FacilityId, op, rv))
+                        throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.UnitType) && unitTypeId > 0)
+                {
+                    if (!PricingEngine.EvaluateIdRule(unitTypeId, op, rv))
+                        throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.Month))
+                {
+                    var effectiveOp = rt.StartsWith("minimum", StringComparison.Ordinal) && op == PromotionOperatorConstants.Eq
+                        ? PromotionOperatorConstants.Gte
+                        : op;
+                    if (!PricingEngine.EvaluateDecimalRule(months, effectiveOp, rv))
+                        throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.MinimumAmount))
+                {
+                    var effectiveOp = op == PromotionOperatorConstants.Eq ? PromotionOperatorConstants.Gte : op;
+                    if (!PricingEngine.EvaluateDecimalRule(baseRent, effectiveOp, rv))
+                        throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
+                }
+                else if (rt.Contains(PromotionRuleTypeConstants.NewCustomer))
+                {
+                    var requireNewCustomer = !bool.TryParse(rv, out var parsedFlag) || parsedFlag;
+                    if (requireNewCustomer)
+                        throw AppException.FromError(ReservationErrors.PromotionInvalidOrExpired);
+                }
+            }
+
             if (appliedPromo.UsageLimit.HasValue)
             {
                 var used = await _dbContext.PromotionRedemptions.CountAsync(pr =>
@@ -703,9 +756,15 @@ public partial class CustomerRentalService
                     throw AppException.FromError(ReservationErrors.PromotionPerCustomerLimitReached(appliedPromo.PerCustomerLimit.Value));
             }
 
-            promoDiscount = string.Equals(appliedPromo.DiscountType, PromotionDiscountType.Percentage.ToDbValue(), StringComparison.OrdinalIgnoreCase)
-                ? Math.Round(baseRent * (appliedPromo.DiscountValue / 100m), 0, MidpointRounding.AwayFromZero)
-                : appliedPromo.DiscountValue;
+            var discountTypeNorm = appliedPromo.DiscountType.Trim().ToLowerInvariant();
+            promoDiscount = discountTypeNorm switch
+            {
+                PromotionDiscountTypeConstants.Percentage =>
+                    Math.Round(baseRent * (appliedPromo.DiscountValue / 100m), 0, MidpointRounding.AwayFromZero),
+                PromotionDiscountTypeConstants.FreeDays =>
+                    Math.Round(currentRate * appliedPromo.DiscountValue / BillingConstants.DaysPerBillingMonth, 0, MidpointRounding.AwayFromZero),
+                _ => appliedPromo.DiscountValue
+            };
 
             if (appliedPromo.MaxDiscountAmount.HasValue && promoDiscount > appliedPromo.MaxDiscountAmount.Value)
                 promoDiscount = appliedPromo.MaxDiscountAmount.Value;
@@ -830,6 +889,19 @@ public partial class CustomerRentalService
         }
 
         _dbContext.InvoiceLines.AddRange(lines);
+        if (appliedPromo != null && promoDiscount > 0m)
+        {
+            _dbContext.PromotionRedemptions.Add(new PromotionRedemption
+            {
+                PromotionId = appliedPromo.Id,
+                CustomerId = customerId,
+                ReservationId = null,
+                InvoiceId = renewalInvoice.Id,
+                DiscountAmount = promoDiscount,
+                Status = PromotionRedemptionStatusConstants.Reserved,
+                RedeemedAt = now
+            });
+        }
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         renewalInvoice.Status = InvoiceStatusConstants.Open;
@@ -850,7 +922,9 @@ public partial class CustomerRentalService
             RequestedEndDate: renewal.RequestedEndDate,
             OverdueLateFeeAmount: reportedLateFee,
             TotalDueAmount: totalDueAmount,
-            CheckoutRequired: totalDueAmount > 0m
+            CheckoutRequired: totalDueAmount > 0m,
+            DiscountAmount: promoDiscount,
+            AppliedPromotionCode: appliedPromo?.Code
         );
     }
 }

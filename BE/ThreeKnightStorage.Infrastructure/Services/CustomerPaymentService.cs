@@ -825,6 +825,18 @@ public partial class CustomerPaymentService : ICustomerPaymentService
         renewal.ApprovedEndDate = renewal.RequestedEndDate;
         renewal.ReviewedAt = now;
 
+        if (renewalInvoiceId.HasValue)
+        {
+            var renewalRedemptions = await _dbContext.PromotionRedemptions
+                .Where(pr => pr.InvoiceId == renewalInvoiceId.Value
+                             && pr.Status == PromotionRedemptionStatusConstants.Reserved)
+                .ToListAsync(ct);
+            foreach (var red in renewalRedemptions)
+            {
+                red.Status = PromotionRedemptionStatusConstants.Applied;
+            }
+        }
+
         var agreement = renewal.Agreement ?? await _dbContext.RentalAgreements
             .FirstOrDefaultAsync(a => a.Id == renewal.AgreementId, ct);
 

@@ -146,7 +146,7 @@ public sealed class BusinessOperationsRoleSeparationTests
             .ToListAsync();
         Assert.Equal([20L, 21L, 30L, 31L], policyInternalNotifs.Select(n => n.UserId).Distinct().OrderBy(x => x).ToArray());
 
-        // 5. Promotion launched -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally; does NOT auto-notify Customer (10) by default
+        // 5. Promotion launched -> notifies ALL active Managers & Staff (20, 21, 30, 31) internally AND all active Customers (10)
         await ops.CreatePromotionAsync(new OperationsCreatePromotionRequest
         {
             Code = "WAIVE2026",
@@ -158,7 +158,7 @@ public sealed class BusinessOperationsRoleSeparationTests
             IsActive = true
         }, actorUserId: 1);
 
-        Assert.Empty(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched && n.UserId == 10).ToListAsync());
+        Assert.Single(await db.Notifications.Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunched && n.UserId == 10).ToListAsync());
         var promoInternalNotifs = await db.Notifications
             .Where(n => n.TemplateCode == NotificationTemplateCodes.PromotionLaunchedInternal)
             .ToListAsync();
