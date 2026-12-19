@@ -1547,17 +1547,63 @@ public partial class FacilityStaffService : IFacilityStaffService
                             (p.TargetInvoice.AgreementId == moveOut.AgreementId || (moveOut.Agreement.ReservationId > 0 && p.TargetInvoice.ReservationId == moveOut.Agreement.ReservationId)))
                         .ToListAsync(cancellationToken);
 
-                    var depositPayment = agreementPayments
-                        .Where(p => (moveOut.Agreement.ReservationId > 0 && p.TargetInvoice.ReservationId == moveOut.Agreement.ReservationId) ||
-                                    p.TargetInvoice.InvoiceLines.Any(l => l.LineType == InvoiceLineTypeConstants.Deposit))
-                        .OrderByDescending(p => p.Amount)
-                        .FirstOrDefault();
+                    var payIds = agreementPayments.Select(p => p.Id).ToList();
+                    var refundedMap = payIds.Count > 0
+                        ? await _dbContext.Refunds.AsNoTracking()
+                            .Where(r => payIds.Contains(r.PaymentId) && r.Status != PaymentConstants.StatusFailed && r.Status != RefundStatusConstants.Rejected)
+                            .GroupBy(r => r.PaymentId)
+                            .Select(g => new { PaymentId = g.Key, Total = g.Sum(x => x.Amount) })
+                            .ToDictionaryAsync(x => x.PaymentId, x => x.Total, cancellationToken)
+                        : new Dictionary<long, decimal>();
 
-                    var targetPayment = (depositPayment != null && depositPayment.Amount >= finalRefundAmount)
-                        ? depositPayment
-                        : (agreementPayments.OrderByDescending(p => p.Amount).FirstOrDefault() ?? depositPayment);
+                    var targetPayment = agreementPayments
+                        .OrderByDescending(p => (moveOut.Agreement.ReservationId > 0 && p.TargetInvoice.ReservationId == moveOut.Agreement.ReservationId)
+                                                || p.TargetInvoice.InvoiceLines.Any(l => l.LineType == InvoiceLineTypeConstants.Deposit))
+                        .ThenByDescending(p => p.Amount)
+                        .FirstOrDefault(p => p.Amount - refundedMap.GetValueOrDefault(p.Id, 0m) >= finalRefundAmount);
 
                     var paymentId = targetPayment?.Id ?? 0L;
+                    if (paymentId == 0)
+                    {
+                        var depInv = new Invoice
+                        {
+                            InvoiceNo = $"INV-DEP-{moveOut.AgreementId}-{now.ToUnixTimeSeconds()}",
+                            AgreementId = moveOut.AgreementId,
+                            CustomerId = moveOut.Agreement.CustomerId,
+                            BillingPeriod = $"DEP-{now:yyMMdd}-{Guid.NewGuid().ToString("N")[..4].ToUpperInvariant()}",
+                            IssueDate = DateOnly.FromDateTime(now.UtcDateTime),
+                            DueDate = DateOnly.FromDateTime(now.UtcDateTime),
+                            Currency = PaymentConstants.CurrencyVnd,
+                            SubtotalAmount = finalRefundAmount,
+                            TaxAmount = 0m,
+                            TotalAmount = finalRefundAmount,
+                            PaidAmount = finalRefundAmount,
+                            Status = InvoiceStatusConstants.Paid,
+                            CreatedAt = now,
+                            UpdatedAt = now
+                        };
+                        _dbContext.Invoices.Add(depInv);
+                        await _dbContext.SaveChangesAsync(cancellationToken);
+
+                        var depPay = new Payment
+                        {
+                            CustomerId = moveOut.Agreement.CustomerId,
+                            TargetInvoiceId = depInv.Id,
+                            Amount = finalRefundAmount,
+                            Currency = PaymentConstants.CurrencyVnd,
+                            Method = PaymentConstants.MethodBankTransfer,
+                            Provider = "system_deposit_reconciliation",
+                            IdempotencyKey = $"PAY-DEP-{moveOut.AgreementId}-{now.ToUnixTimeSeconds()}",
+                            Status = PaymentConstants.StatusSucceeded,
+                            Metadata = "{}",
+                            PaidAt = now,
+                            CreatedAt = now,
+                            UpdatedAt = now
+                        };
+                        _dbContext.Payments.Add(depPay);
+                        await _dbContext.SaveChangesAsync(cancellationToken);
+                        paymentId = depPay.Id;
+                    }
 
                     if (paymentId > 0)
                     {

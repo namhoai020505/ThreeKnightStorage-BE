@@ -539,6 +539,11 @@ public partial class FacilityStaffService : IFacilityStaffService
                 ? RentalAgreementStatusConstants.CheckoutPending
                 : m.Status;
 
+            var (parsedBank, parsedAcc, parsedHolder) = ExtractBankInfoFromReason(m.Reason);
+            var bankName = !string.IsNullOrWhiteSpace(m.BankName) ? m.BankName : parsedBank;
+            var bankAcc = !string.IsNullOrWhiteSpace(m.BankAccountNo) ? m.BankAccountNo : parsedAcc;
+            var bankHolder = !string.IsNullOrWhiteSpace(m.BankAccountHolder) ? m.BankAccountHolder : parsedHolder;
+
             return new StaffMoveOutSummaryDto(
                 m.Id,
                 m.AgreementId,
@@ -560,7 +565,10 @@ public partial class FacilityStaffService : IFacilityStaffService
                 m.DamageDeductionAmount,
                 refItem?.RefundedAt,
                 checkInBaseline,
-                checkOutSnap?.PhotoUrls
+                checkOutSnap?.PhotoUrls,
+                bankName,
+                bankAcc,
+                bankHolder
             );
         }).ToList();
 
@@ -918,5 +926,44 @@ public partial class FacilityStaffService : IFacilityStaffService
     public async Task LockAgreementAccessAsync(long employeeUserId, long agreementId, LockAccessRequest request, CancellationToken cancellationToken = default)
     {
         await LockAgreementAccessV1Async(employeeUserId, agreementId, request, cancellationToken);
+    }
+
+    private static (string? BankName, string? BankAccountNo, string? BankAccountHolder) ExtractBankInfoFromReason(string? rawReason)
+    {
+        if (string.IsNullOrWhiteSpace(rawReason))
+            return (null, null, null);
+
+        var str = rawReason.Trim();
+        if (str.StartsWith("{") && str.EndsWith("}"))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(str);
+                var root = doc.RootElement;
+                string? GetStr(string prop) =>
+                    root.TryGetProperty(prop, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.String
+                        ? el.GetString()?.Trim()
+                        : null;
+
+                var bank = GetStr("bank") ?? GetStr("bankName");
+                var acc = GetStr("acc") ?? GetStr("bankAccountNo") ?? GetStr("accountNo");
+                var holder = GetStr("holder") ?? GetStr("bankAccountHolder") ?? GetStr("accountHolder");
+                return (bank, acc, holder);
+            }
+            catch
+            {
+                // Ignore malformed JSON
+            }
+        }
+
+        if (str.Contains("BANK:", StringComparison.OrdinalIgnoreCase) || str.Contains("ACC:", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = str.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string? Extract(string prefix) =>
+                parts.FirstOrDefault(p => p.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))?[prefix.Length..].Trim();
+            return (Extract("BANK:"), Extract("ACC:"), Extract("NAME:"));
+        }
+
+        return (null, null, null);
     }
 }

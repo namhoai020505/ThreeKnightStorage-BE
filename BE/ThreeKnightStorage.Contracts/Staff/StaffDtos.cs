@@ -432,7 +432,10 @@ public record StaffMoveOutSummaryDto(
     decimal DamageDeductionAmount = 0m,
     DateTimeOffset? RefundedAt = null,
     UnitInspectionSnapshotDto? HandoverBaseline = null,
-    IReadOnlyList<string>? CheckOutPhotoUrls = null
+    IReadOnlyList<string>? CheckOutPhotoUrls = null,
+    string? BankName = null,
+    string? BankAccountNo = null,
+    string? BankAccountHolder = null
 );
 
 public record InspectMoveOutRequest(

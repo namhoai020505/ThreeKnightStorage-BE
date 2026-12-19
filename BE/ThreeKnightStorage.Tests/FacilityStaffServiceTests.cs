@@ -2129,4 +2129,120 @@ public class FacilityStaffServiceTests
         Assert.Equal(FeeRuleTypeConstants.LostKeyFee, created.ChargeType);
         Assert.Equal("pending", created.Status);
     }
+
+    [Fact]
+    public async Task InspectMoveOutAsync_WhenDepositExceedsSinglePaymentAfterTransfer_CreatesReconciliationPaymentAndBankTransferRefund()
+    {
+        await using var db = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        var facility = new Facility
+        {
+            Id = 2, Code = "HN-CG", Name = "Cầu Giấy", AddressLine = "88 Cầu Giấy", City = "Hà Nội",
+            Timezone = "Asia/Ho_Chi_Minh", Status = "active", CreatedAt = now, UpdatedAt = now
+        };
+        var unitType = new UnitType
+        {
+            Id = 1, Code = "S-DRY", Name = "Small 3m2", WidthM = 1.5m, LengthM = 2m, HeightM = 2.5m,
+            AreaM2 = 3m, VolumeM3 = 7.5m, IsActive = true, CreatedAt = now, UpdatedAt = now
+        };
+        var unit = new StorageUnit
+        {
+            Id = 24, FacilityId = 2, UnitTypeId = 1, UnitCode = "A-102",
+            PhysicalStatus = StorageUnitStatusConstants.Occupied, Facility = facility, UnitType = unitType,
+            CreatedAt = now, UpdatedAt = now
+        };
+        var staffUser = new User { Id = 12, Email = "staff1@gmail.com", PasswordHash = "x", Status = "active", CreatedAt = now, UpdatedAt = now };
+        var custUser = new User { Id = 15, Email = "namhoai@gmail.com", PasswordHash = "x", Status = "active", CreatedAt = now, UpdatedAt = now };
+        var emp = new EmployeeProfile { UserId = 12, EmployeeCode = "EMP-12", FullName = "Tuấn", EmploymentStatus = "active", CreatedAt = now, UpdatedAt = now };
+        var cust = new CustomerProfile { UserId = 15, FullName = "Nam Hoài", User = custUser, CreatedAt = now, UpdatedAt = now };
+
+        var reservation = new Reservation
+        {
+            Id = 18, ReservationCode = "RSV-18", CustomerId = 15, FacilityId = 2, UnitTypeId = 1,
+            StartDate = today.AddDays(-18), EndDate = today.AddDays(12), Status = "converted",
+            CreatedAt = now.AddDays(-18), UpdatedAt = now.AddDays(-18)
+        };
+        var agreement = new RentalAgreement
+        {
+            Id = 11, ReservationId = 18, Reservation = reservation, AgreementNo = "AGR-HCM-TEST-MOVEOUT-01", CustomerId = 15, FacilityId = 2, Facility = facility, Customer = cust,
+            Status = RentalAgreementStatusConstants.MoveOutScheduled,
+            StartDate = today.AddDays(-18), EndDate = today.AddDays(12),
+            MonthlyRateSnapshot = 850_000m, DepositSnapshot = 850_000m, DepositBalance = 850_000m,
+            CheckedInAt = now.AddDays(-18), CreatedAt = now.AddDays(-18), UpdatedAt = now
+        };
+        var alloc = new UnitAllocation
+        {
+            Id = 27, AgreementId = 11, StorageUnitId = 24, StorageUnit = unit, Agreement = agreement,
+            AllocationKind = AllocationKindConstants.Rental,
+            AllocationStartDate = today, AllocationEndDate = today.AddDays(12),
+            Status = AllocationStatusConstants.Active, CreatedAt = now
+        };
+        // Only a 550k transfer payment exists on the agreement (< 850k total deposit!)
+        var trfInvoice = new Invoice
+        {
+            Id = 26, InvoiceNo = "INV-TRF-2", AgreementId = 11, CustomerId = 15, BillingPeriod = "TRANSFER:2",
+            IssueDate = today, DueDate = today, Currency = "VND", SubtotalAmount = 550_000m, TotalAmount = 550_000m, PaidAmount = 550_000m,
+            Status = InvoiceStatusConstants.Paid, CreatedAt = now, UpdatedAt = now
+        };
+        var trfPayment = new Payment
+        {
+            Id = 18, CustomerId = 15, TargetInvoiceId = 26, TargetInvoice = trfInvoice, Amount = 550_000m,
+            Currency = "VND", Method = PaymentConstants.MethodPayOs, Provider = "PayOS",
+            IdempotencyKey = "PAY-TRF-2", Status = PaymentConstants.StatusSucceeded, Metadata = "{}",
+            PaidAt = now, CreatedAt = now, UpdatedAt = now
+        };
+        var moveOut = new MoveOutRequest
+        {
+            Id = 4, AgreementId = 11, Agreement = agreement, RequestedMoveOutDate = today.AddDays(12),
+            Status = MoveOutStatusConstants.InspectionPending,
+            Reason = "{\"bank\":\"MB Bank\",\"acc\":\"0918408530\",\"holder\":\"VO DANG HOAI NAM\",\"note\":\"Không dùng nữa\"}",
+            CreatedAt = now, UpdatedAt = now
+        };
+
+        db.Facilities.Add(facility);
+        db.UnitTypes.Add(unitType);
+        db.StorageUnits.Add(unit);
+        db.Users.AddRange(staffUser, custUser);
+        db.EmployeeProfiles.Add(emp);
+        db.CustomerProfiles.Add(cust);
+        db.StaffFacilityAssignments.Add(new StaffFacilityAssignment
+        {
+            Id = 1, EmployeeId = 12, FacilityId = 2, AssignmentRole = StaffAssignmentRoles.FacilityStaff, StartsAt = now.AddDays(-5)
+        });
+        db.Reservations.Add(reservation);
+        db.RentalAgreements.Add(agreement);
+        db.UnitAllocations.Add(alloc);
+        db.Invoices.Add(trfInvoice);
+        db.Payments.Add(trfPayment);
+        db.MoveOutRequests.Add(moveOut);
+        await db.SaveChangesAsync();
+
+        var service = new FacilityStaffService(db);
+
+        // 1. GetMoveOutsAsync surfaces parsed customer bank details directly to Staff
+        var moveOuts = await service.GetMoveOutsAsync(employeeUserId: 12, facilityId: 2);
+        var listed = Assert.Single(moveOuts);
+        Assert.Equal("MB Bank", listed.BankName);
+        Assert.Equal("0918408530", listed.BankAccountNo);
+        Assert.Equal("VO DANG HOAI NAM", listed.BankAccountHolder);
+
+        // 2. InspectMoveOutAsync creates a reconciliation payment covering full 850k deposit (never violates trg_refunds_guard)
+        var inspected = await service.InspectMoveOutAsync(12, 4, new InspectMoveOutRequest
+        {
+            OverallCondition = OverallConditionConstants.Good,
+            HasDamage = false,
+            Summary = "Kho sạch sẽ nguyên vẹn"
+        });
+
+        Assert.Equal(850_000m, inspected.RefundAmount);
+        Assert.NotNull(inspected.RefundId);
+
+        var refund = await db.Refunds.Include(r => r.Payment).SingleAsync(r => r.Id == inspected.RefundId!.Value);
+        Assert.NotEqual(18L, refund.PaymentId);
+        Assert.True(refund.Payment.Amount >= refund.Amount);
+        Assert.Equal(RefundPayoutMethodConstants.BankTransfer, refund.Provider);
+        Assert.Contains("0918408530", refund.Reason);
+    }
 }

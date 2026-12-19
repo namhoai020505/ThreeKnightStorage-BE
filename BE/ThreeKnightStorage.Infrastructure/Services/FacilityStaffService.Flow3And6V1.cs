@@ -539,11 +539,27 @@ public partial class FacilityStaffService
                     .OrderByDescending(p => p.Amount)
                     .ToListAsync(cancellationToken);
 
-                var validPayment = agreementPayments.FirstOrDefault();
+                var paymentIds = agreementPayments.Select(p => p.Id).ToList();
+                var refundedByPayment = paymentIds.Count > 0
+                    ? await _dbContext.Refunds
+                        .AsNoTracking()
+                        .Where(r => paymentIds.Contains(r.PaymentId)
+                                    && r.Status != PaymentConstants.StatusFailed
+                                    && r.Status != RefundStatusConstants.Rejected)
+                        .GroupBy(r => r.PaymentId)
+                        .Select(g => new { PaymentId = g.Key, Total = g.Sum(x => x.Amount) })
+                        .ToDictionaryAsync(x => x.PaymentId, x => x.Total, cancellationToken)
+                    : new Dictionary<long, decimal>();
+
+                // Pick a settled payment whose remaining refundable balance covers refundAmount
+                // (required by SQL trigger trg_refunds_guard: total_refunds <= payment.amount).
+                var validPayment = agreementPayments.FirstOrDefault(p =>
+                    p.Amount - refundedByPayment.GetValueOrDefault(p.Id, 0m) >= refundAmount);
                 long resolvedPaymentId = validPayment?.Id ?? 0;
 
                 if (resolvedPaymentId == 0)
                 {
+                    var reconciliationAmount = Math.Max(deposit, refundAmount);
                     var depInv = new Invoice
                     {
                         InvoiceNo = $"INV-DEP-{agreement.Id}-{now.ToUnixTimeSeconds()}",
@@ -553,10 +569,10 @@ public partial class FacilityStaffService
                         IssueDate = DateOnly.FromDateTime(now.UtcDateTime),
                         DueDate = DateOnly.FromDateTime(now.UtcDateTime),
                         Currency = PaymentConstants.CurrencyVnd,
-                        SubtotalAmount = deposit,
+                        SubtotalAmount = reconciliationAmount,
                         TaxAmount = 0m,
-                        TotalAmount = deposit,
-                        PaidAmount = deposit,
+                        TotalAmount = reconciliationAmount,
+                        PaidAmount = reconciliationAmount,
                         Status = InvoiceStatusConstants.Paid,
                         CreatedAt = now,
                         UpdatedAt = now
@@ -568,7 +584,7 @@ public partial class FacilityStaffService
                     {
                         CustomerId = agreement.CustomerId,
                         TargetInvoiceId = depInv.Id,
-                        Amount = deposit,
+                        Amount = reconciliationAmount,
                         Currency = PaymentConstants.CurrencyVnd,
                         Method = PaymentConstants.MethodBankTransfer,
                         Provider = "system_deposit_reconciliation",
@@ -584,6 +600,12 @@ public partial class FacilityStaffService
                     resolvedPaymentId = depPay.Id;
                 }
 
+                var hasReasonBankInfo = !string.IsNullOrWhiteSpace(moveOut.Reason)
+                    && (moveOut.Reason.TrimStart().StartsWith("{") || moveOut.Reason.Contains("BANK:", StringComparison.OrdinalIgnoreCase));
+                var hasBankInfo = !string.IsNullOrWhiteSpace(moveOut.BankName)
+                    || !string.IsNullOrWhiteSpace(moveOut.BankAccountNo)
+                    || hasReasonBankInfo;
+
                 string refundReason;
                 if (!string.IsNullOrWhiteSpace(moveOut.BankName) || !string.IsNullOrWhiteSpace(moveOut.BankAccountNo))
                 {
@@ -598,9 +620,9 @@ public partial class FacilityStaffService
                         ? bankJson
                         : $"BANK:{moveOut.BankName}|ACC:{moveOut.BankAccountNo}|NAME:{moveOut.BankAccountHolder}";
                 }
-                else if (!string.IsNullOrWhiteSpace(moveOut.Reason) && (moveOut.Reason.StartsWith("{") || moveOut.Reason.StartsWith("BANK:")))
+                else if (hasReasonBankInfo)
                 {
-                    refundReason = moveOut.Reason;
+                    refundReason = moveOut.Reason!;
                 }
                 else
                 {
@@ -614,7 +636,7 @@ public partial class FacilityStaffService
                     Amount = refundAmount,
                     Currency = PaymentConstants.CurrencyVnd,
                     Reason = Truncate(refundReason, 250) ?? "Hoàn cọc trả kho.",
-                    Provider = (!string.IsNullOrWhiteSpace(moveOut.BankName) || !string.IsNullOrWhiteSpace(moveOut.BankAccountNo))
+                    Provider = hasBankInfo
                         ? RefundPayoutMethodConstants.BankTransfer
                         : "pending_choice",
                     IdempotencyKey = $"REFUND-MOVEOUT-{moveOut.Id}-{now.ToUnixTimeSeconds()}",
