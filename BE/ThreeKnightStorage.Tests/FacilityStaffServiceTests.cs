@@ -302,8 +302,8 @@ public class FacilityStaffServiceTests
         var updatedUnit = await db.StorageUnits.FindAsync(101L);
         Assert.Equal(StorageUnitStatusConstants.Maintenance, updatedUnit!.PhysicalStatus);
 
-        // Cleaning ticket automatically created for HCM unit
-        var cleaningTicket = await db.SupportTickets.FirstOrDefaultAsync(t => t.StorageUnitId == 101 && t.Category == "cleaning");
+        // Cleaning ticket automatically created for HCM unit (using SQL-valid 'maintenance' category)
+        var cleaningTicket = await db.SupportTickets.FirstOrDefaultAsync(t => t.StorageUnitId == 101 && t.Category == TicketCategoryConstants.Maintenance);
         Assert.NotNull(cleaningTicket);
         Assert.Equal(TicketStatusConstants.Open, cleaningTicket.Status);
     }

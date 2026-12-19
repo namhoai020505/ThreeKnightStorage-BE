@@ -625,6 +625,10 @@ public class UnitTransferGroup1Tests
         Assert.Equal(1, damageProposal.Ticket.FacilityId);
         Assert.Null(damageProposal.Ticket.AgreementId);
 
+        var cleaningTicket = await db.SupportTickets.SingleAsync(t => t.Subject.Contains("Dọn vệ sinh") && t.StorageUnitId == data.FromUnit.Id);
+        Assert.Equal(TicketCategoryConstants.Maintenance, cleaningTicket.Category);
+        Assert.Null(cleaningTicket.AgreementId);
+
         // Stage 2: Destination Facility Staff inspects new unit, captures baseline photo & issues fresh 6-digit PIN
         var destQueueReady = await staffService.GetTransferHandoversAsync(21, 2);
         Assert.Equal("awaiting_move_in", Assert.Single(destQueueReady).Stage);

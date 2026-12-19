@@ -770,6 +770,8 @@ public partial class CustomerRentalService : ICustomerRentalService
         if (pinCred == null)
         {
             var generated = GenerateSecureNumericPin();
+            DateTimeOffset pinExpiresAt = agreement.EndDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+            if (pinExpiresAt <= now) pinExpiresAt = now.AddDays(1);
             pinCred = new AccessCredential
             {
                 AgreementId = agreement.Id,
@@ -777,7 +779,7 @@ public partial class CustomerRentalService : ICustomerRentalService
                 SecretDigest = BCrypt.Net.BCrypt.HashPassword(generated),
                 DisplayHint = PinProtectionHelper.Encrypt(generated),
                 IssuedAt = now,
-                ExpiresAt = agreement.EndDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc),
+                ExpiresAt = pinExpiresAt,
                 Status = CredentialStatusConstants.Active,
                 CreatedAt = now
             };
