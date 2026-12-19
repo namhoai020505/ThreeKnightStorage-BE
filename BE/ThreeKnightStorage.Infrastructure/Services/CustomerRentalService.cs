@@ -404,7 +404,11 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
-        var pinCred = agreement.AccessCredentials.FirstOrDefault(c => c.CredentialType == CredentialTypeConstants.Pin);
+        var pinCred = SelectPrimaryPinCredential(agreement.AccessCredentials);
+        if (pinCred != null && string.Equals(pinCred.Status, CredentialStatusConstants.Revoked, StringComparison.OrdinalIgnoreCase))
+        {
+            pinCred = null;
+        }
 
 
 
@@ -888,8 +892,11 @@ public partial class CustomerRentalService : ICustomerRentalService
         var tzCred = TimeZoneHelper.ResolveTimeZone(facilityTzStr, _rentalSettings.DefaultTimezone);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, tzCred).DateTime);
 
-        var pinCred = agreement.AccessCredentials.FirstOrDefault(c => c.CredentialType == CredentialTypeConstants.Pin && c.AuthorizedMemberId == null)
-                      ?? agreement.AccessCredentials.FirstOrDefault(c => c.CredentialType == CredentialTypeConstants.Pin);
+        var pinCred = SelectPrimaryPinCredential(agreement.AccessCredentials);
+        if (pinCred != null && string.Equals(pinCred.Status, CredentialStatusConstants.Revoked, StringComparison.OrdinalIgnoreCase))
+        {
+            pinCred = null;
+        }
 
         var isOverdue = agreement.Invoices.Any(i => IsOverdueRentalDebt(i, today))
                         || string.Equals(agreement.Status, RentalAgreementStatusConstants.Overdue, StringComparison.OrdinalIgnoreCase)
@@ -904,16 +911,10 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         // 6. Verify current PIN if credential exists and current PIN is provided
 
-
-
-        if (pinCred != null && !string.IsNullOrWhiteSpace(pinCred.SecretDigest) && !string.IsNullOrWhiteSpace(request.CurrentPin))
-
+        if (pinCred != null && (!string.IsNullOrWhiteSpace(pinCred.SecretDigest) || !string.IsNullOrWhiteSpace(pinCred.DisplayHint)) && !string.IsNullOrWhiteSpace(request.CurrentPin))
         {
-
-            if (!BCrypt.Net.BCrypt.Verify(request.CurrentPin, pinCred.SecretDigest))
-
+            if (!VerifyPinCredentialSecret(pinCred, request.CurrentPin))
             {
-
                 var newCount = failedAttempts + 1;
 
                 _cache.Set(lockoutKey, newCount, TimeSpan.FromMinutes(_rentalSettings.PinLockoutDurationMinutes));
@@ -923,9 +924,7 @@ public partial class CustomerRentalService : ICustomerRentalService
                     agreementId, newCount, _rentalSettings.MaxFailedPinAttempts);
 
                 throw AppException.FromError(RentalErrors.IncorrectCurrentPin);
-
             }
-
         }
 
 
@@ -1118,7 +1117,11 @@ public partial class CustomerRentalService : ICustomerRentalService
 
         // 7. Verify PIN credential
 
-        var pinCred = agreement.AccessCredentials.FirstOrDefault(c => c.CredentialType == CredentialTypeConstants.Pin);
+        var pinCred = SelectPrimaryPinCredential(agreement.AccessCredentials);
+        if (pinCred != null && string.Equals(pinCred.Status, CredentialStatusConstants.Revoked, StringComparison.OrdinalIgnoreCase))
+        {
+            pinCred = null;
+        }
 
         if (pinCred == null || pinCred.Status == CredentialStatusConstants.Suspended)
 
@@ -1130,24 +1133,7 @@ public partial class CustomerRentalService : ICustomerRentalService
 
 
 
-        bool isPinValid = false;
-
-        if (!string.IsNullOrWhiteSpace(pinCred.SecretDigest))
-
-        {
-
-            isPinValid = BCrypt.Net.BCrypt.Verify(request.Pin, pinCred.SecretDigest);
-
-        }
-
-        else if (!string.IsNullOrWhiteSpace(pinCred.DisplayHint))
-
-        {
-
-            var decryptedHint = PinProtectionHelper.Decrypt(pinCred.DisplayHint);
-            isPinValid = !string.IsNullOrEmpty(decryptedHint) && request.Pin == decryptedHint;
-
-        }
+        var isPinValid = VerifyPinCredentialSecret(pinCred, request.Pin);
 
 
 
@@ -1199,7 +1185,50 @@ public partial class CustomerRentalService : ICustomerRentalService
             RelockAfterSeconds = RentalUnlockMessages.DefaultRelockAfterSeconds,
             Message = string.Format(RentalUnlockMessages.UnitUnlockedFormat, unitCode, facilityName, RentalUnlockMessages.DefaultRelockAfterSeconds)
         };
+    }
 
+    private static AccessCredential? SelectPrimaryPinCredential(IEnumerable<AccessCredential> credentials)
+    {
+        var pins = credentials
+            .Where(c => string.Equals(c.CredentialType, CredentialTypeConstants.Pin, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var primaryPool = pins.Where(c => c.AuthorizedMemberId == null).ToList();
+        var candidates = primaryPool.Count > 0 ? primaryPool : pins;
+
+        return candidates
+            .OrderByDescending(c => string.Equals(c.Status, CredentialStatusConstants.Active, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(c => string.Equals(c.Status, CredentialStatusConstants.Suspended, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(c => !string.Equals(c.Status, CredentialStatusConstants.Revoked, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(c => c.IssuedAt)
+            .ThenByDescending(c => c.Id)
+            .FirstOrDefault();
+    }
+
+    private static bool VerifyPinCredentialSecret(AccessCredential pinCred, string candidatePin)
+    {
+        if (!string.IsNullOrWhiteSpace(pinCred.SecretDigest))
+        {
+            try
+            {
+                if (BCrypt.Net.BCrypt.Verify(candidatePin, pinCred.SecretDigest))
+                    return true;
+            }
+            catch (BCrypt.Net.SaltParseException)
+            {
+                if (string.Equals(candidatePin, pinCred.SecretDigest.Trim(), StringComparison.Ordinal))
+                    return true;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(pinCred.DisplayHint))
+        {
+            var decryptedHint = PinProtectionHelper.Decrypt(pinCred.DisplayHint);
+            if (!string.IsNullOrEmpty(decryptedHint) && string.Equals(candidatePin, decryptedHint, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 
 

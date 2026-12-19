@@ -1884,4 +1884,79 @@ public class CustomerRentalServiceTests
             service.VerifyIdentityAndRevealPinAsync(2002, 7002, new VerifyPinIdentityRequest("password", Password: "WrongPass")));
         Assert.Equal("Rental.InvalidAccountPassword", badPassEx.Error.Code);
     }
+
+    [Fact]
+    public async Task UnlockUnitAsync_AfterCrossFacilityTransfer_PicksActiveNewPinInsteadOfRevokedLegacyPin()
+    {
+        using var dbContext = CreateInMemoryDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+
+        var facility = new Facility
+        {
+            Id = 2, Code = "HN-CG", Name = "Cầu Giấy", AddressLine = "88 Cầu Giấy", City = "Hà Nội",
+            Timezone = "Asia/Ho_Chi_Minh", Status = "active",
+            OpeningTime = new TimeOnly(0, 0), ClosingTime = new TimeOnly(23, 59),
+            CreatedAt = now, UpdatedAt = now
+        };
+        var unit = new StorageUnit
+        {
+            Id = 24, FacilityId = 2, UnitTypeId = 1, UnitCode = "A-102",
+            PhysicalStatus = StorageUnitStatusConstants.Occupied, Facility = facility, CreatedAt = now, UpdatedAt = now
+        };
+        var agreement = new RentalAgreement
+        {
+            Id = 7011, AgreementNo = "AGR-TRF-UNLOCK", CustomerId = 15, FacilityId = 2, Facility = facility,
+            Status = RentalAgreementStatusConstants.Active, StartDate = today.AddDays(-10), EndDate = today.AddDays(20),
+            CheckedInAt = now.AddDays(-10), CreatedAt = now, UpdatedAt = now
+        };
+        var alloc = new UnitAllocation
+        {
+            Id = 8011, AgreementId = 7011, StorageUnitId = 24, StorageUnit = unit,
+            AllocationKind = AllocationKindConstants.Rental, Status = AllocationStatusConstants.Active, CreatedAt = now
+        };
+        // Older revoked PIN with legacy non-BCrypt digest (exact scenario after transfer_move_in on seeded rental)
+        var oldRevokedPin = new AccessCredential
+        {
+            Id = 9009, AgreementId = 7011, CredentialType = CredentialTypeConstants.Pin,
+            SecretDigest = "112233",
+            DisplayHint = "112233",
+            IssuedAt = now.AddDays(-10), ExpiresAt = now.AddDays(20),
+            RevokedAt = now.AddMinutes(-5),
+            Status = CredentialStatusConstants.Revoked, CreatedAt = now.AddDays(-10)
+        };
+        // Newly issued active PIN at destination facility
+        var newActivePin = new AccessCredential
+        {
+            Id = 9012, AgreementId = 7011, CredentialType = CredentialTypeConstants.Pin,
+            SecretDigest = BCrypt.Net.BCrypt.HashPassword("739204"),
+            DisplayHint = PinProtectionHelper.Encrypt("739204"),
+            IssuedAt = now.AddMinutes(-5), ExpiresAt = now.AddDays(20),
+            Status = CredentialStatusConstants.Active, CreatedAt = now.AddMinutes(-5)
+        };
+
+        dbContext.Facilities.Add(facility);
+        dbContext.StorageUnits.Add(unit);
+        dbContext.RentalAgreements.Add(agreement);
+        dbContext.UnitAllocations.Add(alloc);
+        dbContext.AccessCredentials.AddRange(oldRevokedPin, newActivePin);
+        await dbContext.SaveChangesAsync();
+
+        var service = CreateService(dbContext);
+
+        // Unlocking with the newly issued destination PIN succeeds cleanly (no SaltParseException / 500)
+        var unlockRes = await service.UnlockUnitAsync(15, 7011, new UnlockStorageUnitRequest { Pin = "739204" });
+        Assert.True(unlockRes.Success);
+        Assert.Equal("A-102", unlockRes.UnitCode);
+
+        // Old revoked PIN is rejected with IncorrectPin (not accepted and not 500)
+        var oldPinEx = await Assert.ThrowsAsync<AppValidationException>(() =>
+            service.UnlockUnitAsync(15, 7011, new UnlockStorageUnitRequest { Pin = "112233" }));
+        Assert.Equal(RentalErrors.IncorrectPin.Code, oldPinEx.Error.Code);
+
+        // GetAccessCredentialsAsync also returns the new active credential (not the revoked one)
+        var creds = await service.GetAccessCredentialsAsync(15, 7011);
+        Assert.Equal(9012, creds.CredentialId);
+        Assert.Equal(CredentialStatusConstants.Active, creds.Status);
+    }
 }

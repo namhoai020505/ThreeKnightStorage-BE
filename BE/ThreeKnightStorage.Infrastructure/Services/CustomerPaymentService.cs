@@ -1207,12 +1207,22 @@ public partial class CustomerPaymentService : ICustomerPaymentService
 
         var randomPin = Random.Shared.Next(100000, 999999).ToString("D6");
         var pinCred = await _dbContext.AccessCredentials
-            .FirstOrDefaultAsync(c => c.AgreementId == agreement.Id && c.CredentialType == CredentialTypeConstants.Pin, ct);
+            .Where(c => c.AgreementId == agreement.Id
+                     && c.CredentialType == CredentialTypeConstants.Pin
+                     && c.AuthorizedMemberId == null
+                     && c.Status != CredentialStatusConstants.Revoked)
+            .OrderByDescending(c => c.Status == CredentialStatusConstants.Active)
+            .ThenByDescending(c => c.IssuedAt)
+            .FirstOrDefaultAsync(ct);
         if (pinCred != null)
         {
             pinCred.SecretDigest = BCrypt.Net.BCrypt.HashPassword(randomPin);
             pinCred.DisplayHint = PinProtectionHelper.Encrypt(randomPin);
             pinCred.IssuedAt = now;
+            if (pinCred.ExpiresAt.HasValue && pinCred.ExpiresAt.Value <= now)
+            {
+                pinCred.ExpiresAt = now.AddYears(1);
+            }
             pinCred.Status = CredentialStatusConstants.Active;
         }
         else
